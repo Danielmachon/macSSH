@@ -19,8 +19,10 @@ CHECKPATCH	?= checkpatch.pl
 
 CFLAGS	?= -O2 -g
 
+# Implementations of an ops table need not use every argument.
 WARNINGS := -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
-	    -Wvla -Wformat=2 -Wundef -Wimplicit-fallthrough -Wpointer-arith
+	    -Wvla -Wformat=2 -Wundef -Wimplicit-fallthrough -Wpointer-arith \
+	    -Wno-unused-parameter
 
 override CPPFLAGS += -Iinclude -DMACSSH_VERSION='"$(VERSION)"'
 override CFLAGS += -std=gnu11 $(WARNINGS) -fPIE -fstack-protector-strong \
