@@ -56,9 +56,12 @@ Shared headers are in `include/`, one directory per module.
 A transport is a reliable, ordered, two-way byte stream behind
 `struct transport_ops`: connect, read, write, close, and pollfds,
 timeout and process for the event loop. Calls never block, and reads
-and writes may be partial. SSH encryption and host key checks stay on
-whatever the transport is. 0.1 has memory, TCP, descriptor and command
-transports; MPTCP and QUIC may follow.
+and writes may be partial. The one call that waits is
+`transport_wait()`, the event loop's poll. The one exception is name
+resolution, which happens once, when a TCP transport starts
+connecting; it then tries each address in turn. SSH encryption and
+host key checks stay on whatever the transport is. 0.1 has memory,
+TCP, descriptor and command transports; MPTCP and QUIC may follow.
 
 ## Conventions
 

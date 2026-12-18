@@ -5,6 +5,7 @@
 /* Shared by the transports that move bytes over descriptors. */
 
 #include <stdbool.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 
 #include "transport/transport.h"
@@ -32,5 +33,18 @@ int fdio_pollfds(const struct fdio *io, bool want_write,
 /* -EBADF if a descriptor was not open. */
 int fdio_check(const struct pollfd *fds, size_t n);
 void fdio_close(struct fdio *io);
+
+struct tcp_addr {
+	struct sockaddr_storage addr;
+	socklen_t len;
+};
+
+/*
+ * A TCP transport to the @n addresses at @addrs, tried in order without
+ * resolving a name, for tests.
+ */
+int transport_tcp_new_addrs(struct transport **t,
+			    const struct tcp_addr *addrs, size_t n,
+			    int timeout_ms);
 
 #endif

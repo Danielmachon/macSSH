@@ -107,6 +107,14 @@ int transport_wait(struct transport *t, bool want_write,
 int transport_fd_new(struct transport **t, int in, int out);
 
 /*
+ * TCP transport to @host and @port, a name or number each. Connecting
+ * resolves the name, which blocks, then tries each address in turn,
+ * each for at most @timeout_ms milliseconds if that is above 0.
+ */
+int transport_tcp_new(struct transport **t, const char *host,
+		      const char *port, int timeout_ms);
+
+/*
  * Memory transport: two connected ends in this process, for tests.
  * The options shape how bytes move. Zero, or NULL options, give 64 KiB
  * of buffer each way and no limit per read or write. Closing one end

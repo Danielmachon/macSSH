@@ -6,12 +6,15 @@
  * suite moves data through it with small and large reads and writes.
  */
 
-#define _GNU_SOURCE	/* pipe2 */
+#define _GNU_SOURCE	/* pipe2, accept4 */
 
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -19,6 +22,7 @@
 #include "test.h"
 #include "transport/transport.h"
 #include "util/mem.h"
+#include "../../src/transport/internal.h"
 
 #define NO_CLOSE	SIZE_MAX
 
@@ -214,6 +218,100 @@ static const struct fixture_ops socketpair_small_fixture = {
 static const struct fixture_ops pipes_fixture = {
 	.name = "descriptors, two pipes",
 	.setup = pipes_setup,
+	.teardown = no_teardown,
+};
+
+/*
+ * TCP: a listener on the loopback; the peer is a descriptor transport
+ * on the accepted socket.
+ */
+
+static int listen_fd = -1;
+static char listen_port[16];
+
+/*
+ * Listen on 127.0.0.1 at a port of the kernel's choosing, written to
+ * @port, which holds @len.
+ */
+static int tcp_listen(char *port, size_t len, int backlog)
+{
+	struct sockaddr_in sin = { .sin_family = AF_INET };
+	socklen_t sl = sizeof(sin);
+	int fd;
+
+	/* Non-blocking: a test that goes wrong must fail, not hang. */
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return -errno;
+	if (bind(fd, (struct sockaddr *)&sin, sizeof(sin)) < 0 ||
+	    listen(fd, backlog) < 0 ||
+	    getsockname(fd, (struct sockaddr *)&sin, &sl) < 0) {
+		close(fd);
+		return -errno;
+	}
+	snprintf(port, len, "%u", ntohs(sin.sin_port));
+
+	return fd;
+}
+
+/* Wait until @t is open, or has failed. */
+static int wait_open(struct transport *t)
+{
+	uint64_t deadline = now_ms() + 5000;
+	int err = 0;
+
+	while (!err && transport_state(t) == TRANSPORT_CONNECTING &&
+	       now_ms() < deadline)
+		err = transport_wait(t, false, NULL, 0, 100);
+	if (err)
+		return err;
+
+	return transport_state(t) == TRANSPORT_OPEN ? 0 : -ETIMEDOUT;
+}
+
+static int tcp_setup_host(struct fixture *f, const char *host)
+{
+	struct pollfd pfd;
+	int err, fd;
+
+	if (listen_fd < 0)
+		listen_fd = tcp_listen(listen_port, sizeof(listen_port), 8);
+	if (listen_fd < 0)
+		return listen_fd;
+	err = transport_tcp_new(&f->t, host, listen_port, 5000);
+	if (!err)
+		err = transport_connect(f->t);
+	if (err)
+		return err;
+
+	/* The kernel completes the handshake before we accept. */
+	pfd = (struct pollfd){ listen_fd, POLLIN, 0 };
+	if (poll(&pfd, 1, 5000) != 1)
+		return -ETIMEDOUT;
+	fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	err = transport_fd_new(&f->peer, fd, fd);
+	if (err) {
+		close(fd);
+		return err;
+	}
+	err = transport_connect(f->peer);
+	if (!err)
+		err = wait_open(f->t);
+
+	return err;
+}
+
+static int tcp_setup(struct fixture *f)
+{
+	return tcp_setup_host(f, "127.0.0.1");
+}
+
+static const struct fixture_ops tcp_fixture = {
+	.name = "tcp, 127.0.0.1",
+	.setup = tcp_setup,
 	.teardown = no_teardown,
 };
 
@@ -434,6 +532,7 @@ static const struct fixture_ops *const fixtures[] = {
 	&socketpair_fixture,
 	&socketpair_small_fixture,
 	&pipes_fixture,
+	&tcp_fixture,
 };
 
 /* The memory transport on its own terms. */
@@ -589,6 +688,164 @@ TEST(fd_transport)
 	close(sv[1]);
 }
 
+/* A port nobody listens on: bound once, then closed. */
+static void closed_port(char *port, size_t len)
+{
+	struct sockaddr_in sin = { .sin_family = AF_INET };
+	socklen_t sl = sizeof(sin);
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK(fd >= 0);
+	CHECK_EQ(bind(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin, &sl), 0);
+	snprintf(port, len, "%u", ntohs(sin.sin_port));
+	close(fd);
+}
+
+/* Connect, then run until it is open or fails; the error, or 0. */
+static int tcp_try(const char *host, const char *port, int timeout_ms,
+		   struct transport **tp)
+{
+	int err = transport_tcp_new(tp, host, port, timeout_ms);
+
+	if (!err)
+		err = transport_connect(*tp);
+	if (!err)
+		err = wait_open(*tp);
+
+	return err;
+}
+
+/* The TCP transport on its own terms. */
+TEST(tcp_transport)
+{
+	struct transport *t;
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
+	struct fixture f;
+	socklen_t sl = sizeof(int);
+	char port[16];
+	int on = 0;
+
+	CHECK_EQ(transport_tcp_new(&t, "", "22", 0), -EINVAL);
+	CHECK(!t);
+
+	/* Nobody listening. */
+	closed_port(port, sizeof(port));
+	CHECK_EQ(tcp_try("127.0.0.1", port, 1000, &t), -ECONNREFUSED);
+	CHECK_EQ(transport_state(t), TRANSPORT_FAILED);
+	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
+	transport_close(t);
+
+	/* An unknown service is found out without asking the network. */
+	CHECK_EQ(tcp_try("127.0.0.1", "no-such-service-x", 0, &t),
+		 -EHOSTUNREACH);
+	CHECK(strstr(transport_desc(t), "no-such-service-x: "));
+	transport_close(t);
+
+	/* Small writes, such as keystrokes, go out at once. */
+	CHECK_EQ(fixture_setup(&f, &tcp_fixture, NO_CLOSE, 4096), 0);
+	CHECK_EQ(transport_pollfds(f.t, false, fds, ARRAY_SIZE(fds)), 1);
+	CHECK_EQ(getsockopt(fds[0].fd, IPPROTO_TCP, TCP_NODELAY, &on, &sl),
+		 0);
+	CHECK(on);
+	fixture_teardown(&f);
+
+	/* A name: resolved, then the same as an address. */
+	memset(&f, 0, sizeof(f));
+	f.ops = &tcp_fixture;
+	f.close_after = NO_CLOSE;
+	f.peer_chunk = 4096;
+	CHECK_EQ(tcp_setup_host(&f, "localhost"), 0);
+	CHECK(strstr(transport_desc(f.t), "localhost port"));
+	fixture_teardown(&f);
+}
+
+static struct tcp_addr loopback(const char *port)
+{
+	struct tcp_addr a = { .len = sizeof(struct sockaddr_in) };
+	struct sockaddr_in *sin = (struct sockaddr_in *)&a.addr;
+
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin->sin_port = htons(atoi(port));
+
+	return a;
+}
+
+/*
+ * A listener whose accept queue is full: Linux drops further SYNs, so
+ * a connect to it hangs until it times out.
+ */
+static int full_listener(char *port, size_t len, int *filler)
+{
+	struct tcp_addr a;
+	int fd = tcp_listen(port, len, 0);
+
+	CHECK(fd >= 0);
+	a = loopback(port);
+	*filler = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	CHECK_EQ(connect(*filler, (struct sockaddr *)&a.addr, a.len), 0);
+
+	return fd;
+}
+
+/* Each address in turn: refused, then timed out, then the right one. */
+TEST(tcp_fallback)
+{
+	struct tcp_addr addrs[3];
+	char closed[16], full[16];
+	struct transport *t;
+	struct pollfd pfd;
+	int full_fd, filler, fd;
+	uint64_t t0;
+
+	if (listen_fd < 0)
+		listen_fd = tcp_listen(listen_port, sizeof(listen_port), 8);
+	CHECK(listen_fd >= 0);
+	closed_port(closed, sizeof(closed));
+	full_fd = full_listener(full, sizeof(full), &filler);
+
+	/* Only the full one: -ETIMEDOUT after the timeout, not before. */
+	addrs[0] = loopback(full);
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 1, 200), 0);
+	t0 = now_ms();
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
+	CHECK(transport_timeout(t) > 0 && transport_timeout(t) <= 200);
+	CHECK_EQ(wait_open(t), -ETIMEDOUT);
+	CHECK(now_ms() - t0 >= 200 && now_ms() - t0 < 2000);
+	transport_close(t);
+
+	addrs[0] = loopback(closed);
+	addrs[1] = loopback(full);
+	addrs[2] = loopback(listen_port);
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 3, 200), 0);
+	t0 = now_ms();
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(wait_open(t), 0);
+	CHECK(now_ms() - t0 >= 200);
+	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
+
+	pfd = (struct pollfd){ listen_fd, POLLIN, 0 };
+	CHECK_EQ(poll(&pfd, 1, 5000), 1);
+	fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
+	CHECK(fd >= 0);
+	CHECK_EQ(transport_write(t, "ping", 4), 4);
+	if (fd >= 0) {
+		char buf[4];
+
+		pfd = (struct pollfd){ fd, POLLIN, 0 };
+		CHECK_EQ(poll(&pfd, 1, 5000), 1);
+		CHECK_EQ(read(fd, buf, 4), 4);
+		CHECK_MEM(buf, "ping", 4);
+		close(fd);
+	}
+	transport_close(t);
+	close(filler);
+	close(full_fd);
+}
+
 TEST(suite)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(fixtures); i++) {
@@ -611,6 +868,8 @@ int main(void)
 	RUN(memory_pair);
 	RUN(memory_limits);
 	RUN(fd_transport);
+	RUN(tcp_transport);
+	RUN(tcp_fallback);
 	RUN(suite);
 
 	return test_result();
