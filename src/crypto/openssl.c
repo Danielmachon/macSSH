@@ -114,6 +114,11 @@ int crypto_init(void)
 	if (!cipher_gcm || !cipher_chacha || !mac_poly1305)
 		goto fail;
 
+	if (crypto_selftest_all()) {
+		crypto_exit();
+		return -EDOM;
+	}
+
 	return 0;
 
 fail:
@@ -139,6 +144,11 @@ void crypto_exit(void)
 	provider = NULL;
 	OSSL_LIB_CTX_free(libctx);
 	libctx = NULL;
+}
+
+const char *crypto_version(void)
+{
+	return OpenSSL_version(OPENSSL_VERSION);
 }
 
 int crypto_random(void *p, size_t n)

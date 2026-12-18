@@ -19,12 +19,34 @@
 /*
  * Check the OpenSSL version at run time and set up a library context
  * of our own with only the default provider; configuration files are
- * not read. Must succeed before any other crypto_ call. Returns
- * -ENOTSUP if OpenSSL is older than 3.5 or lacks an algorithm we use.
- * Every crypto object must be freed before crypto_exit().
+ * not read. Then run the self-tests below. Must succeed before any
+ * other crypto_ call. Returns -ENOTSUP if OpenSSL is older than 3.5 or
+ * lacks an algorithm we use, and -EDOM if a self-test fails. Every
+ * crypto object must be freed before crypto_exit().
  */
 int crypto_init(void);
 void crypto_exit(void);
+
+/* The OpenSSL version string, such as "OpenSSL 3.5.0 8 Apr 2025". */
+const char *crypto_version(void);
+
+/*
+ * Built-in self-tests: known answers for every algorithm we use, sign
+ * and verify and both sides of the key exchange with fresh keys, and a
+ * randomness check. crypto_init() runs them all. Results of that run
+ * stay readable after crypto_exit() and after crypto_init() fails.
+ */
+size_t crypto_selftest_count(void);
+
+/* Name of test @i, or NULL past the end. */
+const char *crypto_selftest_name(size_t i);
+
+/*
+ * 0 if test @i passed, -EDOM if it gave a wrong answer, another negative
+ * errno if a call failed, and -EAGAIN if it has not run. Its time in
+ * nanoseconds goes to @ns, if not NULL.
+ */
+int crypto_selftest_result(size_t i, uint64_t *ns);
 
 /* Fill @p with @n random bytes from the OpenSSL DRBG. */
 int crypto_random(void *p, size_t n);

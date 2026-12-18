@@ -51,6 +51,17 @@ int crypto_mldsa_sign_kat(const uint8_t *sk, const uint8_t *ctx,
 			  size_t ctx_len, const uint8_t *rnd, const void *msg,
 			  size_t n, uint8_t *sig);
 
+/*
+ * Run self-test @i with its input or its output broken, to check that it
+ * can fail; 0 runs it as crypto_init() does. Needs crypto_init().
+ */
+#define CRYPTO_SELFTEST_BREAK_INPUT	1
+#define CRYPTO_SELFTEST_BREAK_OUTPUT	2
+int crypto_selftest_run(size_t i, unsigned int brk);
+
+/* Run every self-test and keep the results; -EDOM if one fails. */
+int crypto_selftest_all(void);
+
 /* True if the OpenSSL_version_num() value @v is 3.5.0 or newer. */
 bool crypto_version_ok(unsigned long v);
 
