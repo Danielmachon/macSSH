@@ -6,10 +6,15 @@
  * suite moves data through it with small and large reads and writes.
  */
 
+#define _GNU_SOURCE	/* pipe2 */
+
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
+#include <sys/socket.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "test.h"
 #include "transport/transport.h"
@@ -134,6 +139,81 @@ static const struct fixture_ops memory_fixture = {
 static const struct fixture_ops memory_small_fixture = {
 	.name = "memory, 1-byte reads, 3-byte writes, 7-byte buffer",
 	.setup = mem_setup,
+	.teardown = no_teardown,
+};
+
+/* Descriptors: the peer is a descriptor transport on the other end. */
+
+static int fd_pair(struct fixture *f, int t_in, int t_out, int p_in,
+		   int p_out)
+{
+	int err = transport_fd_new(&f->t, t_in, t_out);
+
+	if (!err)
+		err = transport_fd_new(&f->peer, p_in, p_out);
+	if (!err)
+		err = transport_connect(f->t);
+	if (!err)
+		err = transport_connect(f->peer);
+
+	return err;
+}
+
+static int socketpair_setup(struct fixture *f)
+{
+	int sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
+		return -errno;
+
+	return fd_pair(f, sv[0], sv[0], sv[1], sv[1]);
+}
+
+/* Small socket buffers: big writes are cut short. */
+static int socketpair_small_setup(struct fixture *f)
+{
+	int size = 4096, sv[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
+		return -errno;
+	for (int i = 0; i < 2; i++) {
+		if (setsockopt(sv[i], SOL_SOCKET, SO_SNDBUF, &size,
+			       sizeof(size)) < 0)
+			return -errno;
+	}
+
+	return fd_pair(f, sv[0], sv[0], sv[1], sv[1]);
+}
+
+/* Two pipes, as stdin and stdout would be. */
+static int pipes_setup(struct fixture *f)
+{
+	int to_peer[2], from_peer[2];
+
+	if (pipe2(to_peer, O_CLOEXEC) < 0)
+		return -errno;
+	if (pipe2(from_peer, O_CLOEXEC) < 0)
+		return -errno;
+
+	return fd_pair(f, from_peer[0], to_peer[1], to_peer[0],
+		       from_peer[1]);
+}
+
+static const struct fixture_ops socketpair_fixture = {
+	.name = "descriptor, socketpair",
+	.setup = socketpair_setup,
+	.teardown = no_teardown,
+};
+
+static const struct fixture_ops socketpair_small_fixture = {
+	.name = "descriptor, socketpair with 4 KiB buffers",
+	.setup = socketpair_small_setup,
+	.teardown = no_teardown,
+};
+
+static const struct fixture_ops pipes_fixture = {
+	.name = "descriptors, two pipes",
+	.setup = pipes_setup,
 	.teardown = no_teardown,
 };
 
@@ -351,6 +431,9 @@ static void suite_backpressure(const struct fixture_ops *ops)
 static const struct fixture_ops *const fixtures[] = {
 	&memory_fixture,
 	&memory_small_fixture,
+	&socketpair_fixture,
+	&socketpair_small_fixture,
+	&pipes_fixture,
 };
 
 /* The memory transport on its own terms. */
@@ -417,6 +500,95 @@ TEST(memory_limits)
 	transport_close(b);
 }
 
+/* The descriptor transport on its own terms. */
+TEST(fd_transport)
+{
+	struct transport *t;
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
+	int sv[2], a[2], b[2], keep[3];
+	uint64_t t0;
+	uint8_t c;
+
+	CHECK_EQ(transport_fd_new(&t, -1, 1), -EBADF);
+	CHECK(!t);
+
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
+	CHECK_EQ(transport_fd_new(&t, sv[0], sv[0]), 0);
+	CHECK(fcntl(sv[0], F_GETFL) & O_NONBLOCK);
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(transport_pollfds(t, true, fds, ARRAY_SIZE(fds)), 1);
+	CHECK_EQ(fds[0].fd, sv[0]);
+	CHECK_EQ(fds[0].events, POLLIN | POLLOUT);
+	CHECK_EQ(transport_pollfds(t, false, fds, ARRAY_SIZE(fds)), 1);
+	CHECK_EQ(fds[0].events, POLLIN);
+	CHECK(strstr(transport_desc(t), "descriptor"));
+
+	/*
+	 * The peer going away: end of stream, then writes fail. On a
+	 * socket that must not raise SIGPIPE even when it is not ignored.
+	 */
+	signal(SIGPIPE, SIG_DFL);
+	close(sv[1]);
+	CHECK_EQ(transport_read(t, &c, 1), 0);
+	CHECK_EQ(transport_write(t, "x", 1), -EPIPE);
+	signal(SIGPIPE, SIG_IGN);
+	transport_close(t);
+	CHECK_EQ(fcntl(sv[0], F_GETFD), -1);
+
+	/* Two pipes, the reader of ours gone: -EPIPE. */
+	CHECK_EQ(pipe2(a, O_CLOEXEC), 0);
+	CHECK_EQ(pipe2(b, O_CLOEXEC), 0);
+	CHECK_EQ(transport_fd_new(&t, a[0], b[1]), 0);
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(transport_pollfds(t, true, fds, ARRAY_SIZE(fds)), 2);
+	CHECK_EQ(fds[0].fd, a[0]);
+	CHECK_EQ(fds[0].events, POLLIN);
+	CHECK_EQ(fds[1].fd, b[1]);
+	CHECK_EQ(fds[1].events, POLLOUT);
+	CHECK_EQ(transport_pollfds(t, true, fds, 1), -EINVAL);
+	CHECK_EQ(transport_pollfds(t, false, fds, ARRAY_SIZE(fds)), 2);
+	CHECK_EQ(fds[1].fd, -1);
+	CHECK_EQ(transport_write(t, "x", 1), 1);
+	CHECK_EQ(read(b[0], &c, 1), 1);
+	CHECK_EQ(transport_read(t, &c, 1), -EAGAIN);
+	close(b[0]);
+	/* Nothing to write: waiting must wait, not spin on POLLERR. */
+	t0 = now_ms();
+	CHECK_EQ(transport_wait(t, false, NULL, 0, 200), 0);
+	CHECK(now_ms() - t0 >= 150);
+	CHECK_EQ(transport_write(t, "x", 1), -EPIPE);
+	close(a[1]);
+	transport_close(t);
+	CHECK_EQ(fcntl(a[0], F_GETFD), -1);
+	CHECK_EQ(fcntl(b[1], F_GETFD), -1);
+
+	/*
+	 * Shared descriptions, like a shell's stdin and stdout: blocking
+	 * again after close, and one that was non-blocking stays so.
+	 */
+	CHECK_EQ(pipe2(a, O_CLOEXEC), 0);
+	CHECK_EQ(pipe2(b, O_CLOEXEC | O_NONBLOCK), 0);
+	keep[0] = dup(a[0]);
+	keep[1] = dup(b[1]);
+	CHECK(keep[0] >= 0 && keep[1] >= 0);
+	CHECK_EQ(transport_fd_new(&t, a[0], b[1]), 0);
+	CHECK(fcntl(keep[0], F_GETFL) & O_NONBLOCK);
+	transport_close(t);
+	CHECK(!(fcntl(keep[0], F_GETFL) & O_NONBLOCK));
+	CHECK(fcntl(keep[1], F_GETFL) & O_NONBLOCK);
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
+	keep[2] = dup(sv[0]);
+	CHECK(keep[2] >= 0);
+	CHECK_EQ(transport_fd_new(&t, sv[0], sv[0]), 0);
+	transport_close(t);
+	CHECK(!(fcntl(keep[2], F_GETFL) & O_NONBLOCK));
+	for (size_t i = 0; i < ARRAY_SIZE(keep); i++)
+		close(keep[i]);
+	close(a[1]);
+	close(b[0]);
+	close(sv[1]);
+}
+
 TEST(suite)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(fixtures); i++) {
@@ -438,6 +610,7 @@ int main(void)
 	signal(SIGPIPE, SIG_IGN);
 	RUN(memory_pair);
 	RUN(memory_limits);
+	RUN(fd_transport);
 	RUN(suite);
 
 	return test_result();

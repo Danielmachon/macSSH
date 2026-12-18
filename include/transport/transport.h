@@ -100,6 +100,13 @@ int transport_wait(struct transport *t, bool want_write,
 		   struct pollfd *extra, size_t nextra, int timeout_ms);
 
 /*
+ * Descriptor transport over @in and @out, which may be the same, such
+ * as a connected socket, or stdin and stdout. They are made
+ * non-blocking; once this succeeds the transport owns and closes them.
+ */
+int transport_fd_new(struct transport **t, int in, int out);
+
+/*
  * Memory transport: two connected ends in this process, for tests.
  * The options shape how bytes move. Zero, or NULL options, give 64 KiB
  * of buffer each way and no limit per read or write. Closing one end
