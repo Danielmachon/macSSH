@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # make                 build $(O)/macssh
-# make check           build and run the unit tests
+# make check           build and run the unit tests and macssh --selftest
 # make SAN=1 check     the same with AddressSanitizer and UBSan, in build-san/
 # make fuzz            build the fuzzers with clang and run each for FUZZ_TIME s
 # make checkpatch      run the kernel's checkpatch.pl on master..HEAD
@@ -91,7 +91,12 @@ check: all $(TESTS)
 	@fail=0; for t in $(TESTS); do \
 		if $$t; then printf '  %-7s %s\n' PASS $$t; \
 		else printf '  %-7s %s\n' FAIL $$t; fail=1; fi; \
-	done; exit $$fail
+	done; \
+	if $(O)/macssh --selftest >$(O)/selftest.log; then \
+		printf '  %-7s %s\n' PASS '$(O)/macssh --selftest'; \
+	else cat $(O)/selftest.log; \
+		printf '  %-7s %s\n' FAIL '$(O)/macssh --selftest'; fail=1; fi; \
+	exit $$fail
 
 # Fuzzers are built from source with their own flags, apart from $(O)'s objects.
 FUZZ_FLAGS := -std=gnu11 -g -O1 -Iinclude -fsanitize=fuzzer,address,undefined \

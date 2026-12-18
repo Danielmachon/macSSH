@@ -72,15 +72,19 @@ transports; MPTCP and QUIC may follow.
 
 ## Testing
 
-- `make check`: unit tests, also run with `make SAN=1 check`.
+- `make check`: unit tests and `macssh --selftest`, also run with
+  `make SAN=1 check`.
 - `make fuzz`: libFuzzer harnesses for every parser.
 - Interop tests against OpenSSH and Dropbear built from pinned sources
   under `tests/ext/`.
 - A misbehaving test server in `tests/peer/` that sends wrong, early
   or malformed messages.
 - Self-tests built into macssh: at every start it checks the OpenSSL
-  version and runs known-answer tests for each algorithm, and refuses
-  to start if one fails. `macssh --selftest` runs the full set.
+  version, runs known-answer tests for each algorithm, checks that
+  forged packets and signatures are refused, runs pairwise tests with
+  fresh keys and checks randomness, and refuses to start if one fails.
+  They take about 2.5 ms. `macssh --selftest` runs them and prints
+  each result with its time.
 
 ## Commits
 
