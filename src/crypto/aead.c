@@ -234,6 +234,11 @@ void crypto_aead_free(struct crypto_aead *a)
 	OPENSSL_clear_free(a, sizeof(*a));
 }
 
+enum crypto_aead_alg crypto_aead_get_alg(const struct crypto_aead *a)
+{
+	return a->alg;
+}
+
 int crypto_aead_length(struct crypto_aead *a, uint32_t seq,
 		       const uint8_t *in, size_t in_len, uint32_t *len)
 {

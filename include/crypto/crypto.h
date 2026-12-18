@@ -197,6 +197,9 @@ int crypto_aead_new(struct crypto_aead **ap, enum crypto_aead_alg alg,
 /* Free and wipe the keys; accepts NULL. */
 void crypto_aead_free(struct crypto_aead *a);
 
+/* The algorithm @a was made for. */
+enum crypto_aead_alg crypto_aead_get_alg(const struct crypto_aead *a);
+
 /*
  * The packet length from the first 4 bytes of a received packet, for
  * sequence number @seq. It is not authenticated until open succeeds.

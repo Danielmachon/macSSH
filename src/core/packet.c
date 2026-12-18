@@ -12,7 +12,7 @@
 #define PADDING_MIN	4
 
 /* Room for the longest packet that may come in. */
-#define PACKET_IN_MAX	(4 + PACKET_LEN_MAX)
+#define PACKET_IN_MAX	(4 + PACKET_LEN_MAX + CRYPTO_AEAD_TAG_LEN)
 
 void packet_init(struct packet *p)
 {
@@ -25,6 +25,29 @@ void packet_free(struct packet *p)
 {
 	buf_free(&p->in);
 	buf_free(&p->out);
+	crypto_aead_free(p->recv_aead);
+	crypto_aead_free(p->send_aead);
+	p->recv_aead = NULL;
+	p->send_aead = NULL;
+}
+
+static size_t block_of(const struct crypto_aead *aead)
+{
+	return aead ? crypto_aead_block_len(crypto_aead_get_alg(aead)) : 0;
+}
+
+void packet_set_send_key(struct packet *p, struct crypto_aead *aead)
+{
+	crypto_aead_free(p->send_aead);
+	p->send_aead = aead;
+	p->send_block = block_of(aead);
+}
+
+void packet_set_recv_key(struct packet *p, struct crypto_aead *aead)
+{
+	crypto_aead_free(p->recv_aead);
+	p->recv_aead = aead;
+	p->recv_block = block_of(aead);
 }
 
 static int packet_fail(struct packet *p, int err)
@@ -94,8 +117,31 @@ static uint32_t get_be32(const uint8_t *b)
 	       (uint32_t)b[2] << 8 | b[3];
 }
 
+/* The packet_length of the packet at the start of the input. */
+static int recv_length(struct packet *p, uint32_t *plen)
+{
+	const uint8_t *in = p->in.data + p->in_off;
+
+	if (!p->recv_aead) {
+		*plen = get_be32(in);
+		return 0;
+	}
+
+	return crypto_aead_length(p->recv_aead, p->recv_seq, in, 4, plen);
+}
+
+/* Whether the padding fills whole blocks. */
+static bool recv_aligned(const struct packet *p, uint32_t plen)
+{
+	if (!p->recv_aead)
+		return (4 + plen) % PLAIN_BLOCK == 0;
+
+	return plen % p->recv_block == 0;
+}
+
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 {
+	size_t tag = p->recv_aead ? CRYPTO_AEAD_TAG_LEN : 0;
 	uint8_t *in;
 	size_t in_len;
 	uint32_t plen;
@@ -111,21 +157,29 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 	if (in_len < 4)
 		return -EAGAIN;
 	in = p->in.data + p->in_off;
-	plen = get_be32(in);
+	err = recv_length(p, &plen);
+	if (err)
+		return packet_fail(p, err);
 	if (plen > PACKET_LEN_MAX)
 		return packet_fail(p, -EMSGSIZE);
 	/* The padding length, some payload and the padding. */
-	if (plen < 1 + 1 + PADDING_MIN || (4 + plen) % PLAIN_BLOCK)
+	if (plen < 1 + 1 + PADDING_MIN || !recv_aligned(p, plen))
 		return packet_fail(p, -EBADMSG);
-	if (in_len - 4 < plen)
+	if (in_len - 4 < plen + tag)
 		return -EAGAIN;
 
+	if (p->recv_aead) {
+		err = crypto_aead_open(p->recv_aead, p->recv_seq, in,
+				       4 + plen + tag, in, 4 + plen);
+		if (err)
+			return packet_fail(p, err);
+	}
 	pad = in[4];
 	if (pad < PADDING_MIN || pad > plen - 1 - 1)
 		return packet_fail(p, -EBADMSG);
 	*payload = in + 4 + 1;
 	*len = plen - 1 - pad;
-	p->in_used = 4 + plen;
+	p->in_used = 4 + plen + tag;
 	p->recv_seq++;
 
 	return 0;
@@ -133,7 +187,11 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 
 int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 {
-	size_t pad, total;
+	size_t block = p->send_aead ? p->send_block : PLAIN_BLOCK;
+	size_t tag = p->send_aead ? CRYPTO_AEAD_TAG_LEN : 0;
+	/* Without a cipher the length counts towards the blocks. */
+	size_t counted = p->send_aead ? 1 + len : 4 + 1 + len;
+	size_t pad, plen, total;
 	uint8_t *pkt;
 	int err;
 
@@ -141,10 +199,11 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 		return p->err;
 	if (!len || len > PACKET_PAYLOAD_MAX)
 		return -EINVAL;
-	pad = PLAIN_BLOCK - (4 + 1 + len) % PLAIN_BLOCK;
+	pad = block - counted % block;
 	if (pad < PADDING_MIN)
-		pad += PLAIN_BLOCK;
-	total = 4 + 1 + len + pad;
+		pad += block;
+	plen = 1 + len + pad;
+	total = 4 + plen + tag;
 	if (total > p->out.max - p->out.len + p->out_off)
 		return -ENOBUFS;
 	if (total > p->out.max - p->out.len) {
@@ -156,13 +215,16 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 	err = buf_reserve(&p->out, total, &pkt);
 	if (err)
 		return packet_fail(p, err);
-	pkt[0] = (total - 4) >> 24;
-	pkt[1] = (total - 4) >> 16;
-	pkt[2] = (total - 4) >> 8;
-	pkt[3] = total - 4;
+	pkt[0] = plen >> 24;
+	pkt[1] = plen >> 16;
+	pkt[2] = plen >> 8;
+	pkt[3] = plen;
 	pkt[4] = pad;
 	memcpy(pkt + 5, payload, len);
 	err = crypto_random(pkt + 5 + len, pad);
+	if (!err && p->send_aead)
+		err = crypto_aead_seal(p->send_aead, p->send_seq, pkt,
+				       4 + plen, pkt, total);
 	if (err) {
 		p->out.len -= total;
 		return packet_fail(p, err);

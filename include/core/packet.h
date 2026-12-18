@@ -14,11 +14,17 @@
  * payloads come out; sent payloads become bytes for the caller to hand
  * to the transport. Any error in what was received ends the layer:
  * every later call returns the same error.
+ *
+ * Once keys are set for a direction, each packet there is sealed with
+ * an AEAD cipher and followed by its tag. Padding then makes the
+ * packet without its length a multiple of the cipher's block size
+ * (RFC 5647 section 7.2, and the same for ChaCha20-Poly1305).
  */
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "crypto/crypto.h"
 #include "util/buf.h"
 
 /* The longest packet_length taken, as OpenSSH's PACKET_MAX_SIZE. */
@@ -41,11 +47,22 @@ struct packet {
 	struct buf out;		/* to send */
 	size_t out_off;		/* where those not yet sent start */
 	uint32_t recv_seq, send_seq;
+	/* NULL until keys are set; block is 0 then. */
+	struct crypto_aead *recv_aead, *send_aead;
+	size_t recv_block, send_block;
 	int err;
 };
 
 void packet_init(struct packet *p);
+/* Free, with any keys. */
 void packet_free(struct packet *p);
+
+/*
+ * Seal packets with @aead from the next one sent or received on. The
+ * packet layer frees it, and the one it replaces.
+ */
+void packet_set_send_key(struct packet *p, struct crypto_aead *aead);
+void packet_set_recv_key(struct packet *p, struct crypto_aead *aead);
 
 /*
  * Free space for received bytes. packet_feed() takes at most this; once
@@ -59,8 +76,9 @@ int packet_feed(struct packet *p, const uint8_t *data, size_t len);
 /*
  * The next received payload, valid until the next packet_feed() or
  * packet_next(). Returns 0, -EAGAIN if no whole packet is in yet, or
- * an error: -EBADMSG for a malformed packet, -EMSGSIZE for one too
- * long. The length is checked as soon as it is in.
+ * an error: -EBADMSG for a malformed packet or a wrong tag, -EMSGSIZE
+ * for one too long. The length is checked as soon as it is in, before
+ * the tag can be.
  */
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len);
 
