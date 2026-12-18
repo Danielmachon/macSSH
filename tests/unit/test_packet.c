@@ -5,16 +5,28 @@
 
 #include "test.h"
 #include "core/packet.h"
+#include "core/ssh.h"
 #include "crypto/crypto.h"
 #include "util/mem.h"
 
 /* Also big enough to overfill the receive buffer. */
 static uint8_t payload[4 + PACKET_LEN_MAX + CRYPTO_AEAD_TAG_LEN + 1];
 
+/* A payload of @n bytes, a message any phase after the initial KEX allows. */
 static void fill(uint8_t *p, size_t n, unsigned int seed)
 {
 	for (size_t i = 0; i < n; i++)
 		p[i] = (uint8_t)(i * 131 + seed);
+	if (n)
+		p[0] = SSH_MSG_CHANNEL_DATA;
+}
+
+/* A packet layer past the initial key exchange, for most tests here. */
+static void after_kex_init(struct packet *p)
+{
+	packet_init(p);
+	p->recv_kex_done = true;
+	p->send_kex_done = true;
 }
 
 /*
@@ -43,7 +55,7 @@ static int raw_next(struct packet *p, const uint8_t *raw, size_t len)
 	const uint8_t *pl;
 	size_t pl_len;
 
-	packet_init(p);
+	after_kex_init(p);
 	CHECK_EQ(packet_feed(p, raw, len), 0);
 
 	return packet_next(p, &pl, &pl_len);
@@ -57,7 +69,7 @@ TEST(format)
 	size_t len;
 	uint8_t pad1[16];
 
-	packet_init(&p);
+	after_kex_init(&p);
 	for (size_t n = 1; n <= 64; n++) {
 		uint32_t plen;
 
@@ -106,8 +118,8 @@ TEST(round_trip)
 		const uint8_t *pl;
 		size_t len, sent = 0, got = 0, rounds = 0;
 
-		packet_init(&a);
-		packet_init(&b);
+		after_kex_init(&a);
+		after_kex_init(&b);
 		/* Bounded, so that a bug fails rather than hangs. */
 		while (got < ARRAY_SIZE(sizes) && rounds++ < 1000) {
 			/* Several packets in flight at once. */
@@ -217,7 +229,7 @@ TEST(no_move)
 	uint8_t raw[48] = { 0 };
 	size_t len;
 
-	packet_init(&p);
+	after_kex_init(&p);
 	for (size_t i = 0; i < 3; i++) {
 		put_be32(raw + 16 * i, 12);
 		raw[16 * i + 4] = 10;
@@ -235,7 +247,7 @@ TEST(no_move)
 	CHECK_EQ(p.in.len, 0);
 	packet_free(&p);
 
-	packet_init(&p);
+	after_kex_init(&p);
 	for (size_t i = 0; i < 3; i++)
 		CHECK_EQ(packet_send(&p, raw + 5, 3), 0);
 	packet_out(&p, &base, &len);
@@ -260,7 +272,7 @@ TEST(limits)
 	uint8_t raw[16] = { 0 };
 
 	/* Received bytes: no more than room for the longest packet. */
-	packet_init(&p);
+	after_kex_init(&p);
 	room = packet_room(&p);
 	CHECK_EQ(room, 4 + PACKET_LEN_MAX + CRYPTO_AEAD_TAG_LEN);
 	CHECK_EQ(packet_feed(&p, payload, room + 1), -ENOBUFS);
@@ -279,7 +291,7 @@ TEST(limits)
 	packet_free(&p);
 
 	/* Waiting to be sent: refused when full, not an error. */
-	packet_init(&p);
+	after_kex_init(&p);
 	while (packet_send(&p, payload, PACKET_PAYLOAD_MAX) == 0)
 		n++;
 	CHECK_EQ(packet_send(&p, payload, PACKET_PAYLOAD_MAX), -ENOBUFS);
@@ -323,8 +335,8 @@ static struct crypto_aead *aead(enum crypto_aead_alg alg, unsigned int seed)
 static void pair(struct packet *a, struct packet *b, int alg,
 		 unsigned int seed)
 {
-	packet_init(a);
-	packet_init(b);
+	after_kex_init(a);
+	after_kex_init(b);
 	if (alg < 0)
 		return;
 	packet_set_send_key(a, aead(alg, seed));
@@ -572,7 +584,7 @@ static int sealed_next(enum crypto_aead_alg alg, uint32_t plen, uint8_t pad,
 	CHECK_EQ(crypto_aead_seal(s, 0, raw, n, raw, n + CRYPTO_AEAD_TAG_LEN),
 		 0);
 	crypto_aead_free(s);
-	packet_init(&p);
+	after_kex_init(&p);
 	packet_set_recv_key(&p, aead(alg, 6));
 	CHECK_EQ(packet_feed(&p, raw, feed), 0);
 	ret = packet_next(&p, &pl, &len);
@@ -614,6 +626,236 @@ TEST(aead_malformed)
 	}
 }
 
+/* Send a message of @type with a byte of body. */
+static int send_msg(struct packet *p, uint8_t type)
+{
+	uint8_t msg[2] = { type, 0x55 };
+
+	return packet_send(p, msg, sizeof(msg));
+}
+
+/*
+ * A peer past every rule sends @n messages of @types to a fresh client
+ * packet layer @b: the result of the last packet_next().
+ */
+static int strict_recv(struct packet *b, const uint8_t *types, size_t n)
+{
+	struct packet a;
+	const uint8_t *pl;
+	size_t len;
+	int ret = 0;
+
+	after_kex_init(&a);
+	packet_init(b);
+	for (size_t i = 0; i < n && !ret; i++) {
+		CHECK_EQ(send_msg(&a, types[i]), 0);
+		carry(&a, b, PACKET_OUT_MAX);
+		ret = packet_next(b, &pl, &len);
+		if (!ret)
+			CHECK_EQ(pl[0], types[i]);
+	}
+	packet_free(&a);
+
+	return ret;
+}
+
+#define STRICT(b, ...)							\
+	strict_recv(b, (const uint8_t[]){ __VA_ARGS__ },		\
+		    sizeof((const uint8_t[]){ __VA_ARGS__ }))
+
+TEST(strict_kex)
+{
+	static const uint8_t others[] = {
+		SSH_MSG_DISCONNECT, SSH_MSG_IGNORE, SSH_MSG_UNIMPLEMENTED,
+		SSH_MSG_DEBUG, SSH_MSG_SERVICE_ACCEPT, SSH_MSG_EXT_INFO,
+		SSH_MSG_KEX_HYBRID_INIT, SSH_MSG_USERAUTH_SUCCESS,
+		SSH_MSG_CHANNEL_DATA, 0, 255,
+	};
+	struct packet b;
+
+	/* The initial key exchange, then anything. */
+	CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_REPLY,
+			SSH_MSG_NEWKEYS), 0);
+	CHECK(b.recv_kex_done);
+	CHECK_EQ(b.recv_seq, 0);
+	packet_free(&b);
+	for (size_t i = 0; i < ARRAY_SIZE(others); i++) {
+		CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_REPLY,
+				SSH_MSG_NEWKEYS, others[i]), 0);
+		CHECK_EQ(b.recv_seq, 1);
+		packet_free(&b);
+	}
+
+	/* Before KEXINIT, and before NEWKEYS: nothing else. */
+	for (size_t i = 0; i < ARRAY_SIZE(others); i++) {
+		CHECK_EQ(STRICT(&b, others[i]), -EPROTO);
+		packet_free(&b);
+		CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, others[i]), -EPROTO);
+		packet_free(&b);
+		CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_REPLY,
+				others[i]), -EPROTO);
+		packet_free(&b);
+	}
+	CHECK_EQ(STRICT(&b, SSH_MSG_KEX_HYBRID_REPLY), -EPROTO);
+	packet_free(&b);
+	CHECK_EQ(STRICT(&b, SSH_MSG_NEWKEYS), -EPROTO);
+	packet_free(&b);
+
+	/* NEWKEYS only after the reply, which nothing may follow then. */
+	CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_NEWKEYS), -EPROTO);
+	CHECK_EQ(b.recv_seq, 1);
+	CHECK(!b.recv_kex_done);
+	packet_free(&b);
+
+	/* Each once. */
+	CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_KEXINIT), -EPROTO);
+	packet_free(&b);
+	CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_REPLY,
+			SSH_MSG_KEX_HYBRID_REPLY), -EPROTO);
+	packet_free(&b);
+
+	/* After the initial exchange, a rekey resets the count again. */
+	CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_REPLY,
+			SSH_MSG_NEWKEYS, SSH_MSG_IGNORE, SSH_MSG_KEXINIT,
+			SSH_MSG_IGNORE, SSH_MSG_KEX_HYBRID_REPLY,
+			SSH_MSG_NEWKEYS), 0);
+	CHECK_EQ(b.recv_seq, 0);
+	packet_free(&b);
+}
+
+/* What we may send before our NEWKEYS, and the reset after it. */
+TEST(strict_send)
+{
+	struct packet a;
+
+	packet_init(&a);
+	CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), -EINVAL);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_REPLY), -EINVAL);
+	CHECK_EQ(send_msg(&a, SSH_MSG_EXT_INFO), -EINVAL);
+	CHECK_EQ(a.err, 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_INIT), 0);
+	CHECK_EQ(a.send_seq, 2);
+	CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
+	CHECK(a.send_kex_done);
+	CHECK_EQ(a.send_seq, 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_EXT_INFO), 0);
+	CHECK_EQ(a.send_seq, 1);
+	packet_free(&a);
+}
+
+/* No wrap: 2^32 - 1 is the last number, and only NEWKEYS may use it. */
+TEST(no_wrap)
+{
+	struct packet a, b;
+	const uint8_t *pl;
+	size_t len;
+
+	after_kex_init(&a);
+	after_kex_init(&b);
+	a.send_seq = UINT32_MAX - 1;
+	b.recv_seq = UINT32_MAX - 1;
+	CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
+	CHECK_EQ(a.send_seq, UINT32_MAX);
+	CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), -EOVERFLOW);
+	CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
+	CHECK_EQ(a.send_seq, 0);
+	carry(&a, &b, PACKET_OUT_MAX);
+	CHECK_EQ(packet_next(&b, &pl, &len), 0);
+	CHECK_EQ(b.recv_seq, UINT32_MAX);
+	CHECK_EQ(packet_next(&b, &pl, &len), 0);
+	CHECK_EQ(pl[0], SSH_MSG_NEWKEYS);
+	CHECK_EQ(b.recv_seq, 0);
+
+	/* A received message at the last number is refused. */
+	b.recv_seq = UINT32_MAX;
+	CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
+	carry(&a, &b, PACKET_OUT_MAX);
+	CHECK_EQ(packet_next(&b, &pl, &len), -EOVERFLOW);
+	packet_free(&a);
+	packet_free(&b);
+}
+
+/*
+ * A server @a has sent the client @b its key exchange in plain text,
+ * and both have switched to keys for @alg. With @added, the client's
+ * sequence number runs one ahead before NEWKEYS, as if a message had
+ * been added that strict KEX let through.
+ */
+static void sealed_after_kex(struct packet *a, struct packet *b,
+			     enum crypto_aead_alg alg, bool added)
+{
+	const uint8_t *pl;
+	size_t len;
+
+	after_kex_init(a);
+	packet_init(b);
+	CHECK_EQ(send_msg(a, SSH_MSG_KEXINIT), 0);
+	CHECK_EQ(send_msg(a, SSH_MSG_KEX_HYBRID_REPLY), 0);
+	CHECK_EQ(send_msg(a, SSH_MSG_NEWKEYS), 0);
+	carry(a, b, PACKET_OUT_MAX);
+	for (int n = 0; n < 3; n++) {
+		if (n == 2 && added)
+			b->recv_seq++;
+		CHECK_EQ(packet_next(b, &pl, &len), 0);
+	}
+	packet_set_send_key(a, aead(alg, 9));
+	packet_set_recv_key(b, aead(alg, 9));
+}
+
+/*
+ * Terrapin (CVE-2023-48795): a man in the middle adds a message to the
+ * plain phase, so the client's sequence number runs one ahead, then
+ * deletes the server's first sealed message, EXT_INFO. Strict KEX
+ * refuses the addition. Should one get through anyway, the reset after
+ * NEWKEYS still makes the deletion show, with either cipher.
+ */
+TEST(terrapin)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
+		struct packet a, b;
+		const uint8_t *data, *pl;
+		size_t len;
+		int ret;
+
+		/* Added before KEXINIT, or during the exchange. */
+		CHECK_EQ(STRICT(&b, SSH_MSG_IGNORE, SSH_MSG_KEXINIT), -EPROTO);
+		packet_free(&b);
+		CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_IGNORE,
+				SSH_MSG_KEX_HYBRID_REPLY), -EPROTO);
+		packet_free(&b);
+
+		/* Untouched, both sides reset and the sealed part works. */
+		sealed_after_kex(&a, &b, algs[i], false);
+		CHECK_EQ(send_msg(&a, SSH_MSG_EXT_INFO), 0);
+		CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
+		carry(&a, &b, PACKET_OUT_MAX);
+		CHECK_EQ(packet_next(&b, &pl, &len), 0);
+		CHECK_EQ(pl[0], SSH_MSG_EXT_INFO);
+		CHECK_EQ(packet_next(&b, &pl, &len), 0);
+		CHECK_EQ(b.recv_seq, 2);
+		packet_free(&a);
+		packet_free(&b);
+
+		/*
+		 * Added and deleted: without the reset on both sides, the
+		 * client's number would match again, and ChaCha20 would
+		 * take the next message.
+		 */
+		sealed_after_kex(&a, &b, algs[i], true);
+		CHECK_EQ(send_msg(&a, SSH_MSG_EXT_INFO), 0);
+		packet_out(&a, &data, &len);
+		CHECK_EQ(packet_out_done(&a, len), 0);
+		CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
+		carry(&a, &b, PACKET_OUT_MAX);
+		/* ChaCha20 also gets the length wrong, which may show first. */
+		ret = next_until_error(&b);
+		CHECK(ret == -EBADMSG || ret == -EMSGSIZE);
+		packet_free(&a);
+		packet_free(&b);
+	}
+}
+
 int main(void)
 {
 	if (crypto_init())
@@ -629,6 +871,10 @@ int main(void)
 	RUN(aead_bit_flips);
 	RUN(aead_misplaced);
 	RUN(aead_malformed);
+	RUN(strict_kex);
+	RUN(strict_send);
+	RUN(no_wrap);
+	RUN(terrapin);
 
 	return test_result();
 }

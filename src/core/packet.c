@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "core/packet.h"
+#include "core/ssh.h"
 #include "crypto/crypto.h"
 
 /* Without a cipher, whole packets are a multiple of 8 bytes. */
@@ -139,6 +140,49 @@ static bool recv_aligned(const struct packet *p, uint32_t plen)
 	return plen % p->recv_block == 0;
 }
 
+/* The messages of the initial key exchange a client may receive. */
+static unsigned int kex_recv_bit(uint8_t type)
+{
+	switch (type) {
+	case SSH_MSG_KEXINIT:
+		return 1;
+	case SSH_MSG_KEX_HYBRID_REPLY:
+		return 2;
+	case SSH_MSG_NEWKEYS:
+		return 4;
+	default:
+		return 0;
+	}
+}
+
+/* Strict KEX rules for a received message of @type. */
+static int recv_check(struct packet *p, uint8_t type)
+{
+	unsigned int bit = kex_recv_bit(type);
+
+	if (!p->recv_kex_done) {
+		if (!bit || p->kex_seen & bit)
+			return -EPROTO;
+		if (!p->kex_seen && type != SSH_MSG_KEXINIT)
+			return -EPROTO;
+		/* NEWKEYS only once the server has replied. */
+		if (type == SSH_MSG_NEWKEYS &&
+		    !(p->kex_seen & kex_recv_bit(SSH_MSG_KEX_HYBRID_REPLY)))
+			return -EPROTO;
+		p->kex_seen |= bit;
+	}
+	if (type == SSH_MSG_NEWKEYS) {
+		p->recv_kex_done = true;
+		p->recv_seq = 0;
+		return 0;
+	}
+	if (p->recv_seq == UINT32_MAX)
+		return -EOVERFLOW;
+	p->recv_seq++;
+
+	return 0;
+}
+
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 {
 	size_t tag = p->recv_aead ? CRYPTO_AEAD_TAG_LEN : 0;
@@ -177,12 +221,21 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 	pad = in[4];
 	if (pad < PADDING_MIN || pad > plen - 1 - 1)
 		return packet_fail(p, -EBADMSG);
+	err = recv_check(p, in[4 + 1]);
+	if (err)
+		return packet_fail(p, err);
 	*payload = in + 4 + 1;
 	*len = plen - 1 - pad;
 	p->in_used = 4 + plen + tag;
-	p->recv_seq++;
 
 	return 0;
+}
+
+/* What we may send before our first NEWKEYS. */
+static bool kex_send_ok(uint8_t type)
+{
+	return type == SSH_MSG_KEXINIT || type == SSH_MSG_KEX_HYBRID_INIT ||
+	       type == SSH_MSG_NEWKEYS;
 }
 
 int packet_send(struct packet *p, const uint8_t *payload, size_t len)
@@ -199,6 +252,10 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 		return p->err;
 	if (!len || len > PACKET_PAYLOAD_MAX)
 		return -EINVAL;
+	if (!p->send_kex_done && !kex_send_ok(payload[0]))
+		return -EINVAL;
+	if (p->send_seq == UINT32_MAX && payload[0] != SSH_MSG_NEWKEYS)
+		return -EOVERFLOW;
 	pad = block - counted % block;
 	if (pad < PADDING_MIN)
 		pad += block;
@@ -229,7 +286,12 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 		p->out.len -= total;
 		return packet_fail(p, err);
 	}
-	p->send_seq++;
+	if (payload[0] == SSH_MSG_NEWKEYS) {
+		p->send_kex_done = true;
+		p->send_seq = 0;
+	} else {
+		p->send_seq++;
+	}
 
 	return 0;
 }

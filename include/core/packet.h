@@ -19,8 +19,17 @@
  * an AEAD cipher and followed by its tag. Padding then makes the
  * packet without its length a multiple of the cipher's block size
  * (RFC 5647 section 7.2, and the same for ChaCha20-Poly1305).
+ *
+ * Strict KEX (draft-ietf-sshm-strict-kex section 3) is required of
+ * every peer, so its rules hold from the first packet: the first
+ * received must be KEXINIT, and until the first NEWKEYS each way only
+ * the key exchange's own messages pass, each once, and the received
+ * NEWKEYS only after KEX_HYBRID_REPLY. Each NEWKEYS resets
+ * the sequence number in its direction to 0. A sequence number never
+ * wraps: keys must be renewed first.
  */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -47,6 +56,10 @@ struct packet {
 	struct buf out;		/* to send */
 	size_t out_off;		/* where those not yet sent start */
 	uint32_t recv_seq, send_seq;
+	/* Whether the initial key exchange is over, each way. */
+	bool recv_kex_done, send_kex_done;
+	/* Which of its messages have come in. */
+	unsigned int kex_seen;
 	/* NULL until keys are set; block is 0 then. */
 	struct crypto_aead *recv_aead, *send_aead;
 	size_t recv_block, send_block;
@@ -77,14 +90,17 @@ int packet_feed(struct packet *p, const uint8_t *data, size_t len);
  * The next received payload, valid until the next packet_feed() or
  * packet_next(). Returns 0, -EAGAIN if no whole packet is in yet, or
  * an error: -EBADMSG for a malformed packet or a wrong tag, -EMSGSIZE
- * for one too long. The length is checked as soon as it is in, before
- * the tag can be.
+ * for one too long, -EPROTO for a message strict KEX does not allow,
+ * -EOVERFLOW if the sequence number would wrap. The length is checked
+ * as soon as it is in, before the tag can be.
  */
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len);
 
 /*
  * Make a packet of the @len bytes at @payload, to be sent. -ENOBUFS if
  * too much waits to be sent already: hand that to the transport first.
+ * -EINVAL for a message not allowed before our first NEWKEYS, and
+ * -EOVERFLOW if the sequence number would wrap.
  */
 int packet_send(struct packet *p, const uint8_t *payload, size_t len);
 
