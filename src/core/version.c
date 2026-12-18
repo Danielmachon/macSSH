@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "core/version.h"
+
+#define IDENT_PREFIX	"SSH-"
+#define LOCAL_PREFIX	"SSH-2.0-"
+
+/* Ours must fit, without being cut short. */
+_Static_assert(sizeof(LOCAL_PREFIX "macSSH_" MACSSH_VERSION) - 1 <=
+	       VERSION_LINE_MAX, "MACSSH_VERSION is too long");
+
+void version_init(struct version *v)
+{
+	memset(v, 0, sizeof(*v));
+	snprintf(v->local, sizeof(v->local), LOCAL_PREFIX "macSSH_%s",
+		 MACSSH_VERSION);
+	/* The softwareversion must not hold a minus sign or a space. */
+	for (char *p = v->local + strlen(LOCAL_PREFIX); *p; p++) {
+		if (*p == '-' || *p == ' ')
+			*p = '.';
+	}
+}
+
+int version_put(const struct version *v, struct buf *out)
+{
+	size_t len = out->len;
+	int err;
+
+	err = buf_put_bytes(out, v->local, strlen(v->local));
+	if (!err)
+		err = buf_put_bytes(out, "\r\n", 2);
+	if (err)
+		out->len = len;
+
+	return err;
+}
+
+/*
+ * Check the peer's identification line @s of @n bytes, without the
+ * line end. Like OpenSSH, accept a minus sign in the softwareversion,
+ * which some servers send, and 1.99, which RFC 4253 section 5.1 says
+ * means 2.0.
+ */
+static int parse_ident(struct version *v, const uint8_t *s, size_t n)
+{
+	const uint8_t *proto = s + strlen(IDENT_PREFIX), *dash, *sw;
+	size_t proto_len, sw_len;
+
+	if (n > VERSION_LINE_MAX)
+		return -EMSGSIZE;
+	for (size_t i = 0; i < n; i++) {
+		if (s[i] < 0x20 || s[i] > 0x7e)
+			return -EBADMSG;
+	}
+	dash = memchr(proto, '-', s + n - proto);
+	if (!dash)
+		return -EBADMSG;
+	proto_len = dash - proto;
+	if (!(proto_len == 3 && !memcmp(proto, "2.0", 3)) &&
+	    !(proto_len == 4 && !memcmp(proto, "1.99", 4)))
+		return -EPROTONOSUPPORT;
+	sw = dash + 1;
+	for (sw_len = 0; sw + sw_len < s + n && sw[sw_len] != ' '; sw_len++)
+		;
+	if (!sw_len)
+		return -EBADMSG;
+	memcpy(v->peer, s, n);
+	v->peer[n] = 0;
+
+	return 0;
+}
+
+static bool line_is_ident(const struct version *v)
+{
+	return v->line_len >= strlen(IDENT_PREFIX) &&
+	       !memcmp(v->line, IDENT_PREFIX, strlen(IDENT_PREFIX));
+}
+
+/* The line has ended: 1 if it was the identification, else 0. */
+static int line_end(struct version *v)
+{
+	size_t n = v->line_len;
+	int err;
+
+	if (!line_is_ident(v)) {
+		if (++v->other_lines > VERSION_OTHER_LINES_MAX)
+			return -EMSGSIZE;
+		v->line_len = 0;
+		return 0;
+	}
+	/* An identification line is short enough to be kept whole. */
+	if (n && v->line[n - 1] == '\r')
+		n--;
+	err = parse_ident(v, v->line, n);
+	if (err)
+		return err;
+	v->done = true;
+
+	return 1;
+}
+
+/* Add byte @c to the line. */
+static int line_add(struct version *v, uint8_t c)
+{
+	if (!c)
+		return -EBADMSG;
+	if (v->line_len < sizeof(v->line))
+		v->line[v->line_len] = c;
+	v->line_len++;
+	/* Room for the CR. */
+	if (line_is_ident(v) && v->line_len > VERSION_LINE_MAX + 1)
+		return -EMSGSIZE;
+	if (v->line_len > VERSION_OTHER_LINE_MAX)
+		return -EMSGSIZE;
+
+	return 0;
+}
+
+int version_feed(struct version *v, const uint8_t *data, size_t len,
+		 size_t *used)
+{
+	int ret = 0;
+	size_t i;
+
+	*used = 0;
+	if (v->err || v->done)
+		return v->err;
+	for (i = 0; i < len && !ret; i++) {
+		if (data[i] == '\n')
+			ret = line_end(v);
+		else
+			ret = line_add(v, data[i]);
+	}
+	*used = i;
+	if (ret < 0) {
+		v->err = ret;
+		return ret;
+	}
+
+	return v->done ? 0 : -EAGAIN;
+}
