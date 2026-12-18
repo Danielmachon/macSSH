@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# make                 build $(O)/macssh
+# make check           build and run the unit tests
+# make SAN=1 check     the same with AddressSanitizer and UBSan, in build-san/
+# make fuzz            build the fuzzers with clang and run each for FUZZ_TIME s
+# make checkpatch      run the kernel's checkpatch.pl on master..HEAD
+# make V=1             show the full commands
+
+VERSION := 0.0-dev
+
+SAN	?= 0
+WERROR	?= 1
+O	?= $(if $(filter 1,$(SAN)),build-san,build)
+
+FUZZ_CC		?= clang
+FUZZ_TIME	?= 60
+CHECKPATCH	?= checkpatch.pl
+
+CFLAGS	?= -O2 -g
+
+WARNINGS := -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
+	    -Wvla -Wformat=2 -Wundef -Wimplicit-fallthrough -Wpointer-arith
+
+override CPPFLAGS += -Iinclude -DMACSSH_VERSION='"$(VERSION)"'
+override CFLAGS += -std=gnu11 $(WARNINGS) -fPIE -fstack-protector-strong \
+		   -fstack-clash-protection -MMD -MP
+override LDFLAGS += -pie -Wl,-z,relro,-z,now,-z,noexecstack
+
+ifeq ($(WERROR),1)
+override CFLAGS += -Werror
+endif
+
+ifeq ($(SAN),1)
+SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=all
+override CFLAGS += $(SANITIZE) -fno-omit-frame-pointer
+override LDFLAGS += $(SANITIZE)
+else
+override CPPFLAGS += -D_FORTIFY_SOURCE=3
+endif
+
+ifeq ($(V),1)
+Q :=
+quiet = @true
+else
+Q := @
+quiet = @printf '  %-7s %s\n' $(1) $(2)
+endif
+
+LIB_SRCS	:= $(wildcard src/util/*.c src/core/*.c src/crypto/*.c \
+			      src/transport/*.c)
+CLIENT_SRCS	:= $(wildcard src/client/*.c)
+TEST_SRCS	:= $(wildcard tests/unit/test_*.c)
+FUZZ_SRCS	:= $(wildcard tests/fuzz/fuzz_*.c)
+HEADERS		:= $(wildcard include/*/*.h src/*/*.h)
+
+LIB_OBJS	:= $(LIB_SRCS:%.c=$(O)/%.o)
+CLIENT_OBJS	:= $(CLIENT_SRCS:%.c=$(O)/%.o)
+TESTS		:= $(TEST_SRCS:tests/unit/%.c=$(O)/tests/%)
+FUZZERS		:= $(FUZZ_SRCS:tests/fuzz/%.c=$(O)/fuzz/%)
+
+LIB := $(O)/libmacssh.a
+
+.PHONY: all check fuzz checkpatch clean
+.DELETE_ON_ERROR:
+.SECONDARY:
+
+all: $(O)/macssh
+
+$(O)/%.o: %.c
+	$(call quiet,CC,$@)
+	@mkdir -p $(@D)
+	$(Q)$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+
+$(LIB): $(LIB_OBJS)
+	$(call quiet,AR,$@)
+	@mkdir -p $(@D)
+	$(Q)rm -f $@ && $(AR) rcs $@ $^
+
+$(O)/macssh: $(CLIENT_OBJS) $(LIB)
+	$(call quiet,LD,$@)
+	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(O)/tests/%: $(O)/tests/unit/%.o $(LIB)
+	$(call quiet,LD,$@)
+	@mkdir -p $(@D)
+	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+check: all $(TESTS)
+	@fail=0; for t in $(TESTS); do \
+		if $$t; then printf '  %-7s %s\n' PASS $$t; \
+		else printf '  %-7s %s\n' FAIL $$t; fail=1; fi; \
+	done; exit $$fail
+
+# Fuzzers are built from source with their own flags, apart from $(O)'s objects.
+FUZZ_FLAGS := -std=gnu11 -g -O1 -Iinclude -fsanitize=fuzzer,address,undefined \
+	      -fno-sanitize-recover=all
+
+$(O)/fuzz/%: tests/fuzz/%.c $(LIB_SRCS) $(HEADERS)
+	$(call quiet,FUZZ,$@)
+	@mkdir -p $(@D)
+	$(Q)$(FUZZ_CC) $(FUZZ_FLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
+
+fuzz: $(FUZZERS)
+	@for f in $(FUZZERS); do \
+		mkdir -p $$f.corpus && \
+		$$f -max_total_time=$(FUZZ_TIME) -print_final_stats=1 \
+			-artifact_prefix=$$f- $$f.corpus \
+			|| exit 1; \
+	done
+
+# Kernel-only rules, and wire bytes written as split strings in tests.
+CHECKPATCH_IGNORE := FILE_PATH_CHANGES SPDX_LICENSE_TAG PREFER_KERNEL_TYPES \
+		     MISSING_SIGN_OFF PREFER_DEFINED_ATTRIBUTE_MACRO STRING_FRAGMENTS \
+		     SPLIT_STRING MISSING_SPACE
+comma := ,
+empty :=
+space := $(empty) $(empty)
+
+checkpatch:
+	@rm -rf $(O)/patches && mkdir -p $(O)/patches
+	$(Q)git format-patch -q -o $(O)/patches master..HEAD -- . ':!doc/rfc'
+	$(Q)fail=0; for p in $(O)/patches/*.patch; do \
+		$(CHECKPATCH) --no-tree --strict --show-types --quiet \
+			--ignore $(subst $(space),$(comma),$(strip $(CHECKPATCH_IGNORE))) $$p || fail=1; \
+	done; exit $$fail
+
+clean:
+	$(Q)rm -rf build build-san
+
+-include $(LIB_OBJS:.o=.d) $(CLIENT_OBJS:.o=.d) \
+	 $(TEST_SRCS:tests/unit/%.c=$(O)/tests/unit/%.d)
