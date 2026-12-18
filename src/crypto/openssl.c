@@ -20,6 +20,9 @@ static struct ossl_lib_ctx_st *libctx;
 static OSSL_PROVIDER *provider;
 static EVP_MD *md_sha256;
 static EVP_MD *md_sha512;
+static EVP_CIPHER *cipher_gcm;
+static EVP_CIPHER *cipher_chacha;
+static EVP_MAC *mac_poly1305;
 
 struct ossl_lib_ctx_st *crypto_libctx(void)
 {
@@ -36,6 +39,23 @@ const EVP_MD *crypto_md(enum crypto_hash_alg alg)
 	}
 
 	return NULL;
+}
+
+const EVP_CIPHER *crypto_cipher(enum crypto_aead_alg alg)
+{
+	switch (alg) {
+	case CRYPTO_AES256_GCM:
+		return cipher_gcm;
+	case CRYPTO_CHACHA20_POLY1305:
+		return cipher_chacha;
+	}
+
+	return NULL;
+}
+
+EVP_MAC *crypto_poly1305(void)
+{
+	return mac_poly1305;
 }
 
 bool crypto_version_ok(unsigned long v)
@@ -88,6 +108,12 @@ int crypto_init(void)
 	if (!md_sha256 || !md_sha512 || !have_key_types())
 		goto fail;
 
+	cipher_gcm = EVP_CIPHER_fetch(libctx, "AES-256-GCM", NULL);
+	cipher_chacha = EVP_CIPHER_fetch(libctx, "ChaCha20", NULL);
+	mac_poly1305 = EVP_MAC_fetch(libctx, "POLY1305", NULL);
+	if (!cipher_gcm || !cipher_chacha || !mac_poly1305)
+		goto fail;
+
 	return 0;
 
 fail:
@@ -98,6 +124,12 @@ fail:
 
 void crypto_exit(void)
 {
+	EVP_MAC_free(mac_poly1305);
+	mac_poly1305 = NULL;
+	EVP_CIPHER_free(cipher_chacha);
+	cipher_chacha = NULL;
+	EVP_CIPHER_free(cipher_gcm);
+	cipher_gcm = NULL;
 	EVP_MD_free(md_sha512);
 	md_sha512 = NULL;
 	EVP_MD_free(md_sha256);

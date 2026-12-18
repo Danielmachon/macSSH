@@ -136,4 +136,67 @@ int crypto_sig_sign(const struct crypto_sig_key *k, const void *msg,
 int crypto_sig_verify(const uint8_t *pub, size_t pub_len, const void *msg,
 		      size_t n, const uint8_t *sig, size_t sig_len);
 
+/*
+ * Packet ciphers: aes256-gcm@openssh.com (RFC 5647) and
+ * chacha20-poly1305@openssh.com (draft-ietf-sshm-chacha20-poly1305).
+ * Each call handles one whole binary packet, starting with its 4-byte
+ * length, and its 16-byte tag. AES-GCM leaves the length in clear and
+ * authenticates it; ChaCha20 encrypts it with a key of its own.
+ *
+ * AES-GCM ignores @seq: its nonce counts the calls instead, and every
+ * seal or open that gets past the argument checks advances it, a
+ * failed open included. Open each packet once, and drop the connection
+ * when open fails.
+ */
+enum crypto_aead_alg {
+	CRYPTO_AES256_GCM,
+	CRYPTO_CHACHA20_POLY1305,
+};
+
+#define CRYPTO_AEAD_TAG_LEN	16
+#define CRYPTO_AEAD_KEY_MAX	64
+#define CRYPTO_AEAD_IV_MAX	12
+
+struct crypto_aead;
+
+/*
+ * Key and IV bytes to derive, and the block size: padding must make the
+ * packet without its 4-byte length a multiple of it. 0 for an unknown
+ * @alg.
+ */
+size_t crypto_aead_key_len(enum crypto_aead_alg alg);
+size_t crypto_aead_iv_len(enum crypto_aead_alg alg);
+size_t crypto_aead_block_len(enum crypto_aead_alg alg);
+
+int crypto_aead_new(struct crypto_aead **ap, enum crypto_aead_alg alg,
+		    const uint8_t *key, size_t key_len,
+		    const uint8_t *iv, size_t iv_len);
+
+/* Free and wipe the keys; accepts NULL. */
+void crypto_aead_free(struct crypto_aead *a);
+
+/*
+ * The packet length from the first 4 bytes of a received packet, for
+ * sequence number @seq. It is not authenticated until open succeeds.
+ */
+int crypto_aead_length(struct crypto_aead *a, uint32_t seq,
+		       const uint8_t *in, size_t in_len, uint32_t *len);
+
+/*
+ * Encrypt the @n bytes of packet at @in into @out, which holds @n bytes
+ * plus the tag. @out may be @in.
+ */
+int crypto_aead_seal(struct crypto_aead *a, uint32_t seq,
+		     const uint8_t *in, size_t n,
+		     uint8_t *out, size_t out_len);
+
+/*
+ * Check the tag of the @in_len bytes at @in, which end in the tag, and
+ * decrypt into @out, which holds @in_len minus the tag. Returns -EBADMSG
+ * and wipes @out if the tag is wrong. @out may be @in.
+ */
+int crypto_aead_open(struct crypto_aead *a, uint32_t seq,
+		     const uint8_t *in, size_t in_len,
+		     uint8_t *out, size_t out_len);
+
 #endif

@@ -17,6 +17,20 @@ struct ossl_lib_ctx_st *crypto_libctx(void);
 
 /* Fetched by crypto_init(); NULL before it. */
 const EVP_MD *crypto_md(enum crypto_hash_alg alg);
+const EVP_CIPHER *crypto_cipher(enum crypto_aead_alg alg);
+EVP_MAC *crypto_poly1305(void);
+
+/*
+ * Plain AES-256-GCM with a 12-byte IV and any AAD, exposed so the tests
+ * can check it against general vectors. @out may be @in.
+ */
+int crypto_gcm_seal(const uint8_t *key, const uint8_t *iv,
+		    const uint8_t *aad, size_t aad_len,
+		    const uint8_t *in, size_t n, uint8_t *out, uint8_t *tag);
+int crypto_gcm_open(const uint8_t *key, const uint8_t *iv,
+		    const uint8_t *aad, size_t aad_len,
+		    const uint8_t *in, size_t n, const uint8_t *tag,
+		    uint8_t *out);
 
 /* True if all @n bytes are zero; the time taken depends only on @n. */
 bool crypto_all_zero(const uint8_t *p, size_t n);
