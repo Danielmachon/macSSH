@@ -3,6 +3,7 @@
 #include <errno.h>
 
 #include <openssl/crypto.h>
+#include <openssl/evp.h>
 #include <openssl/provider.h>
 #include <openssl/rand.h>
 
@@ -16,10 +17,24 @@
 /* Process-wide library state, not session state. */
 static struct ossl_lib_ctx_st *libctx;
 static OSSL_PROVIDER *provider;
+static EVP_MD *md_sha256;
+static EVP_MD *md_sha512;
 
 struct ossl_lib_ctx_st *crypto_libctx(void)
 {
 	return libctx;
+}
+
+const EVP_MD *crypto_md(enum crypto_hash_alg alg)
+{
+	switch (alg) {
+	case CRYPTO_SHA256:
+		return md_sha256;
+	case CRYPTO_SHA512:
+		return md_sha512;
+	}
+
+	return NULL;
 }
 
 bool crypto_version_ok(unsigned long v)
@@ -43,16 +58,28 @@ int crypto_init(void)
 		return -ENOMEM;
 
 	provider = OSSL_PROVIDER_load(libctx, "default");
-	if (!provider) {
-		crypto_exit();
-		return -ENOTSUP;
-	}
+	if (!provider)
+		goto fail;
+
+	md_sha256 = EVP_MD_fetch(libctx, "SHA2-256", NULL);
+	md_sha512 = EVP_MD_fetch(libctx, "SHA2-512", NULL);
+	if (!md_sha256 || !md_sha512)
+		goto fail;
 
 	return 0;
+
+fail:
+	crypto_exit();
+
+	return -ENOTSUP;
 }
 
 void crypto_exit(void)
 {
+	EVP_MD_free(md_sha512);
+	md_sha512 = NULL;
+	EVP_MD_free(md_sha256);
+	md_sha256 = NULL;
 	if (provider)
 		OSSL_PROVIDER_unload(provider);
 	provider = NULL;

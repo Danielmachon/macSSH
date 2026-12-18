@@ -32,4 +32,32 @@ int crypto_random(void *p, size_t n);
 /* Compare in constant time; true if the @n bytes are equal. */
 bool crypto_memeq(const void *a, const void *b, size_t n);
 
+enum crypto_hash_alg {
+	CRYPTO_SHA256,
+	CRYPTO_SHA512,
+};
+
+#define CRYPTO_SHA256_LEN	32
+#define CRYPTO_SHA512_LEN	64
+#define CRYPTO_HASH_MAX		64
+
+struct crypto_hash;
+
+/* Digest length of @alg, or 0 if @alg is not known. */
+size_t crypto_hash_len(enum crypto_hash_alg alg);
+
+/*
+ * Incremental hashing. @len given to crypto_hash_final() must be the
+ * digest length. A context cannot be used again after final; it is
+ * still freed with crypto_hash_free(), which accepts NULL.
+ */
+int crypto_hash_new(struct crypto_hash **h, enum crypto_hash_alg alg);
+int crypto_hash_update(struct crypto_hash *h, const void *p, size_t n);
+int crypto_hash_final(struct crypto_hash *h, uint8_t *out, size_t len);
+void crypto_hash_free(struct crypto_hash *h);
+
+/* One-shot hash of @n bytes at @p. */
+int crypto_hash(enum crypto_hash_alg alg, const void *p, size_t n,
+		uint8_t *out, size_t len);
+
 #endif

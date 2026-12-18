@@ -29,6 +29,29 @@ static int test_failures;
 #define TEST(name)	static void test_##name(void)
 #define RUN(name)	test_##name()
 
+/*
+ * Decode the hex string @s into @out, which holds @max bytes. Returns
+ * the number of bytes, or exits on malformed or oversized input.
+ */
+static inline size_t test_hex(const char *s, unsigned char *out, size_t max)
+{
+	size_t n = strlen(s) / 2;
+
+	if (strlen(s) % 2 || n > max)
+		goto bad;
+	for (size_t i = 0; i < n; i++) {
+		unsigned int v;
+
+		if (sscanf(s + 2 * i, "%2x", &v) != 1)
+			goto bad;
+		out[i] = v;
+	}
+	return n;
+bad:
+	fprintf(stderr, "bad hex test input: %.40s\n", s);
+	exit(EXIT_FAILURE);
+}
+
 static inline int test_result(void)
 {
 	return test_failures ? EXIT_FAILURE : EXIT_SUCCESS;

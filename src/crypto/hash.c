@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <errno.h>
+#include <stdlib.h>
+
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+
+#include "crypto/crypto.h"
+#include "internal.h"
+
+struct crypto_hash {
+	EVP_MD_CTX *ctx;
+	size_t len;
+	bool done;
+};
+
+size_t crypto_hash_len(enum crypto_hash_alg alg)
+{
+	switch (alg) {
+	case CRYPTO_SHA256:
+		return CRYPTO_SHA256_LEN;
+	case CRYPTO_SHA512:
+		return CRYPTO_SHA512_LEN;
+	}
+
+	return 0;
+}
+
+int crypto_hash_new(struct crypto_hash **hp, enum crypto_hash_alg alg)
+{
+	const EVP_MD *md = crypto_md(alg);
+	struct crypto_hash *h;
+
+	*hp = NULL;
+	if (!md)
+		return -EINVAL;
+
+	h = calloc(1, sizeof(*h));
+	if (!h)
+		return -ENOMEM;
+	h->len = crypto_hash_len(alg);
+
+	h->ctx = EVP_MD_CTX_new();
+	if (!h->ctx) {
+		free(h);
+		return -ENOMEM;
+	}
+	if (!EVP_DigestInit_ex2(h->ctx, md, NULL)) {
+		crypto_hash_free(h);
+		return -EIO;
+	}
+
+	*hp = h;
+
+	return 0;
+}
+
+int crypto_hash_update(struct crypto_hash *h, const void *p, size_t n)
+{
+	if (h->done)
+		return -EINVAL;
+	if (!EVP_DigestUpdate(h->ctx, p, n))
+		return -EIO;
+
+	return 0;
+}
+
+int crypto_hash_final(struct crypto_hash *h, uint8_t *out, size_t len)
+{
+	if (h->done || len != h->len)
+		return -EINVAL;
+	h->done = true;
+	if (!EVP_DigestFinal_ex(h->ctx, out, NULL)) {
+		OPENSSL_cleanse(out, len);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+void crypto_hash_free(struct crypto_hash *h)
+{
+	if (!h)
+		return;
+	/* Frees and cleanses the digest state. */
+	EVP_MD_CTX_free(h->ctx);
+	free(h);
+}
+
+int crypto_hash(enum crypto_hash_alg alg, const void *p, size_t n,
+		uint8_t *out, size_t len)
+{
+	const EVP_MD *md = crypto_md(alg);
+
+	if (!md || len != crypto_hash_len(alg))
+		return -EINVAL;
+	if (!EVP_Digest(p, n, out, NULL, md, NULL)) {
+		OPENSSL_cleanse(out, len);
+		return -EIO;
+	}
+
+	return 0;
+}
