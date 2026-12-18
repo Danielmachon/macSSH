@@ -21,6 +21,15 @@ TEST(mem_wipe)
 	mem_wipe(NULL, 16);
 }
 
+TEST(array_size)
+{
+	static const char *const names[] = { "a", "b", "c" };
+	uint32_t words[7];
+
+	CHECK_EQ(ARRAY_SIZE(names), 3);
+	CHECK_EQ(ARRAY_SIZE(words), 7);
+}
+
 /* Run log_msg() with stderr redirected, and return what it printed. */
 static const char *capture(enum log_level level, const char *msg)
 {
@@ -86,6 +95,7 @@ TEST(log_escapes)
 int main(void)
 {
 	RUN(mem_wipe);
+	RUN(array_size);
 	RUN(log_levels);
 	RUN(log_escapes);
 
