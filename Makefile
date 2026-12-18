@@ -26,6 +26,7 @@ override CPPFLAGS += -Iinclude -DMACSSH_VERSION='"$(VERSION)"'
 override CFLAGS += -std=gnu11 $(WARNINGS) -fPIE -fstack-protector-strong \
 		   -fstack-clash-protection -MMD -MP
 override LDFLAGS += -pie -Wl,-z,relro,-z,now,-z,noexecstack
+override LDLIBS += -lcrypto
 
 ifeq ($(WERROR),1)
 override CFLAGS += -Werror
@@ -109,10 +110,11 @@ fuzz: $(FUZZERS)
 			|| exit 1; \
 	done
 
-# Kernel-only rules, and wire bytes written as split strings in tests.
+# Kernel-only rules, wire bytes written as split strings in tests, and
+# OpenSSL's own CamelCase names.
 CHECKPATCH_IGNORE := FILE_PATH_CHANGES SPDX_LICENSE_TAG PREFER_KERNEL_TYPES \
 		     MISSING_SIGN_OFF PREFER_DEFINED_ATTRIBUTE_MACRO STRING_FRAGMENTS \
-		     SPLIT_STRING MISSING_SPACE
+		     SPLIT_STRING MISSING_SPACE CAMELCASE
 comma := ,
 empty :=
 space := $(empty) $(empty)

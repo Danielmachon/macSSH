@@ -31,6 +31,9 @@ message saying what it lacks.
   not expected in the current state are errors.
 - Secrets are wiped after use and compared in constant time.
 - Randomness comes only from the kernel, through OpenSSL.
+- OpenSSL runs in a library context of our own with only its default
+  provider, and reads no configuration file, so the system setup
+  cannot change which implementations are used.
 - Key exchange and host key rules have no exceptions, per host or
   global.
 
