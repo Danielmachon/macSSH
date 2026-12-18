@@ -1,0 +1,87 @@
+# macSSH design
+
+macSSH is a small, strictly post-quantum SSH client. It refuses any
+connection that is not protected by post-quantum key exchange and a
+post-quantum host key, and it says plainly what protected each
+connection. A server may follow after 0.1.
+
+## Algorithms
+
+Only these are offered or accepted. There is no fallback and no option
+to weaken them.
+
+| Purpose | Algorithm | Specification |
+|---|---|---|
+| Key exchange | mlkem768x25519-sha256 | RFC 10042 |
+| Host and user keys | ssh-mldsa44-ed25519 | draft-ietf-sshm-composite-sigs |
+| Encryption | aes256-gcm@openssh.com | RFC 5647, OpenSSH PROTOCOL |
+| Encryption | chacha20-poly1305@openssh.com | draft-ietf-sshm-chacha20-poly1305 |
+| Compression | none | RFC 4253 |
+
+Strict key exchange (draft-ietf-sshm-strict-kex) is required, under
+both its draft and its OpenSSH names. Both ciphers are AEAD, so no
+MAC is negotiated. A server that lacks any of these is refused with a
+message saying what it lacks.
+
+## Security rules
+
+- Data from the network is read only through the bounds-checked
+  reader in `util/buf.h`.
+- Any protocol or crypto error ends the connection. Messages that are
+  not expected in the current state are errors.
+- Secrets are wiped after use and compared in constant time.
+- Randomness comes only from the kernel, through OpenSSL.
+- Key exchange and host key rules have no exceptions, per host or
+  global.
+
+## Modules
+
+| Directory | Contents | May use |
+|---|---|---|
+| `src/util` | Wire buffers, logging, memory helpers | libc |
+| `src/crypto` | Our crypto API and its OpenSSL backend | util, OpenSSL |
+| `src/core` | SSH protocol: packets, key exchange, login, channels | util, crypto API |
+| `src/transport` | Memory, TCP, descriptor and command transports | util, libc |
+| `src/client` | The macssh program: config, known_hosts, terminal | all of the above |
+
+`core` does no I/O and never calls OpenSSL. It takes received bytes
+and produces bytes to send; the client moves them through a transport.
+Shared headers are in `include/`, one directory per module.
+
+## Transports
+
+A transport is a reliable, ordered, two-way byte stream behind
+`struct transport_ops`: connect, read, write, close, and pollfds,
+timeout and process for the event loop. Calls never block, and reads
+and writes may be partial. SSH encryption and host key checks stay on
+whatever the transport is. 0.1 has memory, TCP, descriptor and command
+transports; MPTCP and QUIC may follow.
+
+## Conventions
+
+- Linux kernel coding style, C11 with GNU extensions.
+- One `SPDX-License-Identifier: GPL-3.0-or-later` line per file.
+- Functions return 0 or a negative errno value, and clean up with
+  `goto`. Results are never ignored.
+- No global state for sessions: pass `struct session *`.
+- Names are prefixed by module, such as `kex_`, `packet_`,
+  `transport_`.
+
+## Testing
+
+- `make check`: unit tests, also run with `make SAN=1 check`.
+- `make fuzz`: libFuzzer harnesses for every parser.
+- Interop tests against OpenSSH and Dropbear built from pinned sources
+  under `tests/ext/`.
+- A misbehaving test server in `tests/peer/` that sends wrong, early
+  or malformed messages.
+- Self-tests built into macssh: at every start it checks the OpenSSL
+  version and runs known-answer tests for each algorithm, and refuses
+  to start if one fails. `macssh --selftest` runs the full set.
+
+## Commits
+
+Kernel style: one logical change per commit, and every commit builds
+and passes `make check`. The subject is `area: summary`, where the
+area is usually the module. The body is brief: why the change is
+needed, and how it was tested when that is not obvious. No trailers.
