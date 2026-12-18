@@ -195,7 +195,7 @@ TEST(refusals)
 	len = server_kexinit(msg, sizeof(msg), openssh, true);
 	CHECK_EQ(kex_parse_kexinit(msg, len, &ki), 0);
 	CHECK_EQ(kex_choose(&ki, true, &algs), KEX_GUESS);
-	CHECK(!strcmp(kex_refusal_str(KEX_GUESS + 1), "unknown"));
+	CHECK(!strcmp(kex_refusal_str(KEX_HOST_KEY_CHANGED + 1), "unknown"));
 }
 
 /* Cut short anywhere, with bytes after it, or not a KEXINIT. */

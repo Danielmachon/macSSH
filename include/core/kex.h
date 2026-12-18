@@ -13,6 +13,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/packet.h"
+#include "core/version.h"
 #include "crypto/crypto.h"
 #include "util/buf.h"
 
@@ -49,7 +51,7 @@ struct kex_algs {
 	enum crypto_aead_alg cipher_c2s, cipher_s2c;
 };
 
-/* Why a server's KEXINIT is refused; 0 if it is not. */
+/* Why the server's side of an exchange is refused; 0 if it is not. */
 enum kex_refusal {
 	KEX_OK,
 	KEX_NO_METHOD,		/* no mlkem768x25519-sha256 */
@@ -59,6 +61,10 @@ enum kex_refusal {
 	KEX_NO_COMPRESSION,	/* "none" not offered */
 	KEX_NO_STRICT,		/* no strict KEX marker */
 	KEX_GUESS,		/* a guessed packet would follow */
+	KEX_BAD_HOST_KEY,	/* not an ssh-mldsa44-ed25519 key */
+	KEX_BAD_SIGNATURE,	/* the exchange hash's signature */
+	KEX_HOST_KEY_REFUSED,	/* by the host key callback */
+	KEX_HOST_KEY_CHANGED,	/* in a rekey */
 };
 
 /* A short description of @why, for messages. */
@@ -116,5 +122,99 @@ int kex_derive(const uint8_t *k, size_t k_len, const uint8_t *h,
 int kex_new_aead(struct crypto_aead **a, enum crypto_aead_alg alg, bool c2s,
 		 const uint8_t *k, size_t k_len, const uint8_t *h,
 		 const uint8_t *session_id);
+
+/*
+ * The client side of the key exchange, over a packet layer and the
+ * version exchange, which must be done before KEX_HYBRID_REPLY comes.
+ * kex_start() sends our first KEXINIT, and the server's KEXINIT also
+ * starts an exchange: the first, or a rekey. Every received message
+ * goes to kex_recv(). It answers what belongs to the exchange, and
+ * sets the new keys in the packet layer: the send key right after our
+ * NEWKEYS, the receive key on the server's.
+ *
+ * Messages of the key exchange are sent from within these calls, so
+ * the session must leave KEX_OUT_ROOM free in the packet layer's
+ * output. While kex_busy() it sends nothing of its own.
+ *
+ * Any error ends the exchange for good, and every later call returns
+ * it. Errors: -EPROTO for a message out of place, -EBADMSG for a
+ * malformed one or a bad signature, -EPERM if what the server offers
+ * is refused, and those of the packet layer and the crypto API. Where
+ * there is a reason to give, kex.why holds it.
+ */
+
+/* Room in the packet layer's output for one exchange's messages. */
+#define KEX_OUT_ROOM		4096
+
+/* Keys are renewed after 2^31 packets or 1 GiB, whichever way. */
+#define KEX_REKEY_PACKETS	0x80000000U
+#define KEX_REKEY_BYTES		(1024ULL * 1024 * 1024)
+
+/*
+ * Asked about the server's host key in the first exchange, once the
+ * key has signed the exchange hash: 0 accepts it, and any negative
+ * errno refuses it and is returned. In a rekey the key must be the
+ * same, and is not asked about again.
+ */
+typedef int (*kex_host_key_fn)(void *arg, const uint8_t *pub, size_t len);
+
+enum kex_state {
+	KEX_IDLE,	/* none running */
+	KEX_INIT,	/* our KEXINIT is sent; the server's may come */
+	KEX_REPLY,	/* KEX_HYBRID_INIT is sent */
+	KEX_NEWKEYS,	/* our NEWKEYS is sent */
+};
+
+struct kex {
+	struct packet *p;
+	const struct version *v;
+	kex_host_key_fn host_key;
+	void *host_key_arg;
+	enum kex_state state;
+	bool got_kexinit;	/* the server's, in this exchange */
+	unsigned int done;	/* exchanges completed */
+	struct kex_algs algs;
+	struct buf i_c, i_s;	/* both KEXINIT payloads */
+	struct crypto_kem *kem;
+	uint8_t c_init[CRYPTO_KEM_INIT_LEN];
+	/* The server's keys, set at its NEWKEYS. */
+	struct crypto_aead *recv_aead;
+	uint8_t session_id[KEX_HASH_LEN];
+	uint8_t host_pub[CRYPTO_SIG_PUB_LEN];
+	/* RFC 8308: only as the first message after the first NEWKEYS. */
+	bool ext_info_next;
+	bool ext_info;		/* one came */
+	bool ext_sig_alg;	/* server-sig-algs has ssh-mldsa44-ed25519 */
+	bool ext_ping;		/* ping@openssh.com */
+	enum kex_refusal why;
+	int err;
+};
+
+/* What kex_recv() returns for a message that is not the exchange's. */
+#define KEX_PASS	1
+
+void kex_setup(struct kex *k, struct packet *p, const struct version *v,
+	       kex_host_key_fn host_key, void *arg);
+/* Free, and wipe what was secret. */
+void kex_free(struct kex *k);
+
+/* Send our first KEXINIT. */
+int kex_start(struct kex *k);
+
+/*
+ * Take a received message: 0 if it was the exchange's, KEX_PASS if it
+ * is the session's to handle, or an error. A message the session
+ * handles may not come while the server is in an exchange.
+ */
+int kex_recv(struct kex *k, const uint8_t *payload, size_t len);
+
+/* True until our first NEWKEYS, and from our KEXINIT to our NEWKEYS. */
+bool kex_busy(const struct kex *k);
+
+/* Whether the keys in use are due for renewal. */
+bool kex_rekey_due(const struct kex *k);
+
+/* Start a rekey: -EBUSY while an exchange runs or before the first. */
+int kex_rekey(struct kex *k);
 
 #endif

@@ -33,6 +33,10 @@ static const char *const refusals[] = {
 	[KEX_NO_COMPRESSION] = "no uncompressed mode",
 	[KEX_NO_STRICT] = "no strict KEX (Terrapin protection)",
 	[KEX_GUESS] = "a guessed key exchange packet",
+	[KEX_BAD_HOST_KEY] = "a malformed or other host key",
+	[KEX_BAD_SIGNATURE] = "a bad host key signature",
+	[KEX_HOST_KEY_REFUSED] = "host key refused",
+	[KEX_HOST_KEY_CHANGED] = "host key changed in a rekey",
 };
 
 const char *kex_refusal_str(enum kex_refusal why)
