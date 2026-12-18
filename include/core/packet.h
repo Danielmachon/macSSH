@@ -25,8 +25,9 @@
  * received must be KEXINIT, and until the first NEWKEYS each way only
  * the key exchange's own messages pass, each once, and the received
  * NEWKEYS only after KEX_HYBRID_REPLY. Each NEWKEYS resets
- * the sequence number in its direction to 0. A sequence number never
- * wraps: keys must be renewed first.
+ * the sequence number in its direction to 0, and the count of bytes
+ * under the key. A sequence number never wraps: keys must be renewed
+ * first.
  */
 
 #include <stdbool.h>
@@ -56,6 +57,8 @@ struct packet {
 	struct buf out;		/* to send */
 	size_t out_off;		/* where those not yet sent start */
 	uint32_t recv_seq, send_seq;
+	/* Bytes of whole packets since the last NEWKEYS each way. */
+	uint64_t recv_bytes, send_bytes;
 	/* Whether the initial key exchange is over, each way. */
 	bool recv_kex_done, send_kex_done;
 	/* Which of its messages have come in. */

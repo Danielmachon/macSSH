@@ -744,6 +744,32 @@ TEST(strict_send)
 	packet_free(&a);
 }
 
+/* Bytes of whole packets are counted each way, from 0 at each NEWKEYS. */
+TEST(byte_count)
+{
+	struct packet a, b;
+	const uint8_t *pl, *data;
+	size_t len, out;
+
+	after_kex_init(&a);
+	after_kex_init(&b);
+	for (int i = 0; i < 2; i++) {
+		CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
+		packet_out(&a, &data, &out);
+		carry(&a, &b, PACKET_OUT_MAX);
+		CHECK_EQ(packet_next(&b, &pl, &len), 0);
+		CHECK_EQ(a.send_bytes, (i + 1) * out);
+		CHECK_EQ(b.recv_bytes, (i + 1) * out);
+	}
+	CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
+	carry(&a, &b, PACKET_OUT_MAX);
+	CHECK_EQ(packet_next(&b, &pl, &len), 0);
+	CHECK_EQ(a.send_bytes, 0);
+	CHECK_EQ(b.recv_bytes, 0);
+	packet_free(&a);
+	packet_free(&b);
+}
+
 /* No wrap: 2^32 - 1 is the last number, and only NEWKEYS may use it. */
 TEST(no_wrap)
 {
@@ -873,6 +899,7 @@ int main(void)
 	RUN(aead_malformed);
 	RUN(strict_kex);
 	RUN(strict_send);
+	RUN(byte_count);
 	RUN(no_wrap);
 	RUN(terrapin);
 

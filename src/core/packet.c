@@ -227,6 +227,10 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 	*payload = in + 4 + 1;
 	*len = plen - 1 - pad;
 	p->in_used = 4 + plen + tag;
+	if (in[4 + 1] == SSH_MSG_NEWKEYS)
+		p->recv_bytes = 0;
+	else
+		p->recv_bytes += p->in_used;
 
 	return 0;
 }
@@ -289,8 +293,10 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 	if (payload[0] == SSH_MSG_NEWKEYS) {
 		p->send_kex_done = true;
 		p->send_seq = 0;
+		p->send_bytes = 0;
 	} else {
 		p->send_seq++;
+		p->send_bytes += total;
 	}
 
 	return 0;
