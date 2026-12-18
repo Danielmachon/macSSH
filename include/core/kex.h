@@ -86,4 +86,35 @@ int kex_parse_kexinit(const uint8_t *payload, size_t len,
 enum kex_refusal kex_choose(const struct kex_init *ki, bool first,
 			    struct kex_algs *algs);
 
+/* The exchange hash H and the session ID are SHA-256 digests. */
+#define KEX_HASH_LEN	CRYPTO_SHA256_LEN
+
+/* What goes into H, RFC 10042 section 2.5. Each is hashed as a string. */
+struct kex_hash_input {
+	const char *v_c, *v_s;		/* identification lines, no CR LF */
+	const uint8_t *i_c, *i_s;	/* KEXINIT payloads */
+	const uint8_t *k_s;		/* the server's host key blob */
+	const uint8_t *c_init, *s_reply;
+	const uint8_t *k;		/* the shared secret */
+	size_t i_c_len, i_s_len, k_s_len, c_init_len, s_reply_len, k_len;
+};
+
+int kex_exchange_hash(const struct kex_hash_input *in, uint8_t *h,
+		      size_t len);
+
+/*
+ * Derive @len bytes of key material for @letter, 'A' to 'F', as RFC
+ * 4253 section 7.2 does, with K as a string (RFC 10042), from the
+ * shared secret @k, the exchange hash @h and the @session_id, which is
+ * the first exchange's H.
+ */
+int kex_derive(const uint8_t *k, size_t k_len, const uint8_t *h,
+	       const uint8_t *session_id, char letter, uint8_t *out,
+	       size_t len);
+
+/* A cipher of @alg for one direction, with its key and IV derived. */
+int kex_new_aead(struct crypto_aead **a, enum crypto_aead_alg alg, bool c2s,
+		 const uint8_t *k, size_t k_len, const uint8_t *h,
+		 const uint8_t *session_id);
+
 #endif

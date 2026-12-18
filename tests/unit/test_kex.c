@@ -230,6 +230,162 @@ TEST(malformed)
 	CHECK(ki.first_kex_packet_follows);
 }
 
+/* The byte pattern the vectors were made from. */
+static void pattern(uint8_t *p, size_t n, unsigned int seed)
+{
+	for (size_t i = 0; i < n; i++)
+		p[i] = (uint8_t)(i * 7 + seed);
+}
+
+/*
+ * Vectors computed apart from this code, with Python's hashlib, from
+ * the patterns and lines below.
+ */
+static uint8_t i_c[50], i_s[60], k_s[100], c_init[1216], s_reply[1120];
+static uint8_t k[32], sid[32];
+
+static const struct kex_hash_input hash_input = {
+	.v_c = "SSH-2.0-macSSH_test",
+	.v_s = "SSH-2.0-OpenSSH_10.6",
+	.i_c = i_c, .i_c_len = sizeof(i_c),
+	.i_s = i_s, .i_s_len = sizeof(i_s),
+	.k_s = k_s, .k_s_len = sizeof(k_s),
+	.c_init = c_init, .c_init_len = sizeof(c_init),
+	.s_reply = s_reply, .s_reply_len = sizeof(s_reply),
+	.k = k, .k_len = sizeof(k),
+};
+
+#define H_HEX	"64710b17a818c0945956277f903c8c91" \
+		"67ce69d31fa53fbfe378ffede401beb9"
+
+static void vector_inputs(void)
+{
+	pattern(i_c, sizeof(i_c), 1);
+	pattern(i_s, sizeof(i_s), 2);
+	pattern(k_s, sizeof(k_s), 3);
+	pattern(c_init, sizeof(c_init), 4);
+	pattern(s_reply, sizeof(s_reply), 5);
+	pattern(k, sizeof(k), 6);
+	pattern(sid, sizeof(sid), 9);
+}
+
+TEST(exchange_hash)
+{
+	uint8_t h[KEX_HASH_LEN], want[KEX_HASH_LEN];
+	struct kex_hash_input in = hash_input;
+
+	vector_inputs();
+	test_hex(H_HEX, want, sizeof(want));
+	CHECK_EQ(kex_exchange_hash(&in, h, sizeof(h)), 0);
+	CHECK_MEM(h, want, sizeof(h));
+	CHECK_EQ(kex_exchange_hash(&in, h, sizeof(h) - 1), -EINVAL);
+
+	/* Each input counts, and so does where one ends. */
+	in.i_c_len--;
+	CHECK_EQ(kex_exchange_hash(&in, h, sizeof(h)), 0);
+	CHECK(memcmp(h, want, sizeof(h)));
+	in = hash_input;
+	in.v_s = "SSH-2.0-OpenSSH_10.7";
+	CHECK_EQ(kex_exchange_hash(&in, h, sizeof(h)), 0);
+	CHECK(memcmp(h, want, sizeof(h)));
+}
+
+TEST(derive)
+{
+	static const struct {
+		char letter;
+		bool rekey;	/* a session ID other than H */
+		size_t len;
+		const char *hex;
+	} cases[] = {
+		{ 'A', false, 12, "79174e21710308e8da146c15" },
+		{ 'C', false, 32, "b47654fcd652c2c25e1312bc9c66a4c2"
+				  "79f012e142a8e791dda5fa4309d31d04" },
+		{ 'D', false, 64, "adcb0fc4f99e85c597784ad71ff95838"
+				  "30fdaadc064f9b155d705b50dcc6651d"
+				  "fb0097a789a417695d06dd6563f0f1f7"
+				  "11736beca72cfe86e85026294a288022" },
+		{ 'B', true, 12, "acb62e6927d3258bb20ee8d9" },
+		{ 'C', true, 64, "983af746323666f28803769916f0f4b6"
+				 "9915b0d66f355179b744fd3ceb4f6c42"
+				 "e48b1594c40a57e721781e5cef29002e"
+				 "f4b48933f227770615f7844ee2f03cea" },
+		/* Three blocks: the third hashes both before it. */
+		{ 'E', false, 96, "7e3975d5b165fc2e3e7a5e65e0ab4a7c"
+				  "8774fe0652763038a78dacc3970454cd"
+				  "c04da42d2f6030be5e4665869ca18dc0"
+				  "24594a972053649c001bb26f8c5c5d8f"
+				  "d6373b87250f32975d6bdc13069f3964"
+				  "dc123c16b6452e3fc0ff5b39fb47360f" },
+	};
+	uint8_t h[KEX_HASH_LEN], out[96], want[96];
+
+	vector_inputs();
+	test_hex(H_HEX, h, sizeof(h));
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		size_t n = test_hex(cases[i].hex, want, sizeof(want));
+		const uint8_t *id = h;
+
+		if (cases[i].rekey)
+			id = sid;
+		CHECK_EQ(n, cases[i].len);
+		CHECK_EQ(kex_derive(k, sizeof(k), h, id, cases[i].letter, out,
+				    n), 0);
+		CHECK_MEM(out, want, n);
+	}
+	CHECK_EQ(kex_derive(k, sizeof(k), h, h, 'G', out, 8), -EINVAL);
+	CHECK_EQ(kex_derive(k, sizeof(k), h, h, '@', out, 8), -EINVAL);
+}
+
+/* The ciphers get the derived key and IV for their direction. */
+TEST(new_aead)
+{
+	static const struct {
+		enum crypto_aead_alg alg;
+		bool c2s;
+		const char *key, *iv;
+	} cases[] = {
+		{ CRYPTO_AES256_GCM, true,
+		  "b47654fcd652c2c25e1312bc9c66a4c2"
+		  "79f012e142a8e791dda5fa4309d31d04",
+		  "79174e21710308e8da146c15" },
+		{ CRYPTO_CHACHA20_POLY1305, false,
+		  "adcb0fc4f99e85c597784ad71ff95838"
+		  "30fdaadc064f9b155d705b50dcc6651d"
+		  "fb0097a789a417695d06dd6563f0f1f7"
+		  "11736beca72cfe86e85026294a288022", "" },
+	};
+	uint8_t h[KEX_HASH_LEN], key[64], iv[12];
+	uint8_t pkt[32] = { 0, 0, 0, 28, 4 }, a_out[48], b_out[48];
+
+	vector_inputs();
+	test_hex(H_HEX, h, sizeof(h));
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct crypto_aead *a, *b;
+		size_t key_len = test_hex(cases[i].key, key, sizeof(key));
+		size_t iv_len = test_hex(cases[i].iv, iv, sizeof(iv));
+
+		CHECK_EQ(kex_new_aead(&a, cases[i].alg, cases[i].c2s, k,
+				      sizeof(k), h, h), 0);
+		CHECK_EQ(crypto_aead_new(&b, cases[i].alg, key, key_len, iv,
+					 iv_len), 0);
+		CHECK_EQ(crypto_aead_seal(a, 3, pkt, sizeof(pkt), a_out,
+					  sizeof(a_out)), 0);
+		CHECK_EQ(crypto_aead_seal(b, 3, pkt, sizeof(pkt), b_out,
+					  sizeof(b_out)), 0);
+		CHECK_MEM(a_out, b_out, sizeof(a_out));
+		crypto_aead_free(a);
+		crypto_aead_free(b);
+	}
+	{
+		struct crypto_aead *a = (struct crypto_aead *)1;
+
+		CHECK_EQ(kex_new_aead(&a, 99, true, k, sizeof(k), h, h),
+			 -EINVAL);
+		CHECK(!a);
+	}
+}
+
 int main(void)
 {
 	if (crypto_init()) {
@@ -240,6 +396,9 @@ int main(void)
 	RUN(choose);
 	RUN(refusals);
 	RUN(malformed);
+	RUN(exchange_hash);
+	RUN(derive);
+	RUN(new_aead);
 	crypto_exit();
 
 	return test_result();
