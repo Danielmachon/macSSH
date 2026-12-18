@@ -101,7 +101,8 @@ check: all $(TESTS)
 	exit $$fail
 
 # Fuzzers are built from source with their own flags, apart from $(O)'s objects.
-FUZZ_FLAGS := -std=gnu11 -g -O1 -Iinclude -fsanitize=fuzzer,address,undefined \
+FUZZ_FLAGS := -std=gnu11 -g -O1 -Iinclude -DMACSSH_VERSION='"$(VERSION)"' \
+	      -fsanitize=fuzzer,address,undefined \
 	      -fno-sanitize-recover=all
 
 $(O)/fuzz/%: tests/fuzz/%.c $(LIB_SRCS) $(HEADERS)
