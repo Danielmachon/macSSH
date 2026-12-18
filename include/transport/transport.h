@@ -115,6 +115,15 @@ int transport_tcp_new(struct transport **t, const char *host,
 		      const char *port, int timeout_ms);
 
 /*
+ * Command transport, like OpenSSH's ProxyCommand: /bin/sh -c
+ * "exec @command" runs with its stdin and stdout on a socket to us,
+ * and its stderr on ours. Closing does not wait: it sends SIGHUP, and
+ * SIGKILL if the program has not ended at once. Only the program is
+ * signalled, not others that @command starts.
+ */
+int transport_command_new(struct transport **t, const char *command);
+
+/*
  * Memory transport: two connected ends in this process, for tests.
  * The options shape how bytes move. Zero, or NULL options, give 64 KiB
  * of buffer each way and no limit per read or write. Closing one end

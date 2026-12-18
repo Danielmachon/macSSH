@@ -315,6 +315,30 @@ static const struct fixture_ops tcp_fixture = {
 	.teardown = no_teardown,
 };
 
+/* A command: cat echoes; head -c closes after so many bytes. */
+
+static int command_setup(struct fixture *f)
+{
+	char cmd[64];
+	int err;
+
+	if (f->close_after == NO_CLOSE)
+		snprintf(cmd, sizeof(cmd), "cat");
+	else
+		snprintf(cmd, sizeof(cmd), "head -c %zu", f->close_after);
+	err = transport_command_new(&f->t, cmd);
+	if (!err)
+		err = transport_connect(f->t);
+
+	return err;
+}
+
+static const struct fixture_ops command_fixture = {
+	.name = "command, cat",
+	.setup = command_setup,
+	.teardown = no_teardown,
+};
+
 static int fixture_setup(struct fixture *f, const struct fixture_ops *ops,
 			 size_t close_after, size_t peer_chunk)
 {
@@ -533,6 +557,7 @@ static const struct fixture_ops *const fixtures[] = {
 	&socketpair_small_fixture,
 	&pipes_fixture,
 	&tcp_fixture,
+	&command_fixture,
 };
 
 /* The memory transport on its own terms. */
@@ -846,6 +871,102 @@ TEST(tcp_fallback)
 	close(full_fd);
 }
 
+/*
+ * Read one line, or up to the end of the stream, for at most five
+ * seconds.
+ */
+static size_t read_line(struct transport *t, char *buf, size_t len)
+{
+	uint64_t deadline = now_ms() + 5000;
+	size_t got = 0;
+	ssize_t n;
+
+	while (got < len && now_ms() < deadline) {
+		n = transport_read(t, buf + got, len - got);
+		if (n == -EAGAIN) {
+			CHECK_EQ(transport_wait(t, false, NULL, 0, 100), 0);
+			continue;
+		}
+		if (n <= 0)
+			break;
+		got += n;
+		if (memchr(buf, '\n', got))
+			break;
+	}
+	buf[got < len ? got : len - 1] = 0;
+
+	return got;
+}
+
+static struct transport *command(const char *cmd)
+{
+	struct transport *t;
+
+	CHECK_EQ(transport_command_new(&t, cmd), 0);
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(transport_state(t), TRANSPORT_OPEN);
+
+	return t;
+}
+
+/* The command transport on its own terms. */
+TEST(command_transport)
+{
+	struct transport *t;
+	char buf[256], *line;
+	unsigned long long ignored = ~0ULL;
+	uint64_t t0;
+	pid_t pid;
+
+	CHECK_EQ(transport_command_new(&t, ""), -EINVAL);
+	CHECK(!t);
+
+	t = command("echo hello");
+	CHECK(strstr(transport_desc(t), "command 'echo hello'"));
+	CHECK_EQ(read_line(t, buf, sizeof(buf)), 6);
+	CHECK(!strcmp(buf, "hello\n"));
+	transport_close(t);
+
+	/* Not found: the shell says so on stderr and the stream ends. */
+	t = command("/nonexistent/x 2>/dev/null");
+	CHECK_EQ(read_line(t, buf, sizeof(buf)), 0);
+	transport_close(t);
+
+	/* We ignore SIGPIPE; the program must not inherit that. */
+	t = command("grep SigIgn /proc/self/status");
+	CHECK(read_line(t, buf, sizeof(buf)) > 0);
+	line = strstr(buf, "SigIgn:");
+	CHECK(line && sscanf(line, "SigIgn: %llx", &ignored) == 1);
+	CHECK(!(ignored & 1ULL << (SIGPIPE - 1)));
+	transport_close(t);
+
+	/*
+	 * The shell becomes the program, so closing ends it, even where
+	 * /bin/sh would otherwise have run it as a child.
+	 */
+	t = command("sh -c 'echo $$; exec sleep 77'");
+	CHECK(read_line(t, buf, 16) > 0);
+	pid = atoi(buf);
+	CHECK(pid > 0);
+	transport_close(t);
+	CHECK_EQ(kill(pid, 0), -1);
+	CHECK_EQ(errno, ESRCH);
+
+	/*
+	 * A program that ignores SIGHUP is killed, closing does not wait
+	 * for it, and nothing is left behind.
+	 */
+	t = command("sh -c 'trap \"\" HUP; echo $$; exec sleep 100'");
+	CHECK(read_line(t, buf, 16) > 0);
+	pid = atoi(buf);
+	CHECK(pid > 0);
+	t0 = now_ms();
+	transport_close(t);
+	CHECK(now_ms() - t0 < 200);
+	CHECK_EQ(kill(pid, 0), -1);
+	CHECK_EQ(errno, ESRCH);
+}
+
 TEST(suite)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(fixtures); i++) {
@@ -870,6 +991,7 @@ int main(void)
 	RUN(fd_transport);
 	RUN(tcp_transport);
 	RUN(tcp_fallback);
+	RUN(command_transport);
 	RUN(suite);
 
 	return test_result();
