@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "core/packet.h"
+#include "core/ssh.h"
 #include "core/version.h"
 #include "crypto/crypto.h"
 
@@ -109,6 +110,7 @@ static void fuzz_sealed(const uint8_t *data, size_t size, size_t chunk)
 	struct packet a, b;
 	const uint8_t *out, *pl, *orig[64];
 	size_t olen[64], n = 0, got = 0, len, pl_len, flip;
+	bool disconnect = false;
 	int ret;
 
 	if (size < 2)
@@ -133,6 +135,10 @@ static void fuzz_sealed(const uint8_t *data, size_t size, size_t chunk)
 		olen[n] = len;
 		assert(packet_send(&a, data, len) == 0);
 		n++;
+		/* Nothing is taken after it. */
+		disconnect = data[0] == SSH_MSG_DISCONNECT;
+		if (disconnect)
+			break;
 		data += len;
 		size -= len;
 	}
@@ -163,7 +169,7 @@ static void fuzz_sealed(const uint8_t *data, size_t size, size_t chunk)
 	if (flip / 8 < len)
 		assert(got < n);
 	else
-		assert(!ret && got == n);
+		assert(ret == (disconnect ? -ECONNRESET : 0) && got == n);
 	packet_free(&a);
 	packet_free(&b);
 }

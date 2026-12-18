@@ -24,7 +24,8 @@
  * every peer, so its rules hold from the first packet: the first
  * received must be KEXINIT, and until the first NEWKEYS each way only
  * the key exchange's own messages pass, each once, and the received
- * NEWKEYS only after KEX_HYBRID_REPLY. Each NEWKEYS resets
+ * NEWKEYS only after KEX_HYBRID_REPLY. A DISCONNECT is returned at any
+ * time, so that its reason can be shown, and ends the layer. Each NEWKEYS resets
  * the sequence number in its direction to 0, and the count of bytes
  * under the key. A sequence number never wraps: keys must be renewed
  * first.
@@ -94,7 +95,8 @@ int packet_feed(struct packet *p, const uint8_t *data, size_t len);
  * packet_next(). Returns 0, -EAGAIN if no whole packet is in yet, or
  * an error: -EBADMSG for a malformed packet or a wrong tag, -EMSGSIZE
  * for one too long, -EPROTO for a message strict KEX does not allow,
- * -EOVERFLOW if the sequence number would wrap. The length is checked
+ * -EOVERFLOW if the sequence number would wrap, and -ECONNRESET after a
+ * DISCONNECT was returned. The length is checked
  * as soon as it is in, before the tag can be.
  */
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len);

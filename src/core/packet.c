@@ -160,6 +160,9 @@ static int recv_check(struct packet *p, uint8_t type)
 {
 	unsigned int bit = kex_recv_bit(type);
 
+	/* It ends the connection, so it may come at any time. */
+	if (type == SSH_MSG_DISCONNECT)
+		return 0;
 	if (!p->recv_kex_done) {
 		if (!bit || p->kex_seen & bit)
 			return -EPROTO;
@@ -231,6 +234,9 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 		p->recv_bytes = 0;
 	else
 		p->recv_bytes += p->in_used;
+	/* Nothing may follow a DISCONNECT. */
+	if (in[4 + 1] == SSH_MSG_DISCONNECT)
+		p->err = -ECONNRESET;
 
 	return 0;
 }

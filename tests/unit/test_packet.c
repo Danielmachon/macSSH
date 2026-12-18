@@ -666,7 +666,7 @@ static int strict_recv(struct packet *b, const uint8_t *types, size_t n)
 TEST(strict_kex)
 {
 	static const uint8_t others[] = {
-		SSH_MSG_DISCONNECT, SSH_MSG_IGNORE, SSH_MSG_UNIMPLEMENTED,
+		SSH_MSG_IGNORE, SSH_MSG_UNIMPLEMENTED,
 		SSH_MSG_DEBUG, SSH_MSG_SERVICE_ACCEPT, SSH_MSG_EXT_INFO,
 		SSH_MSG_KEX_HYBRID_INIT, SSH_MSG_USERAUTH_SUCCESS,
 		SSH_MSG_CHANNEL_DATA, 0, 255,
@@ -720,6 +720,37 @@ TEST(strict_kex)
 			SSH_MSG_IGNORE, SSH_MSG_KEX_HYBRID_REPLY,
 			SSH_MSG_NEWKEYS), 0);
 	CHECK_EQ(b.recv_seq, 0);
+	packet_free(&b);
+}
+
+/* A DISCONNECT comes through at any time, and nothing after it. */
+TEST(disconnect)
+{
+	struct packet a, b;
+	const uint8_t *pl;
+	size_t len;
+
+	CHECK_EQ(STRICT(&b, SSH_MSG_DISCONNECT), 0);
+	packet_free(&b);
+	CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_DISCONNECT), 0);
+	packet_free(&b);
+	CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_REPLY,
+			SSH_MSG_NEWKEYS, SSH_MSG_IGNORE,
+			SSH_MSG_DISCONNECT), 0);
+	packet_free(&b);
+
+	after_kex_init(&a);
+	packet_init(&b);
+	CHECK_EQ(send_msg(&a, SSH_MSG_DISCONNECT), 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
+	carry(&a, &b, PACKET_OUT_MAX);
+	CHECK_EQ(packet_next(&b, &pl, &len), 0);
+	CHECK_EQ(pl[0], SSH_MSG_DISCONNECT);
+	CHECK_EQ(len, 2);
+	CHECK_EQ(pl[1], 0x55);
+	CHECK_EQ(packet_next(&b, &pl, &len), -ECONNRESET);
+	CHECK_EQ(packet_feed(&b, (const uint8_t *)"x", 1), -ECONNRESET);
+	packet_free(&a);
 	packet_free(&b);
 }
 
@@ -899,6 +930,7 @@ int main(void)
 	RUN(aead_malformed);
 	RUN(strict_kex);
 	RUN(strict_send);
+	RUN(disconnect);
 	RUN(byte_count);
 	RUN(no_wrap);
 	RUN(terrapin);
