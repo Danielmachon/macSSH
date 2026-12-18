@@ -323,6 +323,29 @@ TEST(buf_set_u32)
 	buf_free(&b);
 }
 
+TEST(buf_consume)
+{
+	struct buf b;
+
+	buf_init(&b, 64);
+	CHECK_EQ(buf_consume(&b, 0), 0);
+	CHECK_EQ(buf_consume(&b, 1), -EINVAL);
+	CHECK_EQ(buf_put_bytes(&b, "abcdef", 6), 0);
+	CHECK_EQ(buf_consume(&b, 7), -EINVAL);
+	CHECK_EQ(b.len, 6);
+	CHECK_EQ(buf_consume(&b, 2), 0);
+	CHECK_EQ(b.len, 4);
+	CHECK_MEM(b.data, "cdef", 4);
+	/* What was moved down is wiped from where it was. */
+	CHECK_MEM(b.data + 4, "\0\0", 2);
+	CHECK_EQ(buf_put_bytes(&b, "gh", 2), 0);
+	CHECK_MEM(b.data, "cdefgh", 6);
+	CHECK_EQ(buf_consume(&b, 6), 0);
+	CHECK_EQ(b.len, 0);
+	CHECK_MEM(b.data, "\0\0\0\0\0\0", 6);
+	buf_free(&b);
+}
+
 TEST(round_trip)
 {
 	const uint8_t *p;
@@ -362,6 +385,7 @@ int main(void)
 	RUN(buf_growth_keeps_data);
 	RUN(buf_put_from_itself);
 	RUN(buf_set_u32);
+	RUN(buf_consume);
 	RUN(round_trip);
 
 	return test_result();

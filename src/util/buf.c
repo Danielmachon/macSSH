@@ -461,3 +461,17 @@ int buf_set_u32(struct buf *b, size_t off, uint32_t v)
 
 	return 0;
 }
+
+int buf_consume(struct buf *b, size_t n)
+{
+	if (n > b->len)
+		return -EINVAL;
+	if (!n)
+		return 0;
+
+	memmove(b->data, b->data + n, b->len - n);
+	mem_wipe(b->data + b->len - n, n);
+	b->len -= n;
+
+	return 0;
+}

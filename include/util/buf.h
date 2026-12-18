@@ -77,4 +77,7 @@ int buf_put_cstring(struct buf *b, const char *s);
 int buf_put_mpint(struct buf *b, const uint8_t *be, size_t n);
 int buf_set_u32(struct buf *b, size_t off, uint32_t v);
 
+/* Drop the first @n bytes, moving the rest to the front; -EINVAL past len. */
+int buf_consume(struct buf *b, size_t n);
+
 #endif
