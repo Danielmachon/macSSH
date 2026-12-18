@@ -26,6 +26,17 @@ int crypto_kem_client_new_dk(struct crypto_kem **kp, const uint8_t *dk,
 			     const uint8_t *x25519_priv,
 			     uint8_t *init, size_t len);
 
+/*
+ * Plain ML-DSA-44 signing with an expanded FIPS 204 private key and any
+ * context string, for vectors only: deterministic if @rnd is NULL, else
+ * hedged with the 32 bytes at @rnd. Writes 2420 bytes to @sig.
+ */
+#define CRYPTO_MLDSA_SK_LEN	2560
+#define CRYPTO_MLDSA_RND_LEN	32
+int crypto_mldsa_sign_kat(const uint8_t *sk, const uint8_t *ctx,
+			  size_t ctx_len, const uint8_t *rnd, const void *msg,
+			  size_t n, uint8_t *sig);
+
 /* True if the OpenSSL_version_num() value @v is 3.5.0 or newer. */
 bool crypto_version_ok(unsigned long v);
 

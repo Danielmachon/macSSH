@@ -27,4 +27,9 @@ int crypto_kem_server_seeded(const uint8_t *init, size_t init_len,
 			     uint8_t *reply, size_t reply_len,
 			     uint8_t *key, size_t key_len);
 
+/* Signing with deterministic ML-DSA. */
+int crypto_sig_sign_deterministic(const struct crypto_sig_key *k,
+				  const void *msg, size_t n,
+				  uint8_t *sig, size_t len);
+
 #endif

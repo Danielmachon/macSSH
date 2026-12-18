@@ -47,6 +47,8 @@ bool crypto_version_ok(unsigned long v)
 static const char *const key_types[] = {
 	"ML-KEM-768",
 	"X25519",
+	"ML-DSA-44",
+	"ED25519",
 };
 
 static bool have_key_types(void)

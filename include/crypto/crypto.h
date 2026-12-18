@@ -95,4 +95,45 @@ int crypto_kem_server(const uint8_t *init, size_t init_len,
 		      uint8_t *reply, size_t reply_len,
 		      uint8_t *key, size_t key_len);
 
+/*
+ * ssh-mldsa44-ed25519 signatures, draft-ietf-sshm-composite-sigs-01.
+ * The public key is the ML-DSA-44 key followed by the Ed25519 key. The
+ * private key is the two 32-byte seeds, ML-DSA first. A signature is
+ * the ML-DSA signature followed by the Ed25519 one, both over
+ * M' = Prefix || Label || 0 || SHA-512(M); both must verify.
+ */
+#define CRYPTO_SIG_PUB_LEN	1344
+#define CRYPTO_SIG_PRIV_LEN	64
+#define CRYPTO_SIG_LEN		2484
+
+struct crypto_sig_key;
+
+/* Load a private key from its seeds. */
+int crypto_sig_key_new(struct crypto_sig_key **kp, const uint8_t *priv,
+		       size_t len);
+
+/* Make a fresh key and write its seeds to @priv, for saving. */
+int crypto_sig_key_generate(struct crypto_sig_key **kp, uint8_t *priv,
+			    size_t len);
+
+int crypto_sig_key_public(const struct crypto_sig_key *k, uint8_t *pub,
+			  size_t len);
+
+/* Free the key and wipe it; accepts NULL. */
+void crypto_sig_key_free(struct crypto_sig_key *k);
+
+/*
+ * Sign @msg. ML-DSA signing is hedged with fresh randomness. The
+ * signature is verified before it is returned.
+ */
+int crypto_sig_sign(const struct crypto_sig_key *k, const void *msg,
+		    size_t n, uint8_t *sig, size_t len);
+
+/*
+ * Returns 0 if @sig is a valid signature of @msg by @pub, and -EBADMSG
+ * if it is not, or if @pub or @sig has the wrong length or is invalid.
+ */
+int crypto_sig_verify(const uint8_t *pub, size_t pub_len, const void *msg,
+		      size_t n, const uint8_t *sig, size_t sig_len);
+
 #endif
