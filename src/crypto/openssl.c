@@ -9,6 +9,7 @@
 
 #include "crypto/crypto.h"
 #include "internal.h"
+#include "util/mem.h"
 
 #if OPENSSL_VERSION_NUMBER < 0x30500000L
 #error "OpenSSL 3.5 or newer is required"
@@ -42,6 +43,25 @@ bool crypto_version_ok(unsigned long v)
 	return v >= 0x30500000UL;
 }
 
+/* Key types the default provider must offer. */
+static const char *const key_types[] = {
+	"ML-KEM-768",
+	"X25519",
+};
+
+static bool have_key_types(void)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(key_types); i++) {
+		EVP_KEYMGMT *km = EVP_KEYMGMT_fetch(libctx, key_types[i], NULL);
+
+		if (!km)
+			return false;
+		EVP_KEYMGMT_free(km);
+	}
+
+	return true;
+}
+
 int crypto_init(void)
 {
 	if (libctx)
@@ -63,7 +83,7 @@ int crypto_init(void)
 
 	md_sha256 = EVP_MD_fetch(libctx, "SHA2-256", NULL);
 	md_sha512 = EVP_MD_fetch(libctx, "SHA2-512", NULL);
-	if (!md_sha256 || !md_sha512)
+	if (!md_sha256 || !md_sha512 || !have_key_types())
 		goto fail;
 
 	return 0;

@@ -60,4 +60,39 @@ void crypto_hash_free(struct crypto_hash *h);
 int crypto_hash(enum crypto_hash_alg alg, const void *p, size_t n,
 		uint8_t *out, size_t len);
 
+/*
+ * mlkem768x25519-sha256 key exchange, RFC 10042. The client sends
+ * C_INIT, the ML-KEM-768 public key followed by its X25519 public key.
+ * The server answers with S_REPLY, the ML-KEM ciphertext followed by
+ * its X25519 public key. Both sides get K = SHA-256(K_PQ || K_CL),
+ * which goes into the exchange hash as a string.
+ */
+#define CRYPTO_KEM_INIT_LEN		1216
+#define CRYPTO_KEM_REPLY_LEN		1120
+#define CRYPTO_KEM_K_LEN		32
+
+struct crypto_kem;
+
+/* Client: make fresh keys and write C_INIT to @init. */
+int crypto_kem_client_new(struct crypto_kem **kp, uint8_t *init, size_t len);
+
+/*
+ * Client: check S_REPLY and derive K. Returns -EBADMSG if @reply has the
+ * wrong length, or the X25519 key is invalid or gives an all-zero
+ * secret. Can be called once.
+ */
+int crypto_kem_client_finish(struct crypto_kem *k, const uint8_t *reply,
+			     size_t reply_len, uint8_t *key, size_t key_len);
+
+/* Free the client state and its private keys; accepts NULL. */
+void crypto_kem_free(struct crypto_kem *k);
+
+/*
+ * Server: check C_INIT, including the FIPS 203 encapsulation key check,
+ * and write S_REPLY and K. Fresh keys and randomness each call.
+ */
+int crypto_kem_server(const uint8_t *init, size_t init_len,
+		      uint8_t *reply, size_t reply_len,
+		      uint8_t *key, size_t key_len);
+
 #endif
