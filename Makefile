@@ -54,6 +54,7 @@ LIB_SRCS	:= $(wildcard src/util/*.c src/core/*.c src/crypto/*.c \
 			      src/transport/*.c)
 CLIENT_SRCS	:= $(wildcard src/client/*.c)
 TEST_SRCS	:= $(wildcard tests/unit/test_*.c)
+PEER_SRCS	:= $(wildcard tests/peer/*.c)
 FUZZ_SRCS	:= $(wildcard tests/fuzz/fuzz_*.c)
 HEADERS		:= $(wildcard include/*/*.h src/*/*.h)
 
@@ -61,6 +62,9 @@ LIB_OBJS	:= $(LIB_SRCS:%.c=$(O)/%.o)
 CLIENT_OBJS	:= $(CLIENT_SRCS:%.c=$(O)/%.o)
 TESTS		:= $(TEST_SRCS:tests/unit/%.c=$(O)/tests/%)
 FUZZERS		:= $(FUZZ_SRCS:tests/fuzz/%.c=$(O)/fuzz/%)
+PEER_OBJS	:= $(PEER_SRCS:%.c=$(O)/%.o)
+# The scripted peer, which tests run next to themselves.
+PEER		:= $(O)/tests/macssh-peer
 
 LIB := $(O)/libmacssh.a
 
@@ -89,7 +93,12 @@ $(O)/tests/%: $(O)/tests/unit/%.o $(LIB)
 	@mkdir -p $(@D)
 	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-check: all $(TESTS)
+$(PEER): $(PEER_OBJS) $(LIB)
+	$(call quiet,LD,$@)
+	@mkdir -p $(@D)
+	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+check: all $(PEER) $(TESTS)
 	@fail=0; for t in $(TESTS); do \
 		if $$t; then printf '  %-7s %s\n' PASS $$t; \
 		else printf '  %-7s %s\n' FAIL $$t; fail=1; fi; \
@@ -138,5 +147,5 @@ checkpatch:
 clean:
 	$(Q)rm -rf build build-san
 
--include $(LIB_OBJS:.o=.d) $(CLIENT_OBJS:.o=.d) \
+-include $(LIB_OBJS:.o=.d) $(CLIENT_OBJS:.o=.d) $(PEER_OBJS:.o=.d) \
 	 $(TEST_SRCS:tests/unit/%.c=$(O)/tests/unit/%.d)

@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * The version exchange and the packet layer against the scripted peer,
+ * tests/peer, over the command transport.
+ */
+
+#include <errno.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+
+#include "test.h"
+#include "core/packet.h"
+#include "core/ssh.h"
+#include "core/version.h"
+#include "transport/transport.h"
+#include "util/mem.h"
+
+/* A KEXINIT payload: the packet layer looks only at its first byte. */
+#define KEXINIT_HEX	"1400112233445566778899aabbccddeeff" \
+			"0000000000000000000000000000000000000000" \
+			"0000000000000000000000000000000000000000" \
+			"0000000000"
+
+/* Long enough for any test; the peer itself gives up after 20 s. */
+#define WAIT_MS		5000
+
+static char peer_path[4096];
+
+struct client {
+	struct transport *t;
+	struct version v;
+	struct packet p;
+};
+
+static uint64_t now_ms(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts))
+		return 0;
+
+	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/*
+ * Run the peer on @script, with its stderr dropped if @quiet, and send
+ * our identification line.
+ */
+static void client_start(struct client *c, const char *script, bool quiet)
+{
+	static char cmd[16384];
+	size_t n;
+
+	n = snprintf(cmd, sizeof(cmd), "%s -e '", peer_path);
+	for (const char *s = script; *s && n < sizeof(cmd) - 32; s++) {
+		/* A ' ends the quoting, is escaped, and starts it again. */
+		if (*s == '\'')
+			n += snprintf(cmd + n, sizeof(cmd) - n, "'\\''");
+		else
+			cmd[n++] = *s;
+	}
+	snprintf(cmd + n, sizeof(cmd) - n, "'%s", quiet ? " 2>/dev/null" : "");
+
+	version_init(&c->v);
+	packet_init(&c->p);
+	CHECK_EQ(version_put(&c->v, &c->p.out), 0);
+	CHECK_EQ(transport_command_new(&c->t, cmd), 0);
+	CHECK_EQ(transport_connect(c->t), 0);
+	CHECK_EQ(transport_state(c->t), TRANSPORT_OPEN);
+}
+
+static void client_stop(struct client *c)
+{
+	transport_close(c->t);
+	packet_free(&c->p);
+}
+
+/* Hand what waits to be sent to the transport. */
+static int client_write(struct client *c)
+{
+	const uint8_t *data;
+	size_t len;
+	ssize_t n;
+
+	packet_out(&c->p, &data, &len);
+	if (!len)
+		return 0;
+	n = transport_write(c->t, data, len);
+	if (n == -EAGAIN)
+		return 0;
+	if (n < 0)
+		return n;
+
+	return packet_out_done(&c->p, n);
+}
+
+/* Feed what the transport has: -ECONNRESET at the end of the stream. */
+static int client_read(struct client *c)
+{
+	uint8_t data[4096];
+	size_t len = sizeof(data), used = 0;
+	ssize_t n;
+	int err;
+
+	if (c->v.done && len > packet_room(&c->p))
+		len = packet_room(&c->p);
+	n = transport_read(c->t, data, len);
+	if (n == 0)
+		return -ECONNRESET;
+	if (n < 0)
+		return n;
+	if (!c->v.done) {
+		err = version_feed(&c->v, data, n, &used);
+		if (err != -EAGAIN && err)
+			return err;
+	}
+	if (used < (size_t)n)
+		return packet_feed(&c->p, data + used, n - used);
+
+	return 0;
+}
+
+/*
+ * Run until the peer's identification line is in, and with @payload,
+ * until a packet is: 0, an error from either layer or the transport,
+ * -ECONNRESET if the stream ended first, or -ETIMEDOUT.
+ */
+static int client_run(struct client *c, const uint8_t **payload,
+		      size_t *len, int timeout_ms)
+{
+	uint64_t deadline = now_ms() + timeout_ms;
+	const uint8_t *data;
+	size_t out_len;
+	int err;
+
+	for (;;) {
+		if (c->v.done && !payload)
+			return 0;
+		if (c->v.done) {
+			err = packet_next(&c->p, payload, len);
+			if (err != -EAGAIN)
+				return err;
+		}
+		err = client_write(c);
+		if (err)
+			return err;
+		err = client_read(c);
+		if (err != -EAGAIN) {
+			if (err)
+				return err;
+			continue;
+		}
+		if (now_ms() >= deadline)
+			return -ETIMEDOUT;
+		packet_out(&c->p, &data, &out_len);
+		err = transport_wait(c->t, out_len, NULL, 0,
+				     deadline - now_ms());
+		if (err)
+			return err;
+	}
+}
+
+static int client_next(struct client *c, const uint8_t **payload,
+		       size_t *len)
+{
+	return client_run(c, payload, len, WAIT_MS);
+}
+
+/* Lines before the identification, ours back, KEXINIT both ways. */
+TEST(exchange)
+{
+	static const char *const prefixes[] = { "", "chunk 1 1\n" };
+	uint8_t kexinit[128];
+	size_t kexinit_len = test_hex(KEXINIT_HEX, kexinit, sizeof(kexinit));
+	char script[1024];
+
+	for (size_t i = 0; i < ARRAY_SIZE(prefixes); i++) {
+		struct client c;
+		const uint8_t *pl;
+		size_t len;
+		uint64_t t0 = now_ms();
+
+		/* The rest comes only once the peer has read ours. */
+		snprintf(script, sizeof(script),
+			 "%s"
+			 "line hello\n"
+			 "line Second line, not the version\n"
+			 "version\n"
+			 "packet " KEXINIT_HEX "\n"
+			 "expect-version\n"
+			 "expect 20\n"
+			 "packet 1f\n"
+			 "packet 15\n",
+			 prefixes[i]);
+		client_start(&c, script, false);
+		CHECK_EQ(packet_send(&c.p, kexinit, kexinit_len), 0);
+		CHECK_EQ(client_next(&c, &pl, &len), 0);
+		CHECK(!strcmp(c.v.peer, c.v.local));
+		CHECK_EQ(len, kexinit_len);
+		CHECK_MEM(pl, kexinit, len);
+		CHECK_EQ(client_next(&c, &pl, &len), 0);
+		CHECK_EQ(len, 1);
+		CHECK_EQ(pl[0], SSH_MSG_KEX_HYBRID_REPLY);
+		CHECK_EQ(client_next(&c, &pl, &len), 0);
+		CHECK_EQ(len, 1);
+		CHECK_EQ(pl[0], SSH_MSG_NEWKEYS);
+		CHECK(c.p.recv_kex_done);
+		CHECK_EQ(client_next(&c, &pl, &len), -ECONNRESET);
+		/* Over 100 bytes, each 1 ms after the last. */
+		if (i == 1)
+			CHECK(now_ms() - t0 >= 100);
+		client_stop(&c);
+	}
+}
+
+/* The peer checks what it reads: a wrong message ends it. */
+TEST(peer_expect)
+{
+	struct client c;
+	const uint8_t *pl;
+	size_t len;
+	uint8_t init = SSH_MSG_KEX_HYBRID_INIT;
+
+	client_start(&c, "version\nexpect-version\nexpect 20\npacket 15\n",
+		     true);
+	CHECK_EQ(packet_send(&c.p, &init, 1), 0);
+	CHECK_EQ(client_next(&c, &pl, &len), -ECONNRESET);
+	client_stop(&c);
+}
+
+/* Bad identification lines, each refused before the peer goes. */
+TEST(bad_version)
+{
+	static char long_line[400];
+	static const struct {
+		const char *script;
+		int err;
+	} cases[] = {
+		{ "line SSH-1.5-old\n", -EPROTONOSUPPORT },
+		{ "line SSH-2.1-new\n", -EPROTONOSUPPORT },
+		{ "line SSH-2.0-\n", -EBADMSG },
+		{ "line SSH-2.0\n", -EBADMSG },
+		/* SSH-2.0-a, NUL, CR LF */
+		{ "raw 5353482d322e302d61 00 0d0a\n", -EBADMSG },
+		/* The same in a line before it. */
+		{ "raw 6869 00 0d0a\nversion\n", -EBADMSG },
+		{ long_line, -EMSGSIZE },
+	};
+	char script[512];
+
+	snprintf(long_line, sizeof(long_line), "line SSH-2.0-%0300d\n", 0);
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct client c;
+
+		snprintf(script, sizeof(script), "%ssleep 3000\n",
+			 cases[i].script);
+		client_start(&c, script, false);
+		CHECK_EQ(client_run(&c, NULL, NULL, 1000), cases[i].err);
+		client_stop(&c);
+	}
+
+	/* A close before any identification line. */
+	{
+		struct client c;
+
+		client_start(&c, "line hello\nclose\n", false);
+		CHECK_EQ(client_run(&c, NULL, NULL, WAIT_MS), -ECONNRESET);
+		CHECK(!c.v.done);
+		client_stop(&c);
+	}
+}
+
+/*
+ * Bad packets, each refused at once, while the peer stays: before any
+ * other message, and with a length or padding that cannot be right.
+ */
+TEST(bad_packet)
+{
+	static const struct {
+		const char *script;
+		int err;
+		uint32_t seq;	/* packets taken before */
+	} cases[] = {
+		/* Terrapin's added message, before KEXINIT or after. */
+		{ "packet 02 00000000\npacket " KEXINIT_HEX "\n", -EPROTO, 0 },
+		{ "packet " KEXINIT_HEX "\npacket 02 00000000\n", -EPROTO, 1 },
+		{ "packet 15\n", -EPROTO, 0 },
+		/* NEWKEYS before the reply. */
+		{ "packet " KEXINIT_HEX "\npacket 15\n", -EPROTO, 1 },
+		/* One byte too long, sent alone: refused without the rest. */
+		{ "raw 00040001\n", -EMSGSIZE, 0 },
+		/* Bit 13 adds 2^18 to the length. */
+		{ "flip 13\npacket " KEXINIT_HEX "\n", -EMSGSIZE, 0 },
+		/* Bit 32 adds 128 to the padding length. */
+		{ "flip 32\npacket " KEXINIT_HEX "\n", -EBADMSG, 0 },
+		/* Bit 30 breaks the alignment. */
+		{ "flip 30\npacket " KEXINIT_HEX "\n", -EBADMSG, 0 },
+		/* Padding that leaves no payload. */
+		{ "raw 0000000c 0b 0000000000000000000000\n", -EBADMSG, 0 },
+	};
+	char script[1024];
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct client c;
+		const uint8_t *pl;
+		size_t len;
+
+		snprintf(script, sizeof(script), "version\n%ssleep 3000\n",
+			 cases[i].script);
+		client_start(&c, script, false);
+		while (c.p.recv_seq < cases[i].seq &&
+		       !client_run(&c, &pl, &len, 1000))
+			;
+		CHECK_EQ(client_run(&c, &pl, &len, 1000), cases[i].err);
+		CHECK_EQ(c.p.recv_seq, cases[i].seq);
+		client_stop(&c);
+	}
+}
+
+/* A close in the middle of a packet: nothing comes out of it. */
+TEST(close_mid_packet)
+{
+	struct client c;
+	const uint8_t *pl;
+	size_t len;
+
+	client_start(&c, "version\nraw 0000004c 0a 14 0011223344\nclose\n",
+		     false);
+	CHECK_EQ(client_next(&c, &pl, &len), -ECONNRESET);
+	CHECK(c.v.done);
+	CHECK_EQ(c.p.recv_seq, 0);
+	client_stop(&c);
+}
+
+int main(int argc, char **argv)
+{
+	char *slash = strrchr(argv[0], '/');
+
+	/* The peer is built next to this test. */
+	snprintf(peer_path, sizeof(peer_path), "%.*smacssh-peer",
+		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+	signal(SIGPIPE, SIG_IGN);
+	RUN(exchange);
+	RUN(peer_expect);
+	RUN(bad_version);
+	RUN(bad_packet);
+	RUN(close_mid_packet);
+
+	return test_result();
+}
