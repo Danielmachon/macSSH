@@ -31,12 +31,34 @@
 #define CONFIG_PORT_SIZE	sizeof("65535")
 /* ConnectTimeout is in seconds, and must fit in ms in an int. */
 #define CONFIG_TIMEOUT_MAX	(INT_MAX / 1000)
+/* Most IdentityFile and SendEnv values, from all lines together. */
+#define CONFIG_LIST_MAX		16
+/* OpenSSH's file for the one key type macSSH takes. */
+#define CONFIG_DEFAULT_IDENTITY	"~/.ssh/id_mldsa44_ed25519"
+/* IdentityAgent's value for the agent $SSH_AUTH_SOCK names. */
+#define CONFIG_AGENT_FROM_ENV	"SSH_AUTH_SOCK"
+#define CONFIG_ALIVE_COUNT_DEFAULT	3
 
 enum config_strict {
 	CONFIG_STRICT_UNSET,
 	CONFIG_STRICT_ASK,		/* about a new host key */
 	CONFIG_STRICT_YES,		/* refuse a new host key */
 	CONFIG_STRICT_ACCEPT_NEW,	/* add a new host key */
+};
+
+/* RequestTTY. */
+enum config_tty {
+	CONFIG_TTY_UNSET,
+	CONFIG_TTY_AUTO,	/* for a shell on a terminal */
+	CONFIG_TTY_YES,
+	CONFIG_TTY_NO,
+	CONFIG_TTY_FORCE,	/* even without a terminal here */
+};
+
+/* Values that add up, over all the lines that give them. */
+struct config_list {
+	char *item[CONFIG_LIST_MAX];
+	size_t n;
 };
 
 /* A list of known_hosts files; set with none in it for "none". */
@@ -58,6 +80,14 @@ struct config {
 	enum config_strict strict;
 	int hash_known_hosts;		/* 0 or 1; -1 until set */
 	int log_level;			/* an enum log_level; -1 until set */
+	struct config_list identities;	/* IdentityFile */
+	struct config_list send_env;	/* SendEnv patterns */
+	/* IdentityAgent: a socket, CONFIG_AGENT_FROM_ENV, NULL for none. */
+	char *identity_agent;
+	bool identity_agent_set;
+	enum config_tty request_tty;
+	int alive_interval;		/* seconds, 0 for none; -1 until set */
+	int alive_count_max;		/* -1 until set */
 	/* What is wrong, and where, after -EINVAL. */
 	char err[CONFIG_ERR_MAX];
 };
@@ -87,9 +117,11 @@ int config_read(struct config *c, const char *path, const char *host,
  * Fill in what was not set, with @host and @user (NULL if none) as the
  * command line gave them, our @home directory and @login name: @user
  * is taken over any User, HostName is @host, Port 22, User @login, the
- * known_hosts files OpenSSH reads, StrictHostKeyChecking ask. Expand
- * %h and %% in HostName, %h %n %p %r and %% in ProxyCommand, and a
- * leading ~/ in file names. @host and @user are refused if they have
+ * known_hosts files OpenSSH reads, StrictHostKeyChecking ask,
+ * IdentityFile CONFIG_DEFAULT_IDENTITY, IdentityAgent from the
+ * environment, RequestTTY auto, no ServerAliveInterval. Expand %h and
+ * %% in HostName, %h %n %p %r and %% in ProxyCommand, and a leading ~/
+ * in file names. @host and @user are refused if they have
  * characters a shell treats apart, before they go into ProxyCommand.
  */
 int config_finish(struct config *c, const char *host, const char *user,

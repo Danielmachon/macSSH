@@ -40,6 +40,11 @@ static void check_filled(const struct config *c)
 		assert(c->user_known_hosts.path[i]);
 	for (size_t i = 0; i < c->global_known_hosts.n; i++)
 		assert(c->global_known_hosts.path[i]);
+	assert(c->identities.n >= 1 && c->identities.n <= CONFIG_LIST_MAX);
+	assert(c->send_env.n <= CONFIG_LIST_MAX);
+	assert(c->identity_agent_set);
+	assert(c->request_tty != CONFIG_TTY_UNSET);
+	assert(c->alive_interval >= 0 && c->alive_count_max >= 0);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)

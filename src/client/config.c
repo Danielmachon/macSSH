@@ -35,6 +35,12 @@ enum kind {
 	K_STRICT,
 	K_HASH_KNOWN_HOSTS,
 	K_LOG_LEVEL,
+	K_IDENTITY_FILE,
+	K_IDENTITY_AGENT,
+	K_SEND_ENV,
+	K_REQUEST_TTY,
+	K_ALIVE_INTERVAL,
+	K_ALIVE_COUNT,
 	K_FIXED,	/* refused: macSSH's algorithms are fixed */
 };
 
@@ -53,6 +59,12 @@ static const struct {
 	{ "StrictHostKeyChecking", K_STRICT },
 	{ "HashKnownHosts", K_HASH_KNOWN_HOSTS },
 	{ "LogLevel", K_LOG_LEVEL },
+	{ "IdentityFile", K_IDENTITY_FILE },
+	{ "IdentityAgent", K_IDENTITY_AGENT },
+	{ "SendEnv", K_SEND_ENV },
+	{ "RequestTTY", K_REQUEST_TTY },
+	{ "ServerAliveInterval", K_ALIVE_INTERVAL },
+	{ "ServerAliveCountMax", K_ALIVE_COUNT },
 	{ "KexAlgorithms", K_FIXED },
 	{ "HostKeyAlgorithms", K_FIXED },
 	{ "Ciphers", K_FIXED },
@@ -93,6 +105,22 @@ static const struct {
 	{ "DEBUG3", LOG_TRACE },
 };
 
+static const struct {
+	const char *name;
+	enum config_tty mode;
+} tty_modes[] = {
+	{ "auto", CONFIG_TTY_AUTO },
+	{ "yes", CONFIG_TTY_YES },
+	{ "true", CONFIG_TTY_YES },
+	{ "no", CONFIG_TTY_NO },
+	{ "false", CONFIG_TTY_NO },
+	{ "force", CONFIG_TTY_FORCE },
+};
+
+/* What a SendEnv pattern may hold: a variable's name, * and ?. */
+#define ENV_PATTERN_CHARS \
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_*?"
+
 /* Where a line comes from, for messages. */
 struct where {
 	const char *file;
@@ -130,6 +158,15 @@ void config_init(struct config *c)
 	c->connect_timeout = -1;
 	c->hash_known_hosts = -1;
 	c->log_level = -1;
+	c->alive_interval = -1;
+	c->alive_count_max = -1;
+}
+
+static void free_list(struct config_list *l)
+{
+	for (size_t i = 0; i < l->n; i++)
+		free(l->item[i]);
+	l->n = 0;
 }
 
 static void free_files(struct config_files *f)
@@ -146,6 +183,9 @@ void config_free(struct config *c)
 	free(c->proxy_command);
 	free_files(&c->user_known_hosts);
 	free_files(&c->global_known_hosts);
+	free_list(&c->identities);
+	free_list(&c->send_env);
+	free(c->identity_agent);
 	config_init(c);
 }
 
@@ -363,6 +403,44 @@ static void trim(char *s)
 }
 
 /* One argument, the only one, or a message naming @name. */
+/* Add @s to @l, which @name fills, if it is not there already. */
+static int add_item(struct config *c, const struct where *w,
+		    struct config_list *l, const char *name, const char *s)
+{
+	for (size_t i = 0; i < l->n; i++) {
+		if (!strcmp(l->item[i], s))
+			return 0;
+	}
+	if (l->n == CONFIG_LIST_MAX)
+		return fail(c, w, "at most %d %s values", CONFIG_LIST_MAX,
+			    name);
+	l->item[l->n] = strdup(s);
+	if (!l->item[l->n])
+		return -ENOMEM;
+	l->n++;
+
+	return 0;
+}
+
+static int send_env(struct config *c, const struct where *w, char **argv,
+		    int argc, bool active)
+{
+	int err = 0;
+
+	if (!argc)
+		return fail(c, w, "SendEnv needs a pattern");
+	for (int i = 0; !err && i < argc; i++) {
+		if (strspn(argv[i], ENV_PATTERN_CHARS) != strlen(argv[i]))
+			err = fail(c, w, "SendEnv: %s is not a variable's name "
+				   "or pattern", argv[i]);
+		else if (active)
+			err = add_item(c, w, &c->send_env, "SendEnv",
+				       argv[i]);
+	}
+
+	return err;
+}
+
 static int one_arg(struct config *c, const struct where *w, const char *name,
 		   int argc)
 {
@@ -498,6 +576,49 @@ static int line(struct config *c, const struct where *w, char *s,
 			err = fail(c, w, "unknown LogLevel %s", arg[0]);
 		if (!err && *active && c->log_level < 0)
 			c->log_level = log_levels[i].level;
+		break;
+	}
+	case K_IDENTITY_FILE:
+		err = one_arg(c, w, kw, argc);
+		if (!err && *active)
+			err = add_item(c, w, &c->identities, kw, arg[0]);
+		break;
+	case K_IDENTITY_AGENT:
+		err = one_arg(c, w, kw, argc);
+		if (err || !*active || c->identity_agent_set)
+			break;
+		c->identity_agent_set = true;
+		if (strcmp(arg[0], "none"))
+			err = set_string(&c->identity_agent, arg[0]);
+		break;
+	case K_SEND_ENV:
+		err = send_env(c, w, arg, argc, *active);
+		break;
+	case K_REQUEST_TTY: {
+		size_t i = 0;
+
+		err = one_arg(c, w, kw, argc);
+		while (!err && i < ARRAY_SIZE(tty_modes) &&
+		       strcasecmp(arg[0], tty_modes[i].name))
+			i++;
+		if (!err && i == ARRAY_SIZE(tty_modes))
+			err = fail(c, w, "RequestTTY: %s is not auto, yes, no "
+				   "or force", arg[0]);
+		if (!err && *active && !c->request_tty)
+			c->request_tty = tty_modes[i].mode;
+		break;
+	}
+	case K_ALIVE_INTERVAL:
+	case K_ALIVE_COUNT: {
+		int *field = keywords[k].kind == K_ALIVE_INTERVAL ?
+			     &c->alive_interval : &c->alive_count_max;
+
+		err = one_arg(c, w, kw, argc);
+		if (!err)
+			err = get_number(c, w, kw, arg[0], 0,
+					 CONFIG_TIMEOUT_MAX, &v);
+		if (!err && *active && *field < 0)
+			*field = v;
 		break;
 	}
 	case K_FIXED:
@@ -790,6 +911,23 @@ int config_finish(struct config *c, const char *host, const char *user,
 		c->hash_known_hosts = 0;
 	if (c->log_level < 0)
 		c->log_level = LOG_INFO;
+	if (!err && !c->identities.n)
+		err = add_item(c, &w, &c->identities, "IdentityFile",
+			       CONFIG_DEFAULT_IDENTITY);
+	for (size_t i = 0; !err && i < c->identities.n; i++)
+		err = tilde(c, &c->identities.item[i], home);
+	if (!err && !c->identity_agent_set) {
+		c->identity_agent_set = true;
+		err = set_string(&c->identity_agent, CONFIG_AGENT_FROM_ENV);
+	}
+	if (!err && c->identity_agent)
+		err = tilde(c, &c->identity_agent, home);
+	if (!c->request_tty)
+		c->request_tty = CONFIG_TTY_AUTO;
+	if (c->alive_interval < 0)
+		c->alive_interval = 0;
+	if (c->alive_count_max < 0)
+		c->alive_count_max = CONFIG_ALIVE_COUNT_DEFAULT;
 
 	return err;
 }

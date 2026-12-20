@@ -627,6 +627,79 @@ TEST(read)
 	config_free(&c);
 }
 
+/* Keywords for login and the session. */
+TEST(session)
+{
+	char text[2048];
+	struct config c;
+	int n = 0;
+
+	config_init(&c);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.identities.n, 1);
+	CHECK(!strcmp(c.identities.item[0],
+		      "/home/u/.ssh/id_mldsa44_ed25519"));
+	CHECK(!strcmp(c.identity_agent, CONFIG_AGENT_FROM_ENV));
+	CHECK_EQ(c.request_tty, CONFIG_TTY_AUTO);
+	CHECK_EQ(c.alive_interval, 0);
+	CHECK_EQ(c.alive_count_max, CONFIG_ALIVE_COUNT_DEFAULT);
+	CHECK_EQ(c.send_env.n, 0);
+	config_free(&c);
+
+	/* IdentityFile and SendEnv add up, once each; others: first. */
+	config_init(&c);
+	option(&c, "IdentityFile ~/a", 0, NULL);
+	parse(&c, "IdentityFile /k/b\nIdentityFile ~/a\n"
+		  "Host other\nIdentityFile /k/c\nSendEnv OTHER\n"
+		  "Host *\nSendEnv LANG LC_*\nSendEnv GIT_PROTOCOL LANG\n"
+		  "IdentityAgent ~/agent.sock\nIdentityAgent /x\n"
+		  "RequestTTY force\nRequestTTY no\n"
+		  "ServerAliveInterval 30\nServerAliveInterval 5\n"
+		  "ServerAliveCountMax 0\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.identities.n, 2);
+	CHECK(!strcmp(c.identities.item[0], "/home/u/a"));
+	CHECK(!strcmp(c.identities.item[1], "/k/b"));
+	CHECK_EQ(c.send_env.n, 3);
+	CHECK(!strcmp(c.send_env.item[0], "LANG"));
+	CHECK(!strcmp(c.send_env.item[1], "LC_*"));
+	CHECK(!strcmp(c.send_env.item[2], "GIT_PROTOCOL"));
+	CHECK(!strcmp(c.identity_agent, "/home/u/agent.sock"));
+	CHECK_EQ(c.request_tty, CONFIG_TTY_FORCE);
+	CHECK_EQ(c.alive_interval, 30);
+	CHECK_EQ(c.alive_count_max, 0);
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "IdentityAgent none\nIdentityAgent /x\nRequestTTY YES\n",
+	      "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK(!c.identity_agent);
+	CHECK_EQ(c.request_tty, CONFIG_TTY_YES);
+	config_free(&c);
+
+	/* Mistakes. */
+	config_init(&c);
+	parse(&c, "SendEnv -LANG\n", "h", -EINVAL, "not a variable's name");
+	parse(&c, "SendEnv A=B\n", "h", -EINVAL, "not a variable's name");
+	parse(&c, "SendEnv\n", "h", -EINVAL, "SendEnv needs a pattern");
+	parse(&c, "RequestTTY sometimes\n", "h", -EINVAL, "RequestTTY");
+	parse(&c, "ServerAliveInterval -1\n", "h", -EINVAL, NULL);
+	parse(&c, "ServerAliveCountMax x\n", "h", -EINVAL, NULL);
+	parse(&c, "IdentityFile a b\n", "h", -EINVAL, NULL);
+	parse(&c, "IdentityAgent\n", "h", -EINVAL, NULL);
+	parse(&c, "IdentityFile ~x/k\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), -EINVAL);
+	config_free(&c);
+	config_init(&c);
+	for (int i = 0; i <= CONFIG_LIST_MAX; i++)
+		n += snprintf(text + n, sizeof(text) - n,
+			      "IdentityFile /k/%d\n", i);
+	parse(&c, text, "h", -EINVAL, "at most 16 IdentityFile values");
+	CHECK_EQ(c.identities.n, CONFIG_LIST_MAX);
+	config_free(&c);
+}
+
 int main(void)
 {
 	char cmd[CMD_SIZE];
@@ -655,6 +728,7 @@ int main(void)
 	RUN(many_args);
 	RUN(not_options);
 	RUN(read);
+	RUN(session);
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
 	CHECK_EQ(system(cmd), 0);
 
