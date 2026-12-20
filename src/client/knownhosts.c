@@ -10,6 +10,7 @@
 #include "core/kex.h"
 #include "util/base64.h"
 #include "util/log.h"
+#include "util/match.h"
 
 #define KH_HASH_MAGIC	"|1|"
 #define KH_HASH_DELIM	'|'
@@ -20,11 +21,6 @@
 static bool is_blank(char c)
 {
 	return c == ' ' || c == '\t';
-}
-
-static char lower(char c)
-{
-	return c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c;
 }
 
 static bool equals(const char *s, size_t len, const char *word)
@@ -78,35 +74,6 @@ int kh_parse_line(const char *s, size_t len, struct kh_line *l)
 	return 1;
 }
 
-/* @s matches the pattern @p of @plen bytes, with * and ?, ignoring case. */
-static bool glob(const char *p, size_t plen, const char *s)
-{
-	size_t pi = 0, si = 0, slen = strlen(s), star = 0, mark = 0;
-	bool starred = false;
-
-	while (si < slen) {
-		if (pi < plen && p[pi] == '*') {
-			starred = true;
-			star = pi++;
-			mark = si;
-		} else if (pi < plen &&
-			   (p[pi] == '?' || lower(p[pi]) == lower(s[si]))) {
-			pi++;
-			si++;
-		} else if (starred) {
-			/* Let the last * take one more character. */
-			pi = star + 1;
-			si = ++mark;
-		} else {
-			return false;
-		}
-	}
-	while (pi < plen && p[pi] == '*')
-		pi++;
-
-	return pi == plen;
-}
-
 /*
  * One hashed name, |1|base64(salt)|base64(HMAC-SHA1(salt, name)), with
  * a salt of 20 bytes, compared as OpenSSH does: as text.
@@ -157,7 +124,7 @@ enum kh_match kh_match_hosts(const char *hosts, size_t len,
 		}
 		if (n > KH_PATTERN_MAX)
 			return KH_NO_MATCH;
-		if (glob(p, n, name)) {
+		if (match_pattern(p, n, name)) {
 			if (negated)
 				return KH_NO_MATCH;
 			if (memchr(p, '*', n) || memchr(p, '?', n))
@@ -193,7 +160,7 @@ int kh_name(char out[KH_NAME_MAX + 1], const char *host, unsigned int port)
 	if (port != KH_DEFAULT_PORT)
 		*p++ = '[';
 	for (size_t i = 0; i < len; i++)
-		*p++ = lower(host[i]);
+		*p++ = match_lower(host[i]);
 	if (port != KH_DEFAULT_PORT)
 		p += sprintf(p, "]:%u", port);
 	*p = '\0';
