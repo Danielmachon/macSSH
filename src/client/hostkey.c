@@ -7,25 +7,18 @@
 #include "util/base64.h"
 #include "util/mem.h"
 
-#define BYTE_BITS	8
-
-static uint8_t *put_u32(uint8_t *p, uint32_t v)
-{
-	for (int i = 0; i < HOSTKEY_U32_LEN; i++)
-		p[i] = v >> (BYTE_BITS * (HOSTKEY_U32_LEN - 1 - i));
-
-	return p + HOSTKEY_U32_LEN;
-}
-
 void hostkey_blob(const uint8_t pub[CRYPTO_SIG_PUB_LEN],
 		  uint8_t blob[HOSTKEY_BLOB_LEN])
 {
 	size_t name_len = strlen(KEX_HOST_KEY_ALG);
-	uint8_t *p = put_u32(blob, name_len);
+	uint8_t *p = blob;
 
+	buf_store_u32(p, name_len);
+	p += BUF_U32_LEN;
 	memcpy(p, KEX_HOST_KEY_ALG, name_len);
-	p = put_u32(p + name_len, CRYPTO_SIG_PUB_LEN);
-	memcpy(p, pub, CRYPTO_SIG_PUB_LEN);
+	p += name_len;
+	buf_store_u32(p, CRYPTO_SIG_PUB_LEN);
+	memcpy(p + BUF_U32_LEN, pub, CRYPTO_SIG_PUB_LEN);
 }
 
 int hostkey_fingerprint(const uint8_t pub[CRYPTO_SIG_PUB_LEN],

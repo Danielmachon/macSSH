@@ -195,7 +195,7 @@ static int recv_kexinit(struct kex *k, const uint8_t *payload, size_t len)
 	err = crypto_kem_client_new(&k->kem, k->c_init, sizeof(k->c_init));
 	if (err)
 		return kex_fail(k, err, KEX_OK);
-	buf_init(&b, 1 + 4 + CRYPTO_KEM_INIT_LEN);
+	buf_init(&b, 1 + BUF_U32_LEN + CRYPTO_KEM_INIT_LEN);
 	err = buf_put_u8(&b, SSH_MSG_KEX_HYBRID_INIT);
 	if (!err)
 		err = buf_put_string(&b, k->c_init, sizeof(k->c_init));
@@ -387,7 +387,7 @@ static int put_blob(struct buf *out, const uint8_t *data, size_t len)
 	if (!err)
 		err = buf_put_string(out, data, len);
 	if (!err)
-		err = buf_set_u32(out, start, out->len - start - 4);
+		err = buf_set_u32(out, start, out->len - start - BUF_U32_LEN);
 
 	return err;
 }
@@ -458,7 +458,8 @@ static int recv_init(struct kex *k, const uint8_t *payload, size_t len)
 		.i_c = k->i_c.data, .i_c_len = k->i_c.len,
 		.i_s = k->i_s.data, .i_s_len = k->i_s.len,
 		/* The blob just put, without its length. */
-		.k_s = b.data + 1 + 4, .k_s_len = b.len - 1 - 4,
+		.k_s = b.data + 1 + BUF_U32_LEN,
+		.k_s_len = b.len - 1 - BUF_U32_LEN,
 		.c_init = c_init, .c_init_len = c_init_len,
 		.s_reply = s_reply, .s_reply_len = sizeof(s_reply),
 		.k = key, .k_len = sizeof(key),

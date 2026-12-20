@@ -12,20 +12,6 @@
 /* An mpint's top bit is its sign (RFC 4251 section 5). */
 #define MPINT_SIGN	0x80
 
-static uint32_t get_be32(const uint8_t *p)
-{
-	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
-	       (uint32_t)p[2] << 8 | p[3];
-}
-
-static void put_be32(uint8_t *p, uint32_t v)
-{
-	p[0] = v >> 24;
-	p[1] = v >> 16;
-	p[2] = v >> 8;
-	p[3] = v;
-}
-
 void rd_init(struct rd *r, const void *data, size_t len)
 {
 	r->data = data;
@@ -82,7 +68,7 @@ int rd_u32(struct rd *r, uint32_t *v)
 	if (ret)
 		return ret;
 
-	*v = get_be32(p);
+	*v = buf_load_u32(p);
 
 	return 0;
 }
@@ -96,7 +82,7 @@ int rd_u64(struct rd *r, uint64_t *v)
 	if (ret)
 		return ret;
 
-	*v = (uint64_t)get_be32(p) << 32 | get_be32(p + BUF_U32_LEN);
+	*v = (uint64_t)buf_load_u32(p) << 32 | buf_load_u32(p + BUF_U32_LEN);
 
 	return 0;
 }
@@ -379,7 +365,7 @@ int buf_put_u32(struct buf *b, uint32_t v)
 {
 	uint8_t p[BUF_U32_LEN];
 
-	put_be32(p, v);
+	buf_store_u32(p, v);
 
 	return buf_put_bytes(b, p, sizeof(p));
 }
@@ -388,8 +374,8 @@ int buf_put_u64(struct buf *b, uint64_t v)
 {
 	uint8_t p[BUF_U64_LEN];
 
-	put_be32(p, v >> 32);
-	put_be32(p + BUF_U32_LEN, v);
+	buf_store_u32(p, v >> 32);
+	buf_store_u32(p + BUF_U32_LEN, v);
 
 	return buf_put_bytes(b, p, sizeof(p));
 }
@@ -411,7 +397,7 @@ int buf_put_string(struct buf *b, const void *p, size_t n)
 		return ret;
 	p = buf_rebase(b, p, off);
 
-	put_be32(dst, n);
+	buf_store_u32(dst, n);
 	if (n)
 		memcpy(dst + BUF_U32_LEN, p, n);
 
@@ -448,7 +434,7 @@ int buf_put_mpint(struct buf *b, const uint8_t *be, size_t n)
 		return ret;
 	be = buf_rebase(b, be, off);
 
-	put_be32(dst, total);
+	buf_store_u32(dst, total);
 	if (pad)
 		dst[BUF_U32_LEN] = 0;
 	if (n)
@@ -462,7 +448,7 @@ int buf_set_u32(struct buf *b, size_t off, uint32_t v)
 	if (b->len < BUF_U32_LEN || off > b->len - BUF_U32_LEN)
 		return -EINVAL;
 
-	put_be32(b->data + off, v);
+	buf_store_u32(b->data + off, v);
 
 	return 0;
 }

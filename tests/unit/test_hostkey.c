@@ -11,7 +11,7 @@
 #define BLOB_HEADER	(HOSTKEY_BLOB_LEN - CRYPTO_SIG_PUB_LEN)
 /* Bytes put after a blob, a byte in its name, its key length's last. */
 #define TRAILING	3
-#define NAME_BYTE	(HOSTKEY_U32_LEN + 6)
+#define NAME_BYTE	(BUF_U32_LEN + 6)
 #define KEY_LEN_BYTE	(BLOB_HEADER - 1)
 /* A character of the base64 to break, and one group of it. */
 #define BAD_CHAR	100

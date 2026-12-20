@@ -9,11 +9,12 @@
 /* Hash @n bytes at @p as an SSH string. */
 static int hash_string(struct crypto_hash *hs, const void *p, size_t n)
 {
-	uint8_t len[4] = { n >> 24, n >> 16, n >> 8, n };
+	uint8_t len[BUF_U32_LEN];
 	int err;
 
 	if (n > UINT32_MAX)
 		return -EINVAL;
+	buf_store_u32(len, n);
 	err = crypto_hash_update(hs, len, sizeof(len));
 	if (!err && n)
 		err = crypto_hash_update(hs, p, n);

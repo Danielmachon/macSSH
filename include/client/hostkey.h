@@ -15,11 +15,11 @@
 #include "core/kex.h"
 #include "crypto/crypto.h"
 #include "util/base64.h"
+#include "util/buf.h"
 
 /* A string is a uint32 length and its bytes. */
-#define HOSTKEY_U32_LEN		4
 #define HOSTKEY_BLOB_LEN \
-	(HOSTKEY_U32_LEN + sizeof(KEX_HOST_KEY_ALG) - 1 + HOSTKEY_U32_LEN + \
+	(BUF_U32_LEN + sizeof(KEX_HOST_KEY_ALG) - 1 + BUF_U32_LEN + \
 	 CRYPTO_SIG_PUB_LEN)
 /* With the NUL. */
 #define HOSTKEY_BASE64_SIZE	BASE64_SIZE(HOSTKEY_BLOB_LEN)

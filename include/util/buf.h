@@ -33,6 +33,22 @@ struct rd {
 	size_t off;
 };
 
+/* The big-endian uint32 at @p. */
+static inline uint32_t buf_load_u32(const uint8_t p[BUF_U32_LEN])
+{
+	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
+	       (uint32_t)p[2] << 8 | p[3];
+}
+
+/* Store @v at @p as a big-endian uint32. */
+static inline void buf_store_u32(uint8_t p[BUF_U32_LEN], uint32_t v)
+{
+	p[0] = v >> 24;
+	p[1] = v >> 16;
+	p[2] = v >> 8;
+	p[3] = v;
+}
+
 void rd_init(struct rd *r, const void *data, size_t len);
 
 static inline size_t rd_left(const struct rd *r)
