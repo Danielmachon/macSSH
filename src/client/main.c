@@ -29,7 +29,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:hl:o:p:qvV"
+#define SHORT_OPTS	"+:F:hl:o:p:qtTvV"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The configuration, under $XDG_CONFIG_HOME or else ~/.config. */
@@ -66,6 +66,7 @@ struct args {
 	const char *user;	/* -l or user@, whichever came first */
 	char *host;
 	char **command;		/* NULL-terminated, maybe empty */
+	enum config_tty tty;	/* -t, -tt, -T; unset if none */
 	/* -o and -p, in their order, the first value of each counting. */
 	struct opt *opts;
 	size_t n_opts;
@@ -73,7 +74,7 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-qv] [-F file] [-l user] [-o option] "
+	fprintf(f, "usage: macssh [-qtTv] [-F file] [-l user] [-o option] "
 		"[-p port] [--probe] [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
@@ -211,6 +212,14 @@ static int parse_opts(int argc, char **argv, struct args *a)
 			break;
 		case 'q':
 			a->level = LOG_ERR;
+			break;
+		/* As OpenSSH: -t asks for a pty, -tt even without a tty. */
+		case 't':
+			a->tty = a->tty == CONFIG_TTY_YES ? CONFIG_TTY_FORCE :
+							    CONFIG_TTY_YES;
+			break;
+		case 'T':
+			a->tty = CONFIG_TTY_NO;
 			break;
 		case 'v':
 			if (a->level < LOG_DEBUG)
@@ -408,17 +417,76 @@ static int print_line(const struct conn *c)
 	return err;
 }
 
-/* Log in; what goes wrong is said. */
-static void log_in(struct conn *c)
+/* Whether to ask for a pty, as OpenSSH decides. */
+static bool want_tty(enum config_tty mode, bool command)
 {
-	int err = session_login(c);
+	bool tty = isatty(STDIN_FILENO);
+
+	if (mode == CONFIG_TTY_YES && !tty)
+		log_warn("no pty is asked for, as stdin is not a terminal");
+
+	switch (mode) {
+	case CONFIG_TTY_FORCE:
+		return true;
+	case CONFIG_TTY_YES:
+		return tty;
+	case CONFIG_TTY_NO:
+		return false;
+	default:
+		return tty && !command;
+	}
+}
+
+/* The command's words, joined by spaces as OpenSSH joins them. */
+static char *join(char **words)
+{
+	size_t len = 0;
+	char *s;
+
+	if (!*words)
+		return NULL;
+	for (char **w = words; *w; w++)
+		len += strlen(*w) + 1;
+	s = malloc(len);
+	if (!s)
+		return NULL;
+	s[0] = '\0';
+	for (char **w = words; *w; w++) {
+		if (w != words)
+			strcat(s, " ");
+		strcat(s, *w);
+	}
+
+	return s;
+}
+
+/* Log in and run the session: the exit status. */
+static int session(struct conn *c, const struct args *a)
+{
+	struct session_opts o = {
+		.in = STDIN_FILENO, .out = STDOUT_FILENO, .err = STDERR_FILENO,
+	};
+	enum config_tty mode = a->tty ? a->tty : c->cfg->request_tty;
+	int err = session_login(c), ret;
+	char *command;
 
 	/* Refusals are said as they come; the connection's errors not. */
 	if (err && err != -EACCES && err != -ENOKEY && err != -ENOTSUP &&
 	    err != -EINVAL)
 		conn_explain(c, err);
-	if (!err)
-		log_err("logged in, but sessions are not implemented yet");
+	if (err)
+		return EXIT_ERROR;
+	command = join(a->command);
+	if (*a->command && !command) {
+		log_err("%s", strerror(ENOMEM));
+		return EXIT_ERROR;
+	}
+	o.command = command;
+	o.tty = want_tty(mode, command);
+	ret = session_run(c, &o);
+	free(command);
+
+	return ret;
 }
 
 /* Connect as @a asks, and say what came of it. Returns the exit code. */
@@ -454,7 +522,7 @@ static int run(const struct args *a)
 	} else {
 		conn_verdict(&c);
 		if (!a->probe)
-			log_in(&c);
+			ret = session(&c, a);
 		else if (!print_line(&c))
 			ret = EXIT_REACHED;
 	}

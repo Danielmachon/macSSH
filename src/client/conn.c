@@ -452,6 +452,11 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 	}
 }
 
+int conn_flush(struct conn *c)
+{
+	return write_out(c);
+}
+
 int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,
 	      int timeout_ms)
 {

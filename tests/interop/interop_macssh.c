@@ -8,6 +8,7 @@
  */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pty.h>
 #include <signal.h>
@@ -19,8 +20,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <utmp.h>
 
 #include "../unit/test.h"
+#include "util/mem.h"
 
 #define OPENSSH		"openssh-10.6p2"
 #define HOST		"interop-host"
@@ -28,6 +31,7 @@
 #define OUT_MAX		65536
 #define WAIT_MS		10000
 #define ARGS_MAX	32
+#define POLL_MS		100
 
 static const char *dir;
 static char macssh_path[4096], run_dir[4096], home[2 * PATH_SIZE];
@@ -91,6 +95,11 @@ static void make_argv(char **argv, const char *const *args)
 	argv[n] = NULL;
 }
 
+/* What a run reads as its stdin; NULL for /dev/null. */
+static const char *stdin_path;
+/* What is typed on a run's terminal at once. */
+static const char *pty_input;
+
 /* With room for SSH_AUTH_SOCK. */
 static char *envp[] = { home, "PATH=/usr/bin:/bin", NULL, NULL };
 /* -o IdentityFile with the key sshd takes. */
@@ -120,7 +129,10 @@ static void run(struct result *res, const char *const *args)
 	pid = fork();
 	CHECK(pid >= 0);
 	if (!pid) {
+		int in = open(stdin_path ? stdin_path : "/dev/null", O_RDONLY);
+
 		setsid();
+		dup2(in, STDIN_FILENO);
 		dup2(fileno(out), STDOUT_FILENO);
 		dup2(fileno(err), STDERR_FILENO);
 		execve(macssh_path, argv, envp);
@@ -155,6 +167,10 @@ static void run_pty(struct result *res, const char *const *args,
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
+	/* Typed now, it waits in the terminal until it is read. */
+	if (pty_input)
+		CHECK_EQ(write(master, pty_input, strlen(pty_input)),
+			 (ssize_t)strlen(pty_input));
 	for (;;) {
 		struct pollfd p = { .fd = master, .events = POLLIN };
 		ssize_t got;
@@ -269,11 +285,11 @@ TEST(first_contact)
 	/* yes: added, and OpenSSH finds it. */
 	put_known(NULL);
 	MACSSH_PTY(&r, "yes\n", "-o", proxy("first", NULL, log), "-o",
-		   identity, HOST);
-	CHECK_EQ(r.status, 255);
+		   identity, HOST, "echo logged-in");
+	CHECK_EQ(r.status, 0);
 	has(r.out, "The authenticity of host '" HOST "' cannot be "
 		   "established.");
-	has(r.out, "logged in, but sessions are not implemented yet");
+	has(r.out, "logged-in");
 	read_file(known, text, sizeof(text));
 	line_with_newline(log_text, sizeof(log_text));
 	CHECK(!strcmp(text, log_text));
@@ -323,10 +339,10 @@ TEST(accept_new)
 	CHECK(keygen_finds(HOST));
 
 	/* Known now, with no change to the file. */
-	MACSSH(&r, "-o", proxy("known", NULL, log), "-o", identity, HOST);
-	CHECK_EQ(r.status, 255);
+	MACSSH(&r, "-o", proxy("known", NULL, log), "-o", identity, HOST,
+	       "true");
+	CHECK_EQ(r.status, 0);
 	has(r.err, "known_hosts:1");
-	has(r.err, "logged in, but sessions are not implemented yet");
 	read_file(known, text, sizeof(text));
 	CHECK(!strcmp(text, want));
 }
@@ -439,9 +455,9 @@ TEST(login)
 
 	line_with_newline(known_line, sizeof(known_line));
 	put_known(known_line);
-	MACSSH(&r, "-o", proxy("login", NULL, log), "-o", identity, HOST);
-	CHECK_EQ(r.status, 255);
-	has(r.err, "logged in, but sessions are not implemented yet");
+	MACSSH(&r, "-o", proxy("login", NULL, log), "-o", identity, HOST,
+	       "true");
+	CHECK_EQ(r.status, 0);
 
 	/* A key sshd does not list; one with a passphrase; one open. */
 	make_key("wrong_key", "", 0600, wrong, sizeof(wrong));
@@ -454,8 +470,8 @@ TEST(login)
 	CHECK_EQ(count(known_line, "publickey test pkalg"), 1);
 	/* The second key taken, each signed with its own. */
 	MACSSH(&r, "-o", proxy("login-second", NULL, log), "-o", wrong, "-o",
-	       identity, HOST);
-	has(r.err, "logged in, but sessions are not implemented yet");
+	       identity, HOST, "true");
+	CHECK_EQ(r.status, 0);
 	/* Taken, but the server wants a second key. */
 	MACSSH(&r, "-o", proxy("login-partial",
 			       "AuthenticationMethods publickey,publickey\n",
@@ -493,10 +509,9 @@ TEST(login)
 	snprintf(sock_env, sizeof(sock_env), "SSH_AUTH_SOCK=%s", sock);
 	envp[2] = sock_env;
 	MACSSH(&r, "-o", proxy("login-agent", NULL, log), "-o",
-	       "IdentityFile /nonexistent", HOST);
+	       "IdentityFile /nonexistent", HOST, "true");
 	envp[2] = NULL;
-	CHECK_EQ(r.status, 255);
-	has(r.err, "logged in, but sessions are not implemented yet");
+	CHECK_EQ(r.status, 0);
 	kill(pid, SIGTERM);
 	CHECK_EQ(waitpid(pid, NULL, 0), pid);
 
@@ -505,6 +520,306 @@ TEST(login)
 			       log), "-o", identity, HOST);
 	CHECK_EQ(r.status, 255);
 	has(r.err, "takes no public keys, only: ");
+}
+
+TEST(session)
+{
+	char var[] = "MACSSH_TEST=sent along";
+	char path[2 * PATH_SIZE], log[PATH_SIZE];
+	struct result r;
+	FILE *f;
+
+	/* Output, errors and the exit status. */
+	MACSSH(&r, "-o", proxy("session", "AcceptEnv MACSSH_TEST\n", log),
+	       "-o", identity, HOST, "echo out; echo err >&2; exit 3");
+	CHECK_EQ(r.status, 3);
+	CHECK(!strcmp(r.out, "out\n"));
+	has(r.err, "err\n");
+
+	/* stdin, and nothing more than it. */
+	snprintf(path, sizeof(path), "%s/stdin", run_dir);
+	f = fopen(path, "w");
+	CHECK(f && fputs("hello\nthere\n", f) >= 0);
+	if (f)
+		fclose(f);
+	stdin_path = path;
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
+	       "cat; echo done");
+	stdin_path = NULL;
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "hello\nthere\ndone\n"));
+
+	/* A variable SendEnv names, which sshd takes. */
+	envp[2] = var;
+	MACSSH(&r, "-o", proxy("session", "AcceptEnv MACSSH_TEST\n", log),
+	       "-o", identity, "-o", "SendEnv MACSSH_*", HOST,
+	       "echo \"$MACSSH_TEST\"");
+	envp[2] = NULL;
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "sent along\n"));
+
+	/* Ended by a signal. */
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
+	       "kill -TERM $$");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "the command was ended by signal TERM");
+
+	/* -tt asks for a pty without a terminal here; -t does not. */
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-tt",
+	       HOST, "tty");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "/dev/");
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-t",
+	       HOST, "tty");
+	CHECK_EQ(r.status, 1);
+	has(r.out, "not a tty");
+	has(r.err, "no pty is asked for, as stdin is not a terminal");
+
+	/* A shell on a pty: its terminal, and its exit. */
+	pty_input = "tty | sed s/^/tty-is-/; exit 7\n";
+	MACSSH_PTY(&r, NULL, "-o", proxy("session-pty", NULL, log), "-o",
+		   identity, HOST);
+	pty_input = NULL;
+	CHECK_EQ(r.status, 7);
+	has(r.out, "tty-is-/dev/");
+}
+
+/* sha256sum's output for what @cmd writes: its first 64 characters. */
+static void digest(const char *cmd, char *out)
+{
+	FILE *p = popen(cmd, "r");
+	size_t n = 0;
+
+	CHECK(p);
+	if (p) {
+		n = fread(out, 1, 64, p);
+		pclose(p);
+	}
+	out[n] = '\0';
+}
+
+/* How many lines of the file @path have @what, which may be many. */
+static int grep_count(const char *path, const char *what)
+{
+	char cmd[4 * PATH_SIZE];
+	int n = -1;
+	FILE *p;
+
+	snprintf(cmd, sizeof(cmd), "grep -c -F '%s' %s", what, path);
+	p = popen(cmd, "r");
+	CHECK(p);
+	if (p) {
+		CHECK_EQ(fscanf(p, "%d", &n), 1);
+		pclose(p);
+	}
+
+	return n;
+}
+
+/*
+ * 1.1 GiB each way, with sshd rekeying every 64 MiB, then once more
+ * without: past 1 GiB we rekey ourselves, which sshd's log shows.
+ */
+TEST(bulk)
+{
+	char big[2 * PATH_SIZE], cmd[8 * PATH_SIZE], log[PATH_SIZE];
+	char want[65], got[65];
+	const char *p;
+
+	snprintf(big, sizeof(big), "%s/big", run_dir);
+	snprintf(cmd, sizeof(cmd), "test -s %s || head -c 1153433600 "
+		 "/dev/urandom >%s", big, big);
+	CHECK_EQ(system(cmd), 0);
+	snprintf(cmd, sizeof(cmd), "sha256sum <%s", big);
+	digest(cmd, want);
+	p = proxy("bulk", "RekeyLimit 64M\n", log);
+	snprintf(cmd, sizeof(cmd), "%s %s -q -F none -o 'GlobalKnownHostsFile "
+		 "none' -o '%s' -o '%s' " HOST " sha256sum <%s", home,
+		 macssh_path, identity, p, big);
+	digest(cmd, got);
+	CHECK(!strcmp(got, want));
+	snprintf(cmd, sizeof(cmd), "%s %s -q -F none -o 'GlobalKnownHostsFile "
+		 "none' -o '%s' -o '%s' " HOST " 'cat %s' | sha256sum", home,
+		 macssh_path, identity, p, big);
+	digest(cmd, got);
+	CHECK(!strcmp(got, want));
+
+	p = proxy("bulk-ours", NULL, log);
+	snprintf(cmd, sizeof(cmd), "%s %s -q -F none -o 'GlobalKnownHostsFile "
+		 "none' -o '%s' -o '%s' " HOST " sha256sum <%s", home,
+		 macssh_path, identity, p, big);
+	digest(cmd, got);
+	CHECK(!strcmp(got, want));
+	CHECK_EQ(grep_count(log, "SSH2_MSG_KEXINIT received"), 2);
+}
+
+/*
+ * Read what is shown on @master until it has shown @what, or until
+ * @pid has ended if @what is NULL: whether it did, in WAIT_MS.
+ */
+static bool shown(int master, pid_t pid, const char *what, int *status)
+{
+	char text[OUT_MAX];
+	size_t n = 0;
+
+	for (int waited = 0; waited < WAIT_MS; waited += POLL_MS) {
+		struct pollfd p = { .fd = master, .events = POLLIN };
+		ssize_t got;
+
+		if (!what && waitpid(pid, status, WNOHANG) == pid)
+			return true;
+		if (poll(&p, 1, POLL_MS) != 1)
+			continue;
+		got = read(master, text + n, sizeof(text) - 1 - n);
+		if (got <= 0)
+			continue;
+		n += got;
+		text[n] = '\0';
+		if (what && strstr(text, what))
+			return true;
+		/* Only the end is looked for: keep room. */
+		if (n == sizeof(text) - 1)
+			n = 0;
+	}
+
+	return false;
+}
+
+/*
+ * stdin, stdout and stderr on one terminal, which is ours too: macssh
+ * leaves it blocking, as others use it, raw only with a pty (-t), and
+ * at the end as it found it.
+ */
+TEST(terminal)
+{
+	static const char *const modes[] = { "-T", "-t" };
+	char log[PATH_SIZE];
+
+	for (size_t i = 0; i < ARRAY_SIZE(modes); i++) {
+		const char *p = proxy("terminal", NULL, log);
+		struct termios before, during, after;
+		int master, slave, flags, status = 0;
+		bool raw = !strcmp(modes[i], "-t");
+		char *argv[ARGS_MAX];
+		pid_t pid;
+
+		make_argv(argv, (const char *const[]){ "-q", "-o", p, "-o",
+			  identity, modes[i], HOST, "echo started; sleep 1",
+			  NULL });
+		CHECK_EQ(openpty(&master, &slave, NULL, NULL, NULL), 0);
+		CHECK_EQ(tcgetattr(slave, &before), 0);
+		fflush(stderr);
+		pid = fork();
+		CHECK(pid >= 0);
+		if (!pid) {
+			close(master);
+			if (login_tty(dup(slave)))
+				_exit(EXIT_FAILURE);
+			execve(macssh_path, argv, envp);
+			_exit(EXIT_FAILURE);
+		}
+		/* The command runs: macssh is in its session. */
+		CHECK(shown(master, pid, "started", NULL));
+		flags = fcntl(slave, F_GETFL);
+		CHECK(flags >= 0 && !(flags & O_NONBLOCK));
+		CHECK_EQ(tcgetattr(slave, &during), 0);
+		CHECK_EQ(!(during.c_lflag & (ICANON | ECHO)), raw);
+		if (!shown(master, pid, NULL, &status)) {
+			kill(pid, SIGKILL);
+			waitpid(pid, &status, 0);
+		}
+		CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
+		flags = fcntl(slave, F_GETFL);
+		CHECK(flags >= 0 && !(flags & O_NONBLOCK));
+		CHECK_EQ(tcgetattr(slave, &after), 0);
+		CHECK_EQ(after.c_iflag, before.c_iflag);
+		CHECK_EQ(after.c_oflag, before.c_oflag);
+		CHECK_EQ(after.c_lflag, before.c_lflag);
+		CHECK(!memcmp(after.c_cc, before.c_cc, sizeof(after.c_cc)));
+		close(slave);
+		close(master);
+	}
+}
+
+/*
+ * Descriptors that are not terminals, which we share with macssh: one
+ * that was blocking is blocking again after, one that was not stays so.
+ */
+TEST(descriptors)
+{
+	char path[2 * PATH_SIZE], text[OUT_MAX], log[PATH_SIZE];
+	const char *p = proxy("descriptors", NULL, log);
+	char *argv[ARGS_MAX];
+	int in, out, status = 0;
+	pid_t pid;
+
+	snprintf(path, sizeof(path), "%s/descriptors.out", run_dir);
+	make_argv(argv, (const char *const[]){ "-q", "-o", p, "-o", identity,
+		  HOST, "cat; echo ok", NULL });
+	in = open("/dev/null", O_RDONLY);
+	out = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK, 0600);
+	CHECK(in >= 0 && out >= 0);
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+	if (!pid) {
+		dup2(in, STDIN_FILENO);
+		dup2(out, STDOUT_FILENO);
+		execve(macssh_path, argv, envp);
+		_exit(EXIT_FAILURE);
+	}
+	CHECK_EQ(waitpid(pid, &status, 0), pid);
+	CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
+	CHECK(!(fcntl(in, F_GETFL) & O_NONBLOCK));
+	CHECK(fcntl(out, F_GETFL) & O_NONBLOCK);
+	read_file(path, text, sizeof(text));
+	CHECK(!strcmp(text, "ok\n"));
+	close(in);
+	close(out);
+}
+
+/* Its reader gone, the command is ended, and nothing is said of it. */
+TEST(reader_gone)
+{
+	FILE *err = tmpfile();
+	char *argv[ARGS_MAX], buf[OUT_MAX], log[PATH_SIZE];
+	const char *p = proxy("reader-gone", NULL, log);
+	int fds[2], status = 0;
+	bool ended = false;
+	pid_t pid;
+
+	make_argv(argv, (const char *const[]){ "-q", "-o", p, "-o", identity,
+		  HOST, "yes", NULL });
+	CHECK(err && !pipe(fds));
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+	if (!pid) {
+		int in = open("/dev/null", O_RDONLY);
+
+		dup2(in, STDIN_FILENO);
+		dup2(fds[1], STDOUT_FILENO);
+		dup2(fileno(err), STDERR_FILENO);
+		close(fds[0]);
+		execve(macssh_path, argv, envp);
+		_exit(EXIT_FAILURE);
+	}
+	close(fds[1]);
+	CHECK(read(fds[0], buf, sizeof(buf)) > 0);
+	close(fds[0]);
+	for (int waited = 0; !ended && waited < WAIT_MS; waited += POLL_MS) {
+		ended = waitpid(pid, &status, WNOHANG) == pid;
+		if (!ended)
+			poll(NULL, 0, POLL_MS);
+	}
+	if (!ended) {
+		kill(pid, SIGKILL);
+		waitpid(pid, &status, 0);
+	}
+	CHECK(ended && WIFEXITED(status));
+	CHECK_EQ(WEXITSTATUS(status), 255);
+	slurp(err, buf);
+	CHECK(!strcmp(buf, ""));
 }
 
 TEST(probe)
@@ -572,6 +887,11 @@ int main(int argc, char **argv)
 	RUN(refusals);
 	RUN(probe);
 	RUN(login);
+	RUN(session);
+	RUN(bulk);
+	RUN(terminal);
+	RUN(descriptors);
+	RUN(reader_gone);
 
 	return test_result();
 }

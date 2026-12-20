@@ -85,6 +85,9 @@ int conn_keyed(struct conn *c);
  */
 int conn_take(struct conn *c, const uint8_t **pl, size_t *len);
 
+/* Send what waits, as much as the transport takes now. */
+int conn_flush(struct conn *c);
+
 /*
  * Send what waits, then wait at most @timeout_ms, or for ever if -1,
  * for the server or one of the @nextra descriptors at @extra.

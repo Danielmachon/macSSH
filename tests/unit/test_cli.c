@@ -175,7 +175,7 @@ TEST(usage)
 
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
-	has(r.err, "usage: macssh [-qv]");
+	has(r.err, "usage: macssh [-qtTv]");
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
 		CHECK_EQ(r.status, 255);
