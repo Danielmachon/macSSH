@@ -19,6 +19,7 @@ struct ossl_lib_ctx_st *crypto_libctx(void);
 const EVP_MD *crypto_md(enum crypto_hash_alg alg);
 const EVP_CIPHER *crypto_cipher(enum crypto_aead_alg alg);
 EVP_MAC *crypto_poly1305(void);
+EVP_MAC *crypto_hmac(void);
 
 /*
  * Plain AES-256-GCM with a 12-byte IV and any AAD, exposed so the tests

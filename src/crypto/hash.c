@@ -3,8 +3,10 @@
 #include <errno.h>
 #include <stdlib.h>
 
+#include <openssl/core_names.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <openssl/params.h>
 
 #include "crypto/crypto.h"
 #include "internal.h"
@@ -101,4 +103,32 @@ int crypto_hash(enum crypto_hash_alg alg, const void *p, size_t n,
 	}
 
 	return 0;
+}
+
+int crypto_hmac_sha1(const void *key, size_t key_len, const void *p,
+		     size_t n, uint8_t out[CRYPTO_HMAC_SHA1_LEN])
+{
+	OSSL_PARAM params[] = {
+		OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,
+						 "SHA1", 0),
+		OSSL_PARAM_construct_end(),
+	};
+	EVP_MAC_CTX *ctx;
+	size_t len;
+	int err = -EIO;
+
+	if (!crypto_hmac())
+		return -EINVAL;
+	ctx = EVP_MAC_CTX_new(crypto_hmac());
+	if (!ctx)
+		return -ENOMEM;
+	if (EVP_MAC_init(ctx, key, key_len, params) &&
+	    EVP_MAC_update(ctx, p, n) &&
+	    EVP_MAC_final(ctx, out, &len, CRYPTO_HMAC_SHA1_LEN))
+		err = 0;
+	if (err)
+		OPENSSL_cleanse(out, CRYPTO_HMAC_SHA1_LEN);
+	EVP_MAC_CTX_free(ctx);
+
+	return err;
 }

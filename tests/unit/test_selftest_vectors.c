@@ -117,7 +117,7 @@ TEST(aead)
 	COPY(st_chacha_wire_seq, chacha_wire_seq);
 }
 
-/* test_hash checks these against RFC 6234. */
+/* test_hash checks these against RFC 6234 and RFC 2202. */
 TEST(hash)
 {
 	uint8_t d[CRYPTO_SHA512_LEN];
@@ -128,6 +128,7 @@ TEST(hash)
 	CHECK_EQ(crypto_hash(CRYPTO_SHA512, "abc", 3, d, CRYPTO_SHA512_LEN),
 		 0);
 	CHECK_MEM(d, st_abc_sha512, sizeof(st_abc_sha512));
+	COPY(st_hmac_sha1, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
 }
 
 int main(void)

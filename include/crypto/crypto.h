@@ -83,6 +83,14 @@ int crypto_hash(enum crypto_hash_alg alg, const void *p, size_t n,
 		uint8_t *out, size_t len);
 
 /*
+ * HMAC-SHA1 (RFC 2104) of @n bytes at @p, written to @out. It is used
+ * only to match host names that OpenSSH hashes in known_hosts.
+ */
+#define CRYPTO_HMAC_SHA1_LEN	20
+int crypto_hmac_sha1(const void *key, size_t key_len, const void *p,
+		     size_t n, uint8_t out[CRYPTO_HMAC_SHA1_LEN]);
+
+/*
  * mlkem768x25519-sha256 key exchange, RFC 10042. The client sends
  * C_INIT, the ML-KEM-768 public key followed by its X25519 public key.
  * The server answers with S_REPLY, the ML-KEM ciphertext followed by

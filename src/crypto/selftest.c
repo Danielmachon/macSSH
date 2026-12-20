@@ -98,6 +98,21 @@ static int st_sha512(unsigned int brk)
 	return hash_test(CRYPTO_SHA512, st_abc_sha512, brk);
 }
 
+static int st_hmac(unsigned int brk)
+{
+	static const char key[] = "Jefe";
+	static const char msg[] = "what do ya want for nothing?";
+	uint8_t in[sizeof(msg) - 1], out[CRYPTO_HMAC_SHA1_LEN];
+	int err;
+
+	input(in, (const uint8_t *)msg, sizeof(in), brk);
+	err = crypto_hmac_sha1(key, sizeof(key) - 1, in, sizeof(in), out);
+	if (err)
+		return err;
+
+	return expect(out, st_hmac_sha1, sizeof(out), brk);
+}
+
 /* Two draws are not all zero and differ: the generator is not stuck. */
 static int st_random(unsigned int brk)
 {
@@ -432,6 +447,7 @@ static const struct {
 } tests[] = {
 	{ "sha256", st_sha256 },
 	{ "sha512", st_sha512 },
+	{ "hmac-sha1", st_hmac },
 	{ "random", st_random },
 	{ "mlkem768x25519-keygen", st_kem_keygen },
 	{ "mlkem768x25519-encaps", st_kem_encaps },

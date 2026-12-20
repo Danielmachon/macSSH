@@ -7,6 +7,9 @@
 #include "crypto/crypto.h"
 #include "util/mem.h"
 
+/* The longest key or data of the RFC 2202 vectors. */
+#define HMAC_VECTOR_MAX	80
+
 /* RFC 6234 section 8.5, tests 1 to 4. */
 static const struct {
 	const char *msg;
@@ -119,8 +122,68 @@ TEST(misuse)
 	crypto_hash_free(NULL);
 }
 
+/* RFC 2202 section 3: key and data as repeated bytes or text. */
+static const struct {
+	uint8_t key_byte;	/* 0: key is the text at key */
+	size_t key_len;
+	const char *key;
+	uint8_t data_byte;	/* 0: data is the text at data */
+	size_t data_len;
+	const char *data;
+	const char *mac;
+} hmac_vectors[] = {
+	{ 0x0b, 20, NULL, 0, 0, "Hi There",
+	  "b617318655057264e28bc0b6fb378c8ef146be00" },
+	{ 0, 4, "Jefe", 0, 0, "what do ya want for nothing?",
+	  "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79" },
+	{ 0xaa, 20, NULL, 0xdd, 50, NULL,
+	  "125d7342b9ac11cd91a39af48aa17b4f63f175d3" },
+	{ 0, 25, "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d"
+	  "\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19", 0xcd, 50,
+	  NULL, "4c9007f4026250c6bc8414f9bf50c86c2d7235da" },
+	{ 0x0c, 20, NULL, 0, 0, "Test With Truncation",
+	  "4c1a03424b55e07fe7f27be1d58bb9324a9a5a04" },
+	{ 0xaa, 80, NULL, 0, 0,
+	  "Test Using Larger Than Block-Size Key - Hash Key First",
+	  "aa4ae5e15272d00e95705637ce8a3b55ed402112" },
+	{ 0xaa, 80, NULL, 0, 0,
+	  "Test Using Larger Than Block-Size Key and Larger Than One "
+	  "Block-Size Data",
+	  "e8e99d0f45237d786d6bbaa7965c7808bbff1a91" },
+};
+
+TEST(hmac_sha1)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(hmac_vectors); i++) {
+		uint8_t key[HMAC_VECTOR_MAX], data[HMAC_VECTOR_MAX];
+		uint8_t want[CRYPTO_HMAC_SHA1_LEN];
+		uint8_t got[CRYPTO_HMAC_SHA1_LEN];
+		size_t key_len = hmac_vectors[i].key_len;
+		size_t data_len = hmac_vectors[i].data_len;
+
+		if (hmac_vectors[i].key_byte)
+			memset(key, hmac_vectors[i].key_byte, key_len);
+		else
+			memcpy(key, hmac_vectors[i].key, key_len);
+		if (hmac_vectors[i].data_byte) {
+			memset(data, hmac_vectors[i].data_byte, data_len);
+		} else {
+			data_len = strlen(hmac_vectors[i].data);
+			memcpy(data, hmac_vectors[i].data, data_len);
+		}
+		test_hex(hmac_vectors[i].mac, want, sizeof(want));
+		CHECK_EQ(crypto_hmac_sha1(key, key_len, data, data_len, got),
+			 0);
+		CHECK_MEM(got, want, sizeof(want));
+	}
+}
+
 int main(void)
 {
+	uint8_t mac[CRYPTO_HMAC_SHA1_LEN];
+
+	/* Nothing works before crypto_init(). */
+	CHECK_EQ(crypto_hmac_sha1("k", 1, "m", 1, mac), -EINVAL);
 	if (crypto_init()) {
 		fprintf(stderr, "crypto_init failed\n");
 		return EXIT_FAILURE;
@@ -128,6 +191,7 @@ int main(void)
 	RUN(rfc6234_vectors);
 	RUN(empty_message);
 	RUN(misuse);
+	RUN(hmac_sha1);
 	crypto_exit();
 
 	return test_result();

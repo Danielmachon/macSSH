@@ -23,6 +23,7 @@ static EVP_MD *md_sha512;
 static EVP_CIPHER *cipher_gcm;
 static EVP_CIPHER *cipher_chacha;
 static EVP_MAC *mac_poly1305;
+static EVP_MAC *mac_hmac;
 
 struct ossl_lib_ctx_st *crypto_libctx(void)
 {
@@ -58,6 +59,11 @@ EVP_MAC *crypto_poly1305(void)
 	return mac_poly1305;
 }
 
+EVP_MAC *crypto_hmac(void)
+{
+	return mac_hmac;
+}
+
 bool crypto_version_ok(unsigned long v)
 {
 	return v >= 0x30500000UL;
@@ -82,6 +88,16 @@ static bool have_key_types(void)
 	}
 
 	return true;
+}
+
+static bool have_sha1(void)
+{
+	EVP_MD *md = EVP_MD_fetch(libctx, "SHA1", NULL);
+	bool ok = md;
+
+	EVP_MD_free(md);
+
+	return ok;
 }
 
 int crypto_init(void)
@@ -114,6 +130,11 @@ int crypto_init(void)
 	if (!cipher_gcm || !cipher_chacha || !mac_poly1305)
 		goto fail;
 
+	/* SHA-1 is fetched by name when an HMAC is keyed. */
+	mac_hmac = EVP_MAC_fetch(libctx, "HMAC", NULL);
+	if (!mac_hmac || !have_sha1())
+		goto fail;
+
 	if (crypto_selftest_all()) {
 		crypto_exit();
 		return -EDOM;
@@ -129,6 +150,8 @@ fail:
 
 void crypto_exit(void)
 {
+	EVP_MAC_free(mac_hmac);
+	mac_hmac = NULL;
 	EVP_MAC_free(mac_poly1305);
 	mac_poly1305 = NULL;
 	EVP_CIPHER_free(cipher_chacha);
