@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "client/conn.h"
 #include "client/hostkey.h"
+#include "client/prompt.h"
 #include "core/ssh.h"
 #include "util/log.h"
 #include "util/mem.h"
@@ -19,6 +22,9 @@
 #define CONN_READ_MAX	16384
 /* Our DISCONNECT: message number, reason and two empty strings. */
 #define CONN_BYE_MAX	(1 + 3 * sizeof(uint32_t))
+/* For stderr and the terminal. */
+#define OTHER_TYPE_FMT	"%s is known with a %s key in %s:%lu, which macSSH " \
+			"cannot check this key against"
 
 static uint64_t now_ms(void)
 {
@@ -98,9 +104,8 @@ static int say_revoked(struct conn *c, const char *fp)
 
 static void say_other_type(const struct conn *c)
 {
-	log_err("%s is known with a %s key in %s:%lu, which macSSH cannot "
-		"check this key against", c->name, c->kh.other_type,
-		c->kh.other_at.file, c->kh.other_at.line);
+	log_err(OTHER_TYPE_FMT, c->name, c->kh.other_type, c->kh.other_at.file,
+		c->kh.other_at.line);
 }
 
 /* Add the key to the user's first file; if that fails, still take it. */
@@ -109,13 +114,6 @@ static int add_key(struct conn *c, const char *fp)
 	const struct config_files *f = &c->cfg->user_known_hosts;
 	int err;
 
-	/* A key that cannot be remembered would be taken every time. */
-	if (!f->n) {
-		log_err("%s: UserKnownHostsFile is none, so the new key %s "
-			"cannot be remembered, and it is not taken", c->name,
-			fp);
-		return refuse(c);
-	}
 	err = kh_add(f->path[0], c->name, c->host_pub,
 		     c->cfg->hash_known_hosts, c->opts.ssh_dir);
 	if (err) {
@@ -130,14 +128,62 @@ static int add_key(struct conn *c, const char *fp)
 	return 0;
 }
 
+/*
+ * Ask on the terminal: PROMPT_YES, PROMPT_NO, -ENXIO if there is none,
+ * or an error.
+ */
+static int ask(struct conn *c, const char *fp)
+{
+	int fd, err;
+
+	if (!c->opts.tty)
+		return -ENXIO;
+	fd = open(c->opts.tty, O_RDWR | O_NOCTTY | O_CLOEXEC);
+	if (fd < 0)
+		return -ENXIO;
+	err = prompt_say(fd, "The authenticity of host '%s' cannot be "
+			 "established.", c->name);
+	if (!err)
+		err = prompt_say(fd, "Its %s key fingerprint is %s.",
+				 KEX_HOST_KEY_ALG, fp);
+	if (!err && c->kh.other)
+		err = prompt_say(fd, OTHER_TYPE_FMT ".", c->name,
+				 c->kh.other_type, c->kh.other_at.file,
+				 c->kh.other_at.line);
+	if (!err)
+		err = prompt_host_key(fd, fp);
+	close(fd);
+	/* The time the person took is not the server's. */
+	set_deadline(c);
+
+	return err;
+}
+
 static int new_host(struct conn *c, const char *fp)
 {
+	int answer;
+
 	if (c->opts.probe) {
 		c->key = CONN_KEY_PROBED;
 		return 0;
 	}
+	if (c->cfg->strict == CONFIG_STRICT_YES) {
+		if (c->kh.other)
+			say_other_type(c);
+		log_err("%s: the host key %s is not known, and "
+			"StrictHostKeyChecking yes refuses unknown hosts",
+			c->name, fp);
+		return refuse(c);
+	}
+	/* A key that cannot be remembered would be taken every time. */
+	if (!c->cfg->user_known_hosts.n) {
+		log_err("%s: UserKnownHostsFile is none, so the new key %s "
+			"cannot be remembered, and it is not taken", c->name,
+			fp);
+		return refuse(c);
+	}
 	/* Only a person who was asked may take it over another type. */
-	if (c->kh.other && c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW) {
+	if (c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW && c->kh.other) {
 		say_other_type(c);
 		log_err("%s: StrictHostKeyChecking accept-new does not take "
 			"its new key %s without asking", c->name, fp);
@@ -145,17 +191,25 @@ static int new_host(struct conn *c, const char *fp)
 	}
 	if (c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW)
 		return add_key(c, fp);
+	answer = ask(c, fp);
+	if (answer == PROMPT_YES)
+		return add_key(c, fp);
+	if (answer == PROMPT_NO) {
+		log_err("%s: the host key %s was not taken", c->name, fp);
+		return refuse(c);
+	}
+	if (answer != -ENXIO) {
+		log_err("%s: cannot ask on %s: %s", c->name, c->opts.tty,
+			strerror(-answer));
+		c->key = CONN_KEY_REFUSED;
+		return answer;
+	}
 	if (c->kh.other)
 		say_other_type(c);
-	if (c->cfg->strict == CONFIG_STRICT_YES)
-		log_err("%s: the host key %s is not known, and "
-			"StrictHostKeyChecking yes refuses unknown hosts",
-			c->name, fp);
-	else
-		log_err("%s: the host key %s is not known and there is no "
-			"terminal to ask on; macssh --probe %s shows the line "
-			"to add to known_hosts once the key is checked",
-			c->name, fp, c->cfg->host_name);
+	log_err("%s: the host key %s is not known and there is no terminal "
+		"to ask on; macssh --probe %s shows the line to add to "
+		"known_hosts once the key is checked", c->name, fp,
+		c->cfg->host_name);
 
 	return refuse(c);
 }

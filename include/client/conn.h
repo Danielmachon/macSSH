@@ -37,6 +37,8 @@ struct conn_opts {
 	bool probe;
 	/* The directory that may be made for the user's known_hosts. */
 	const char *ssh_dir;
+	/* The terminal to ask on about a new host key; NULL for none. */
+	const char *tty;
 };
 
 struct conn {

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <poll.h>
+#include <pthread.h>
+#include <pty.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -28,6 +33,8 @@ static char fp[HOSTKEY_FP_SIZE], other_fp[HOSTKEY_FP_SIZE];
 
 /* What a connection said on stderr. */
 static char said[8192];
+/* The terminal a connection asks on, if any. */
+static const char *ask_tty;
 
 struct run {
 	struct config cfg;
@@ -85,7 +92,9 @@ static const char *line_for(const char *name, const uint8_t *key)
 static void run(struct run *r, const char *script, const char *const *opts,
 		bool probe)
 {
-	struct conn_opts o = { .probe = probe, .ssh_dir = ssh_dir };
+	struct conn_opts o = {
+		.probe = probe, .ssh_dir = ssh_dir, .tty = ask_tty,
+	};
 	char cmd[8192];
 	FILE *tmp = tmpfile();
 	int saved = dup(STDERR_FILENO);
@@ -509,6 +518,267 @@ TEST(bad_server)
 	done(&r);
 }
 
+/* A terminal to be asked on: the person's side, and its own held open. */
+struct pty {
+	int master, slave;
+	char name[256];
+	/* What it showed. */
+	char shown[8192];
+};
+
+static void pty_open(struct pty *t)
+{
+	CHECK_EQ(openpty(&t->master, &t->slave, t->name, NULL, NULL), 0);
+	ask_tty = t->name;
+}
+
+static void pty_close(struct pty *t)
+{
+	close(t->slave);
+	close(t->master);
+	ask_tty = NULL;
+}
+
+/* Type @s before anything is asked, and see it echoed. */
+static void pty_type_ahead(struct pty *t, const char *s)
+{
+	struct pollfd p = { .fd = t->master, .events = POLLIN };
+	size_t n = 0, len = strlen(s);
+	char echo[256];
+
+	CHECK_EQ(write(t->master, s, len), (ssize_t)len);
+	while (n + 1 < sizeof(echo) && poll(&p, 1, 2000) == 1) {
+		ssize_t got = read(t->master, echo + n, sizeof(echo) - 1 - n);
+
+		if (got <= 0)
+			break;
+		n += got;
+		echo[n] = '\0';
+		if (n >= len - 1 && !strncmp(echo, s, len - 1))
+			return;
+	}
+	CHECK(!"echoed");
+}
+
+/* Someone at the terminal, who answers each question once shown. */
+struct person {
+	struct pty *t;
+	const char *const *answers;	/* NULL-terminated */
+	long delay_ms;			/* before each answer */
+	atomic_bool done;		/* the connection has ended */
+	pthread_t thread;
+};
+
+static void *person_run(void *arg)
+{
+	struct person *p = arg;
+	struct pty *t = p->t;
+	struct pollfd pfd = { .fd = t->master, .events = POLLIN };
+	struct timespec wait = {
+		p->delay_ms / 1000, p->delay_ms % 1000 * 1000000,
+	};
+	const char *const *a = p->answers;
+	size_t n = 0, seen = 0;
+	ssize_t got;
+
+	for (;;) {
+		bool done = atomic_load(&p->done);
+
+		if (poll(&pfd, 1, 100) != 1) {
+			if (done)
+				break;
+			continue;
+		}
+		got = read(t->master, t->shown + n, sizeof(t->shown) - 1 - n);
+		if (got <= 0)
+			break;
+		n += got;
+		t->shown[n] = '\0';
+		/* A question ends in "? ", asking again in ": ". */
+		if (!*a || (!strstr(t->shown + seen, "? ") &&
+			    !strstr(t->shown + seen, "fingerprint: ")))
+			continue;
+		seen = n;
+		nanosleep(&wait, NULL);
+		if (write(t->master, *a, strlen(*a)) != (ssize_t)strlen(*a))
+			break;
+		a++;
+	}
+
+	return NULL;
+}
+
+/* run(), with someone at @t giving @answers, each after @delay_ms. */
+static void run_asked(struct run *r, struct pty *t, const char *script,
+		      const char *const *opts, const char *const *answers,
+		      long delay_ms)
+{
+	struct person p = { .t = t, .answers = answers, .delay_ms = delay_ms };
+
+	t->shown[0] = '\0';
+	atomic_init(&p.done, false);
+	CHECK_EQ(pthread_create(&p.thread, NULL, person_run, &p), 0);
+	run(r, script, opts, false);
+	atomic_store(&p.done, true);
+	CHECK_EQ(pthread_join(p.thread, NULL), 0);
+}
+
+static void check_shown(const struct pty *t, const char *what)
+{
+	if (!strstr(t->shown, what))
+		fprintf(stderr, "wanted \"%s\" on the terminal: %s\n", what,
+			t->shown);
+	CHECK(strstr(t->shown, what));
+}
+
+TEST(prompt)
+{
+	static const char *const none[] = { "UserKnownHostsFile none", NULL };
+	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
+	static const char *const say_yes[] = { "yes\n", NULL };
+	static const char *const say_no[] = { "no\n", NULL };
+	const char *answers[3] = { 0 };
+	char text[2 * KH_ENTRY_MAX], fp_line[HOSTKEY_FP_SIZE + 1];
+	char eof[2] = "";
+	struct termios tio;
+	struct pty t;
+	struct run r;
+
+	pty_open(&t);
+
+	/* yes: added. */
+	put_known("", 0600);
+	run_asked(&r, &t, KEXED, NULL, say_yes, 0);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
+	CHECK(!strcmp(known_text(), line_for("testhost", pub)));
+	check_shown(&t, "The authenticity of host 'testhost' cannot be "
+		    "established.");
+	check_shown(&t, "Its ssh-mldsa44-ed25519 key fingerprint is ");
+	check_shown(&t, fp);
+	check_shown(&t, "(yes/no/[fingerprint])? ");
+	CHECK(!said[0]);
+	done(&r);
+
+	/* The fingerprint, after an answer that is neither. */
+	put_known("", 0600);
+	snprintf(fp_line, sizeof(fp_line), "%s\n", fp);
+	answers[0] = "maybe\n";
+	answers[1] = fp_line;
+	run_asked(&r, &t, KEXED, NULL, answers, 0);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
+	check_shown(&t, "Please type 'yes', 'no' or the fingerprint: ");
+	done(&r);
+
+	/* no, and the end of input: refused, nothing added. */
+	put_known("", 0600);
+	run_asked(&r, &t, KEXED, NULL, say_no, 0);
+	CHECK_EQ(r.err, -EPERM);
+	CHECK_EQ(r.c.key, CONN_KEY_REFUSED);
+	CHECK_EQ(r.c.k.why, KEX_HOST_KEY_REFUSED);
+	check_said("testhost: the host key ");
+	check_said(" was not taken");
+	CHECK(!known_text()[0]);
+	done(&r);
+	CHECK_EQ(tcgetattr(t.slave, &tio), 0);
+	eof[0] = tio.c_cc[VEOF];
+	answers[0] = eof;
+	answers[1] = NULL;
+	run_asked(&r, &t, KEXED, NULL, answers, 0);
+	CHECK_EQ(r.err, -EPERM);
+	check_said(" was not taken");
+	CHECK(!known_text()[0]);
+	done(&r);
+
+	/* What was typed before the question does not answer it. */
+	pty_type_ahead(&t, "yes\n");
+	run_asked(&r, &t, KEXED, NULL, say_no, 0);
+	CHECK_EQ(r.err, -EPERM);
+	CHECK(!known_text()[0]);
+	done(&r);
+
+	/* Known with another type: said there, and taken if asked. */
+	put_known("testhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA\n", 0600);
+	run_asked(&r, &t, KEXED, NULL, say_yes, 0);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
+	check_shown(&t, "testhost is known with a ssh-ed25519 key in ");
+	check_shown(&t, ":1, which macSSH cannot check this key against.");
+	CHECK(!said[0]);
+	snprintf(text, sizeof(text), "%s%s",
+		 "testhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA\n",
+		 line_for("testhost", pub));
+	CHECK(!strcmp(known_text(), text));
+	done(&r);
+
+	/* Not asked when the key could not be kept, or must be known. */
+	put_known("", 0600);
+	run_asked(&r, &t, KEXED, none, say_yes, 0);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("cannot be remembered");
+	CHECK(!strstr(t.shown, "authenticity"));
+	done(&r);
+	run_asked(&r, &t, KEXED, yes, say_yes, 0);
+	CHECK_EQ(r.err, -EPERM);
+	CHECK(!strstr(t.shown, "authenticity"));
+	CHECK(!known_text()[0]);
+	done(&r);
+	pty_close(&t);
+
+	/* A terminal that cannot be asked on, and none. */
+	ask_tty = "/dev/full";
+	run(&r, KEXED, NULL, false);
+	CHECK_EQ(r.err, -ENOSPC);
+	CHECK_EQ(r.c.key, CONN_KEY_REFUSED);
+	check_said("testhost: cannot ask on /dev/full: ");
+	done(&r);
+	snprintf(text, sizeof(text), "%s/no-tty", dir);
+	ask_tty = text;
+	run(&r, KEXED, NULL, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("no terminal to ask on");
+	done(&r);
+	ask_tty = NULL;
+	CHECK(!known_text()[0]);
+	put_known("testhost ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA\n", 0600);
+	run(&r, KEXED, NULL, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("testhost is known with a ssh-ed25519 key in ");
+	check_said("no terminal to ask on");
+	done(&r);
+}
+
+static uint64_t ms_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+
+	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* The time the person takes to answer is not the server's. */
+TEST(prompt_deadline)
+{
+	static const char *const opts[] = { "ConnectTimeout 1", NULL };
+	static const char *const say_yes[] = { "yes\n", NULL };
+	struct pty t;
+	struct run r;
+	uint64_t start;
+
+	pty_open(&t);
+	put_known("", 0600);
+	start = ms_now();
+	run_asked(&r, &t, "version\nexpect-version\nhostkey " SEED_HEX
+		  "\nkex\nsleep 5000\n", opts, say_yes, 1500);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
+	CHECK(r.c.deadline >= start + 1500 + 1000);
+	done(&r);
+	pty_close(&t);
+}
+
 static void make_key(const char *seed_hex, uint8_t *key, char *key_fp)
 {
 	uint8_t priv[CRYPTO_SIG_PRIV_LEN];
@@ -556,6 +826,8 @@ int main(int argc, char **argv)
 	RUN(timeout);
 	RUN(bad_name);
 	RUN(bad_server);
+	RUN(prompt);
+	RUN(prompt_deadline);
 	crypto_exit();
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
 	CHECK_EQ(system(cmd), 0);
