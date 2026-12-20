@@ -1,0 +1,112 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef MACSSH_CLIENT_KNOWNHOSTS_H
+#define MACSSH_CLIENT_KNOWNHOSTS_H
+
+/*
+ * known_hosts files as OpenSSH reads them (sshd(8), SSH_KNOWN_HOSTS
+ * FILE FORMAT): an optional marker, host patterns, key type, base64
+ * key and an optional comment. Only ssh-mldsa44-ed25519 keys are
+ * compared; lines with other key types only say that the host is known
+ * with them.
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "crypto/crypto.h"
+#include "util/buf.h"
+
+/* Longer lines are skipped. An ML-DSA line is about 1900 bytes. */
+#define KH_LINE_MAX	16384
+/* "[" host "]:" port, the name a host is listed under. */
+#define KH_HOST_MAX	255
+#define KH_PORT_MAX	65535
+#define KH_PORT_DIGITS	5
+#define KH_NAME_MAX	(1 + KH_HOST_MAX + 2 + KH_PORT_DIGITS)
+/* The port a host is listed under by its name alone. */
+#define KH_DEFAULT_PORT	22
+
+enum kh_marker {
+	KH_PLAIN,
+	KH_REVOKED,	/* @revoked: the key is refused */
+	KH_CA,		/* @cert-authority: certificates, not taken */
+};
+
+/* One line, pointing into its text. */
+struct kh_line {
+	enum kh_marker marker;
+	const char *hosts, *type, *key;
+	size_t hosts_len, type_len, key_len;
+};
+
+/*
+ * Split a line, without its newline: 1 if it holds an entry, 0 if it
+ * is blank or a comment, -EBADMSG if it is malformed.
+ */
+int kh_parse_line(const char *s, size_t len, struct kh_line *l);
+
+/* How a host name matches a line's hosts field. */
+enum kh_match {
+	KH_NO_MATCH,
+	KH_PATTERN,	/* by a pattern with * or ? */
+	KH_LITERAL,	/* by the name itself, or its hash */
+};
+
+/*
+ * Match @name, as kh_name() gives it, against @hosts: comma-separated
+ * patterns with * and ?, where !pattern excludes, or one hashed name,
+ * |1|salt|hash. Case is ignored.
+ */
+enum kh_match kh_match_hosts(const char *hosts, size_t len,
+			     const char *name);
+
+/*
+ * The name a host is listed under: @host in lower case for port 22,
+ * else "[host]:port". -EINVAL if it does not fit or is empty.
+ */
+int kh_name(char out[KH_NAME_MAX + 1], const char *host, unsigned int port);
+
+enum kh_status {
+	KH_NEW,		/* no ML-DSA key known for the host */
+	KH_CHANGED,	/* ML-DSA keys known, but not this one */
+	KH_KNOWN,
+	KH_REVOKED_KEY,
+};
+
+/* Where a line is. @file points to the caller's string. */
+struct kh_place {
+	const char *file;
+	unsigned long line;
+};
+
+/*
+ * What the files say of a host's key. Every field but status is set
+ * only when the status has it.
+ */
+struct kh_result {
+	enum kh_status status;
+	/* KNOWN, CHANGED, REVOKED_KEY: the line that decided. */
+	struct kh_place at;
+	/* KNOWN: listed by its name, not a pattern, so it may be updated. */
+	bool literal;
+	/* CHANGED: the key that line holds. */
+	uint8_t known[CRYPTO_SIG_PUB_LEN];
+	/* Any status: the first line with another key type for the host. */
+	bool other;
+	struct kh_place other_at;
+	char other_type[SSH_NAME_MAX + 1];
+};
+
+void kh_result_init(struct kh_result *r);
+
+/*
+ * Look @pub up for @name in @file, adding to @r, so that several files
+ * can be looked in: a revoked key outweighs a known one, which
+ * outweighs a changed one. A missing file is not an error. Malformed
+ * and overlong lines are skipped. Returns 0 or an error from reading.
+ */
+int kh_check_file(const char *file, const char *name,
+		  const uint8_t pub[CRYPTO_SIG_PUB_LEN], struct kh_result *r);
+
+#endif
