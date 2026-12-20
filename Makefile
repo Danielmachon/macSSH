@@ -157,11 +157,11 @@ interop: $(INTEROPS) $(PEER)
 		else printf '  %-7s %s\n' FAIL $$t; fail=1; fi; \
 	done; exit $$fail
 
-# Kernel-only rules, wire bytes written as split strings in tests, and
-# OpenSSL's own CamelCase names.
+# Kernel-only rules (strscpy is the kernel's), wire bytes written as
+# split strings in tests, and OpenSSL's own CamelCase names.
 CHECKPATCH_IGNORE := FILE_PATH_CHANGES SPDX_LICENSE_TAG PREFER_KERNEL_TYPES \
 		     MISSING_SIGN_OFF PREFER_DEFINED_ATTRIBUTE_MACRO STRING_FRAGMENTS \
-		     SPLIT_STRING MISSING_SPACE CAMELCASE
+		     SPLIT_STRING MISSING_SPACE CAMELCASE STRCPY
 comma := ,
 empty :=
 space := $(empty) $(empty)
