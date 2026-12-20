@@ -140,25 +140,34 @@ static bool recv_aligned(const struct packet *p, uint32_t plen)
 	return plen % p->recv_block == 0;
 }
 
-/* The messages of the initial key exchange a client may receive. */
-static unsigned int kex_recv_bit(uint8_t type)
+/* The method's message that the peer sends, and the one we send. */
+static uint8_t peer_method_msg(const struct packet *p)
 {
-	switch (type) {
-	case SSH_MSG_KEXINIT:
+	return p->server ? SSH_MSG_KEX_HYBRID_INIT : SSH_MSG_KEX_HYBRID_REPLY;
+}
+
+static uint8_t own_method_msg(const struct packet *p)
+{
+	return p->server ? SSH_MSG_KEX_HYBRID_REPLY : SSH_MSG_KEX_HYBRID_INIT;
+}
+
+/* The messages of the initial key exchange we may receive. */
+static unsigned int kex_recv_bit(const struct packet *p, uint8_t type)
+{
+	if (type == SSH_MSG_KEXINIT)
 		return 1;
-	case SSH_MSG_KEX_HYBRID_REPLY:
+	if (type == peer_method_msg(p))
 		return 2;
-	case SSH_MSG_NEWKEYS:
+	if (type == SSH_MSG_NEWKEYS)
 		return 4;
-	default:
-		return 0;
-	}
+
+	return 0;
 }
 
 /* Strict KEX rules for a received message of @type. */
 static int recv_check(struct packet *p, uint8_t type)
 {
-	unsigned int bit = kex_recv_bit(type);
+	unsigned int bit = kex_recv_bit(p, type);
 
 	/* It ends the connection, so it may come at any time. */
 	if (type == SSH_MSG_DISCONNECT)
@@ -168,9 +177,9 @@ static int recv_check(struct packet *p, uint8_t type)
 			return -EPROTO;
 		if (!p->kex_seen && type != SSH_MSG_KEXINIT)
 			return -EPROTO;
-		/* NEWKEYS only once the server has replied. */
+		/* NEWKEYS only after the peer's message of the method. */
 		if (type == SSH_MSG_NEWKEYS &&
-		    !(p->kex_seen & kex_recv_bit(SSH_MSG_KEX_HYBRID_REPLY)))
+		    !(p->kex_seen & kex_recv_bit(p, peer_method_msg(p))))
 			return -EPROTO;
 		p->kex_seen |= bit;
 	}
@@ -242,9 +251,9 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 }
 
 /* What we may send before our first NEWKEYS. */
-static bool kex_send_ok(uint8_t type)
+static bool kex_send_ok(const struct packet *p, uint8_t type)
 {
-	return type == SSH_MSG_KEXINIT || type == SSH_MSG_KEX_HYBRID_INIT ||
+	return type == SSH_MSG_KEXINIT || type == own_method_msg(p) ||
 	       type == SSH_MSG_NEWKEYS;
 }
 
@@ -262,7 +271,7 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 		return p->err;
 	if (!len || len > PACKET_PAYLOAD_MAX)
 		return -EINVAL;
-	if (!p->send_kex_done && !kex_send_ok(payload[0]))
+	if (!p->send_kex_done && !kex_send_ok(p, payload[0]))
 		return -EINVAL;
 	if (p->send_seq == UINT32_MAX && payload[0] != SSH_MSG_NEWKEYS)
 		return -EOVERFLOW;

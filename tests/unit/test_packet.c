@@ -638,7 +638,8 @@ static int send_msg(struct packet *p, uint8_t type)
  * A peer past every rule sends @n messages of @types to a fresh client
  * packet layer @b: the result of the last packet_next().
  */
-static int strict_recv(struct packet *b, const uint8_t *types, size_t n)
+static int strict_recv_as(struct packet *b, bool server,
+			  const uint8_t *types, size_t n)
 {
 	struct packet a;
 	const uint8_t *pl;
@@ -647,6 +648,7 @@ static int strict_recv(struct packet *b, const uint8_t *types, size_t n)
 
 	after_kex_init(&a);
 	packet_init(b);
+	b->server = server;
 	for (size_t i = 0; i < n && !ret; i++) {
 		CHECK_EQ(send_msg(&a, types[i]), 0);
 		carry(&a, b, PACKET_OUT_MAX);
@@ -657,6 +659,11 @@ static int strict_recv(struct packet *b, const uint8_t *types, size_t n)
 	packet_free(&a);
 
 	return ret;
+}
+
+static int strict_recv(struct packet *b, const uint8_t *types, size_t n)
+{
+	return strict_recv_as(b, false, types, n);
 }
 
 #define STRICT(b, ...)							\
@@ -721,6 +728,44 @@ TEST(strict_kex)
 			SSH_MSG_NEWKEYS), 0);
 	CHECK_EQ(b.recv_seq, 0);
 	packet_free(&b);
+}
+
+#define STRICT_SERVER(b, ...)						\
+	strict_recv_as(b, true, (const uint8_t[]){ __VA_ARGS__ },	\
+		       sizeof((const uint8_t[]){ __VA_ARGS__ }))
+
+/* A server takes KEX_HYBRID_INIT where a client takes the reply. */
+TEST(strict_server)
+{
+	struct packet a, b;
+
+	CHECK_EQ(STRICT_SERVER(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_INIT,
+			       SSH_MSG_NEWKEYS, SSH_MSG_SERVICE_REQUEST), 0);
+	CHECK(b.recv_kex_done);
+	packet_free(&b);
+	CHECK_EQ(STRICT_SERVER(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_REPLY),
+		 -EPROTO);
+	packet_free(&b);
+	CHECK_EQ(STRICT_SERVER(&b, SSH_MSG_KEXINIT, SSH_MSG_NEWKEYS),
+		 -EPROTO);
+	packet_free(&b);
+	CHECK_EQ(STRICT_SERVER(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_INIT,
+			       SSH_MSG_KEX_HYBRID_INIT), -EPROTO);
+	packet_free(&b);
+	CHECK_EQ(STRICT_SERVER(&b, SSH_MSG_KEX_HYBRID_INIT), -EPROTO);
+	packet_free(&b);
+	CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_INIT),
+		 -EPROTO);
+	packet_free(&b);
+
+	packet_init(&a);
+	a.server = true;
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_INIT), -EINVAL);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_REPLY), 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_EXT_INFO), 0);
+	packet_free(&a);
 }
 
 /* A DISCONNECT comes through at any time, and nothing after it. */
@@ -931,6 +976,7 @@ int main(void)
 	RUN(strict_kex);
 	RUN(strict_send);
 	RUN(disconnect);
+	RUN(strict_server);
 	RUN(byte_count);
 	RUN(no_wrap);
 	RUN(terrapin);

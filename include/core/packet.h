@@ -24,11 +24,11 @@
  * every peer, so its rules hold from the first packet: the first
  * received must be KEXINIT, and until the first NEWKEYS each way only
  * the key exchange's own messages pass, each once, and the received
- * NEWKEYS only after KEX_HYBRID_REPLY. A DISCONNECT is returned at any
- * time, so that its reason can be shown, and ends the layer. Each NEWKEYS resets
- * the sequence number in its direction to 0, and the count of bytes
- * under the key. A sequence number never wraps: keys must be renewed
- * first.
+ * NEWKEYS only after the peer's KEX_HYBRID_INIT, or its reply. A
+ * DISCONNECT is returned at any time, so that its reason can be shown,
+ * and ends the layer. Each NEWKEYS resets the sequence number in its
+ * direction to 0, and the count of bytes under the key. A sequence
+ * number never wraps: keys must be renewed first.
  */
 
 #include <stdbool.h>
@@ -64,6 +64,11 @@ struct packet {
 	bool recv_kex_done, send_kex_done;
 	/* Which of its messages have come in. */
 	unsigned int kex_seen;
+	/*
+	 * The server's side: KEX_HYBRID_INIT comes in and the reply goes
+	 * out. Set before the first packet.
+	 */
+	bool server;
 	/* NULL until keys are set; block is 0 then. */
 	struct crypto_aead *recv_aead, *send_aead;
 	size_t recv_block, send_block;
