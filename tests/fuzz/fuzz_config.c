@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * A configuration file, for a host, then filled in as for a connection.
+ * The first byte picks the host: one of a few, or the first line of
+ * the input, which is also given as an -o option first.
+ *
+ * Nothing may crash or leak; a mistake must say where it is; what is
+ * filled in must be complete and within its limits.
+ */
+
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "client/config.h"
+#include "util/mem.h"
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+
+static const char *const hosts[] = {
+	"h", "example.org", "10.0.0.1", "a.b.c",
+};
+
+static void check_filled(const struct config *c)
+{
+	assert(c->host_name && c->user);
+	assert(c->port >= 1 && c->port <= CONFIG_PORT_MAX);
+	assert(c->connect_timeout >= 0 &&
+	       c->connect_timeout <= CONFIG_TIMEOUT_MAX);
+	assert(c->strict == CONFIG_STRICT_ASK ||
+	       c->strict == CONFIG_STRICT_YES ||
+	       c->strict == CONFIG_STRICT_ACCEPT_NEW);
+	assert(c->hash_known_hosts == 0 || c->hash_known_hosts == 1);
+	assert(c->log_level >= 0);
+	assert(c->user_known_hosts.n <= CONFIG_FILES_MAX);
+	assert(c->global_known_hosts.n <= CONFIG_FILES_MAX);
+	for (size_t i = 0; i < c->user_known_hosts.n; i++)
+		assert(c->user_known_hosts.path[i]);
+	for (size_t i = 0; i < c->global_known_hosts.n; i++)
+		assert(c->global_known_hosts.path[i]);
+}
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+	const char *host;
+	char *text, *first = NULL;
+	struct config c;
+	int err = 0;
+
+	if (!size)
+		return 0;
+	/* A copy of the exact size, so that ASan sees any overread. */
+	text = malloc(size - 1 ? size - 1 : 1);
+	assert(text);
+	memcpy(text, data + 1, size - 1);
+	config_init(&c);
+	if (data[0] < ARRAY_SIZE(hosts)) {
+		host = hosts[data[0]];
+	} else {
+		const char *nl = memchr(text, '\n', size - 1);
+		size_t n = nl ? (size_t)(nl - text) : size - 1;
+
+		first = strndup(text, n);
+		assert(first);
+		host = first;
+		err = config_option(&c, first);
+	}
+	if (!err)
+		err = config_parse(&c, text, size - 1, "fuzz", host);
+	if (!err)
+		err = config_finish(&c, host, NULL, "/home/u", "u");
+	if (err == -EINVAL)
+		assert(c.err[0]);
+	else if (!err)
+		check_filled(&c);
+	else
+		assert(err == -ENOMEM);
+	config_free(&c);
+	free(first);
+	free(text);
+
+	return 0;
+}

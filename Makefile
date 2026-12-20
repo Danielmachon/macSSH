@@ -57,6 +57,8 @@ endif
 LIB_SRCS	:= $(wildcard src/util/*.c src/core/*.c src/crypto/*.c \
 			      src/transport/*.c)
 CLIENT_SRCS	:= $(wildcard src/client/*.c)
+# All of the client but main(), for tests and fuzzers.
+CLIENT_LIB_SRCS	:= $(filter-out src/client/main.c,$(CLIENT_SRCS))
 TEST_SRCS	:= $(wildcard tests/unit/test_*.c)
 PEER_SRCS	:= $(wildcard tests/peer/*.c)
 TLIB_SRCS	:= $(wildcard tests/lib/*.c)
@@ -131,7 +133,7 @@ FUZZ_FLAGS := -std=gnu11 -g -O1 -Iinclude -DMACSSH_VERSION='"$(VERSION)"' \
 	      -fsanitize=fuzzer,address,undefined \
 	      -fno-sanitize-recover=all
 
-$(O)/fuzz/%: tests/fuzz/%.c $(LIB_SRCS) $(HEADERS)
+$(O)/fuzz/%: tests/fuzz/%.c $(LIB_SRCS) $(CLIENT_LIB_SRCS) $(HEADERS)
 	$(call quiet,FUZZ,$@)
 	@mkdir -p $(@D)
 	$(Q)$(FUZZ_CC) $(FUZZ_FLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
