@@ -3,17 +3,29 @@
 #include <errno.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "internal.h"
 #include "util/mem.h"
 
 extern char **environ;
+
+/*
+ * How long a closed program may take to end by itself, and to be torn
+ * down once killed, looked at every CMD_POLL_MS.
+ */
+#define CMD_CLOSE_MS		500
+#define CMD_KILL_MS		500
+#define CMD_POLL_MS		5
+#define MS_PER_SEC		1000
+#define NS_PER_MS		1000000
 
 struct command_transport {
 	struct transport t;
@@ -136,21 +148,50 @@ static bool cmd_reaped(pid_t pid)
 	return r != 0;
 }
 
+/* A clock that fails reads as 0, so the waits below end at once. */
+static uint64_t now_ms(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts))
+		return 0;
+
+	return (uint64_t)ts.tv_sec * MS_PER_SEC + ts.tv_nsec / NS_PER_MS;
+}
+
+/* Whether the program has ended, or ends within @ms. */
+static bool cmd_ends_within(pid_t pid, unsigned int ms)
+{
+	struct timespec step = { 0, CMD_POLL_MS * NS_PER_MS };
+	uint64_t end = now_ms() + ms;
+
+	while (!cmd_reaped(pid)) {
+		if (now_ms() >= end)
+			return false;
+		nanosleep(&step, NULL);
+	}
+
+	return true;
+}
+
 /*
- * End the program without waiting for it. It gets SIGHUP, as OpenSSH
- * sends, and SIGKILL if that has not ended it at once; reaping it
- * then takes only as long as the kernel needs to tear it down.
+ * End the program. Its input has ended, so it may first pass on what
+ * we sent last, such as a DISCONNECT, and end by itself. If it has not
+ * within CMD_CLOSE_MS, it gets SIGHUP, as OpenSSH sends, and SIGKILL
+ * if that has not ended it at once. One that the kernel cannot tear
+ * down, being stuck in I/O, is not waited for longer than CMD_KILL_MS:
+ * it is reaped once we end.
  */
 static void cmd_reap(pid_t pid)
 {
-	if (cmd_reaped(pid))
+	if (cmd_ends_within(pid, CMD_CLOSE_MS))
 		return;
 	kill(pid, SIGHUP);
 	if (cmd_reaped(pid))
 		return;
 	kill(pid, SIGKILL);
-	while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
-		;
+	/* If it has not ended by then, it is left for when we end. */
+	(void)cmd_ends_within(pid, CMD_KILL_MS);
 }
 
 static void cmd_close(struct transport *t)

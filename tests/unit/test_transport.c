@@ -913,10 +913,13 @@ static struct transport *command(const char *cmd)
 TEST(command_transport)
 {
 	struct transport *t;
-	char buf[256], *line;
+	char buf[256], *line, path[64], cmd[160];
 	unsigned long long ignored = ~0ULL;
 	uint64_t t0;
 	pid_t pid;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "/tmp/test_transport.%d", (int)getpid());
 
 	CHECK_EQ(transport_command_new(&t, ""), -EINVAL);
 	CHECK(!t);
@@ -953,8 +956,8 @@ TEST(command_transport)
 	CHECK_EQ(errno, ESRCH);
 
 	/*
-	 * A program that ignores SIGHUP is killed, closing does not wait
-	 * for it, and nothing is left behind.
+	 * A program that ignores SIGHUP is killed, closing waits no more
+	 * than half a second for it, and nothing is left behind.
 	 */
 	t = command("sh -c 'trap \"\" HUP; echo $$; exec sleep 100'");
 	CHECK(read_line(t, buf, 16) > 0);
@@ -962,9 +965,28 @@ TEST(command_transport)
 	CHECK(pid > 0);
 	t0 = now_ms();
 	transport_close(t);
-	CHECK(now_ms() - t0 < 200);
+	CHECK(now_ms() - t0 >= 500 && now_ms() - t0 < 1500);
 	CHECK_EQ(kill(pid, 0), -1);
 	CHECK_EQ(errno, ESRCH);
+
+	/*
+	 * What was sent last still reaches a program that takes a while
+	 * to pass it on once its input ends, and closing does not wait
+	 * longer than it takes.
+	 */
+	snprintf(cmd, sizeof(cmd), "sh -c 'read x; sleep 0.1; echo $x >%s'",
+		 path);
+	unlink(path);
+	t = command(cmd);
+	CHECK_EQ(transport_write(t, "bye\n", 4), 4);
+	t0 = now_ms();
+	transport_close(t);
+	CHECK(now_ms() - t0 < 450);
+	f = fopen(path, "r");
+	CHECK(f && fgets(buf, sizeof(buf), f) && !strcmp(buf, "bye\n"));
+	if (f)
+		fclose(f);
+	unlink(path);
 }
 
 TEST(suite)
