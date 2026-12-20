@@ -17,6 +17,7 @@
 #include "client/explain.h"
 #include "client/knownhosts.h"
 #include "client/prompt.h"
+#include "client/session.h"
 #include "crypto/crypto.h"
 #include "util/log.h"
 
@@ -407,6 +408,19 @@ static int print_line(const struct conn *c)
 	return err;
 }
 
+/* Log in; what goes wrong is said. */
+static void log_in(struct conn *c)
+{
+	int err = session_login(c);
+
+	/* Refusals are said as they come; the connection's errors not. */
+	if (err && err != -EACCES && err != -ENOKEY && err != -ENOTSUP &&
+	    err != -EINVAL)
+		conn_explain(c, err);
+	if (!err)
+		log_err("logged in, but sessions are not implemented yet");
+}
+
 /* Connect as @a asks, and say what came of it. Returns the exit code. */
 static int run(const struct args *a)
 {
@@ -440,7 +454,7 @@ static int run(const struct args *a)
 	} else {
 		conn_verdict(&c);
 		if (!a->probe)
-			log_err("login is not implemented yet");
+			log_in(&c);
 		else if (!print_line(&c))
 			ret = EXIT_REACHED;
 	}

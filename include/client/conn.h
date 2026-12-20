@@ -9,6 +9,7 @@
  * What is refused is said on stderr as it happens.
  */
 
+#include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -75,6 +76,21 @@ int conn_open(struct conn *c, const struct config *cfg,
  * -ETIMEDOUT after ConnectTimeout.
  */
 int conn_keyed(struct conn *c);
+
+/*
+ * The next message for the session once keyed: 0, with it at @pl and
+ * @len until the next call, or -EAGAIN when none has come. Messages of
+ * the key exchange, IGNORE, DEBUG and UNIMPLEMENTED are taken here; a
+ * DISCONNECT is noted and ends with -ECONNRESET.
+ */
+int conn_take(struct conn *c, const uint8_t **pl, size_t *len);
+
+/*
+ * Send what waits, then wait at most @timeout_ms, or for ever if -1,
+ * for the server or one of the @nextra descriptors at @extra.
+ */
+int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,
+	      int timeout_ms);
 
 /*
  * Whether @err from conn_keyed() is a refusal: the server lacks what

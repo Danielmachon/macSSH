@@ -330,12 +330,12 @@ TEST(outcomes)
 	MACSSH(&r, "-F", "none", "-o", proxy, "testhost");
 	CHECK_EQ(r.status, 255);
 	has(r.err, fp);
-	has(r.err, "login is not implemented yet");
+	has(r.err, "no ssh-mldsa44-ed25519 key to log in with");
 	CHECK(!r.out[0]);
 	/* With --, what follows the host is the command. */
 	MACSSH(&r, "-F", "none", "-o", proxy, "--", "testhost", "--probe");
 	CHECK_EQ(r.status, 255);
-	has(r.err, "login is not implemented yet");
+	has(r.err, "no ssh-mldsa44-ed25519 key to log in with");
 
 	/* Refused: a changed key, an unknown one, a server lacking. */
 	put_file(known, "");
@@ -497,7 +497,7 @@ TEST(levels)
 		MACSSH(&r, "-F", "none", "-o", proxy, "-o",
 		       "StrictHostKeyChecking accept-new", "-q", "testhost");
 		CHECK(!strstr(r.err, "warning:"));
-		has(r.err, "login is not implemented yet");
+		has(r.err, "no ssh-mldsa44-ed25519 key to log in with");
 	}
 	CHECK_EQ(chmod(known, 0600), 0);
 }

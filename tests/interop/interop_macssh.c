@@ -31,7 +31,7 @@
 
 static const char *dir;
 static char macssh_path[4096], run_dir[4096], home[2 * PATH_SIZE];
-static char known[2 * PATH_SIZE], keygen[PATH_SIZE];
+static char known[2 * PATH_SIZE], keygen[PATH_SIZE], agent_bin[PATH_SIZE];
 /* "HOST ssh-mldsa44-ed25519 BASE64", as known_hosts lists sshd's key. */
 static char host_line[16384];
 
@@ -65,9 +65,10 @@ static const char *proxy(const char *name, const char *extra, char *log)
 		"StrictModes no\n"
 		"SshdSessionPath %s/" OPENSSH "/sshd-session\n"
 		"SshdAuthPath %s/" OPENSSH "/sshd-auth\n"
+		"AuthorizedKeysFile %s/keys/user_mldsa.pub\n"
 		"LogLevel DEBUG3\n"
 		"%s",
-		dir, dir, dir, dir, extra ? extra : "");
+		dir, dir, dir, dir, dir, extra ? extra : "");
 	fclose(f);
 	snprintf(opt, sizeof(opt),
 		 "ProxyCommand %s/" OPENSSH "/sshd -i -f %s -E %s", dir, cfg,
@@ -90,7 +91,10 @@ static void make_argv(char **argv, const char *const *args)
 	argv[n] = NULL;
 }
 
-static char *envp[] = { home, "PATH=/usr/bin:/bin", NULL };
+/* With room for SSH_AUTH_SOCK. */
+static char *envp[] = { home, "PATH=/usr/bin:/bin", NULL, NULL };
+/* -o IdentityFile with the key sshd takes. */
+static char identity[2 * PATH_SIZE];
 
 static void slurp(FILE *f, char *out)
 {
@@ -229,6 +233,16 @@ static void read_log(const char *log, char *out, size_t size)
 	}
 }
 
+static int count(const char *text, const char *what)
+{
+	int n = 0;
+
+	for (const char *p = text; (p = strstr(p, what)); p += strlen(what))
+		n++;
+
+	return n;
+}
+
 /* Whether ssh-keygen -F finds @name in known_hosts. */
 static bool keygen_finds(const char *name)
 {
@@ -254,11 +268,12 @@ TEST(first_contact)
 
 	/* yes: added, and OpenSSH finds it. */
 	put_known(NULL);
-	MACSSH_PTY(&r, "yes\n", "-o", proxy("first", NULL, log), HOST);
+	MACSSH_PTY(&r, "yes\n", "-o", proxy("first", NULL, log), "-o",
+		   identity, HOST);
 	CHECK_EQ(r.status, 255);
 	has(r.out, "The authenticity of host '" HOST "' cannot be "
 		   "established.");
-	has(r.out, "login is not implemented yet");
+	has(r.out, "logged in, but sessions are not implemented yet");
 	read_file(known, text, sizeof(text));
 	line_with_newline(log_text, sizeof(log_text));
 	CHECK(!strcmp(text, log_text));
@@ -308,10 +323,10 @@ TEST(accept_new)
 	CHECK(keygen_finds(HOST));
 
 	/* Known now, with no change to the file. */
-	MACSSH(&r, "-o", proxy("known", NULL, log), HOST);
+	MACSSH(&r, "-o", proxy("known", NULL, log), "-o", identity, HOST);
 	CHECK_EQ(r.status, 255);
 	has(r.err, "known_hosts:1");
-	has(r.err, "login is not implemented yet");
+	has(r.err, "logged in, but sessions are not implemented yet");
 	read_file(known, text, sizeof(text));
 	CHECK(!strcmp(text, want));
 }
@@ -399,6 +414,99 @@ TEST(refusals)
 	has(r.err, "has no post-quantum host key");
 }
 
+/* A key file in the run directory, made by ssh-keygen, with @mode. */
+static void make_key(const char *name, const char *pass, mode_t mode,
+		     char *opt, size_t size)
+{
+	char path[2 * PATH_SIZE], cmd[6 * PATH_SIZE];
+
+	snprintf(path, sizeof(path), "%s/%s", run_dir, name);
+	snprintf(cmd, sizeof(cmd), "test -f %s || %s -q -t mldsa44-ed25519 "
+		 "-N '%s' -f %s", path, keygen, pass, path);
+	CHECK_EQ(system(cmd), 0);
+	CHECK_EQ(chmod(path, mode), 0);
+	snprintf(opt, size, "IdentityFile %s", path);
+}
+
+TEST(login)
+{
+	static char known_line[OUT_MAX];
+	char wrong[3 * PATH_SIZE], enc[3 * PATH_SIZE], open_key[3 * PATH_SIZE];
+	char sock[2 * PATH_SIZE], sock_env[3 * PATH_SIZE], cmd[6 * PATH_SIZE];
+	char log[PATH_SIZE];
+	struct result r;
+	pid_t pid;
+
+	line_with_newline(known_line, sizeof(known_line));
+	put_known(known_line);
+	MACSSH(&r, "-o", proxy("login", NULL, log), "-o", identity, HOST);
+	CHECK_EQ(r.status, 255);
+	has(r.err, "logged in, but sessions are not implemented yet");
+
+	/* A key sshd does not list; one with a passphrase; one open. */
+	make_key("wrong_key", "", 0600, wrong, sizeof(wrong));
+	MACSSH(&r, "-o", proxy("login-wrong", NULL, log), "-o", wrong, HOST);
+	CHECK_EQ(r.status, 255);
+	has(r.err, ": permission denied for ");
+	has(r.err, "with 1 key tried");
+	/* One key asked about, no more. */
+	read_log(log, known_line, sizeof(known_line));
+	CHECK_EQ(count(known_line, "publickey test pkalg"), 1);
+	/* The second key taken, each signed with its own. */
+	MACSSH(&r, "-o", proxy("login-second", NULL, log), "-o", wrong, "-o",
+	       identity, HOST);
+	has(r.err, "logged in, but sessions are not implemented yet");
+	/* Taken, but the server wants a second key. */
+	MACSSH(&r, "-o", proxy("login-partial",
+			       "AuthenticationMethods publickey,publickey\n",
+			       log), "-o", identity, HOST);
+	CHECK_EQ(r.status, 255);
+	has(r.err, "the key was taken, but more is wanted: publickey");
+	make_key("enc_key", "secret", 0600, enc, sizeof(enc));
+	MACSSH(&r, "-o", proxy("login-enc", NULL, log), "-o", enc, HOST);
+	CHECK_EQ(r.status, 255);
+	has(r.err, "has a passphrase: add it to ssh-agent with ssh-add");
+	has(r.err, "no ssh-mldsa44-ed25519 key to log in with");
+	make_key("open_key", "", 0644, open_key, sizeof(open_key));
+	MACSSH(&r, "-o", proxy("login-open", NULL, log), "-o", open_key,
+	       HOST);
+	CHECK_EQ(r.status, 255);
+	has(r.err, "may be read by others, so it is not used");
+
+	/* The agent's key, with no file. */
+	snprintf(sock, sizeof(sock), "%s/login-agent.sock", run_dir);
+	unlink(sock);
+	pid = fork();
+	CHECK(pid >= 0);
+	if (!pid) {
+		if (!freopen("/dev/null", "w", stdout) ||
+		    !freopen("/dev/null", "w", stderr))
+			_exit(EXIT_FAILURE);
+		execl(agent_bin, "ssh-agent", "-D", "-a", sock, (char *)NULL);
+		_exit(EXIT_FAILURE);
+	}
+	for (int i = 0; i < 100 && access(sock, F_OK); i++)
+		usleep(10000);
+	snprintf(cmd, sizeof(cmd), "SSH_AUTH_SOCK=%s %s/" OPENSSH
+		 "/ssh-add -q %s/keys/user_mldsa 2>/dev/null", sock, dir, dir);
+	CHECK_EQ(system(cmd), 0);
+	snprintf(sock_env, sizeof(sock_env), "SSH_AUTH_SOCK=%s", sock);
+	envp[2] = sock_env;
+	MACSSH(&r, "-o", proxy("login-agent", NULL, log), "-o",
+	       "IdentityFile /nonexistent", HOST);
+	envp[2] = NULL;
+	CHECK_EQ(r.status, 255);
+	has(r.err, "logged in, but sessions are not implemented yet");
+	kill(pid, SIGTERM);
+	CHECK_EQ(waitpid(pid, NULL, 0), pid);
+
+	/* No public keys at all. */
+	MACSSH(&r, "-o", proxy("login-nopk", "PubkeyAuthentication no\n",
+			       log), "-o", identity, HOST);
+	CHECK_EQ(r.status, 255);
+	has(r.err, "takes no public keys, only: ");
+}
+
 TEST(probe)
 {
 	static char want[OUT_MAX];
@@ -442,6 +550,10 @@ int main(int argc, char **argv)
 	snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh",
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 	snprintf(keygen, sizeof(keygen), "%s/" OPENSSH "/ssh-keygen", dir);
+	snprintf(agent_bin, sizeof(agent_bin), "%s/" OPENSSH "/ssh-agent",
+		 dir);
+	snprintf(identity, sizeof(identity), "IdentityFile %s/keys/user_mldsa",
+		 dir);
 	snprintf(run_dir, sizeof(run_dir), "%s/run", dir);
 	mkdir(run_dir, 0700);
 	snprintf(path, sizeof(path), "%s/home", run_dir);
@@ -459,6 +571,7 @@ int main(int argc, char **argv)
 	RUN(changed_and_revoked);
 	RUN(refusals);
 	RUN(probe);
+	RUN(login);
 
 	return test_result();
 }

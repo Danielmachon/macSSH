@@ -419,6 +419,53 @@ int conn_keyed(struct conn *c)
 	}
 }
 
+int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
+{
+	int err;
+
+	for (;;) {
+		err = packet_next(&c->p, pl, len);
+		if (err == -EAGAIN) {
+			err = read_in(c);
+			if (err)
+				return err;
+			continue;
+		}
+		if (err)
+			return err;
+		if ((*pl)[0] == SSH_MSG_DISCONNECT) {
+			note_disconnect(c, *pl, *len);
+			return -ECONNRESET;
+		}
+		err = kex_recv(&c->k, *pl, *len);
+		if (err < 0)
+			return err;
+		if (err != KEX_PASS)
+			continue;
+		switch ((*pl)[0]) {
+		case SSH_MSG_IGNORE:
+		case SSH_MSG_DEBUG:
+		case SSH_MSG_UNIMPLEMENTED:
+			continue;
+		}
+		return 0;
+	}
+}
+
+int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,
+	      int timeout_ms)
+{
+	const uint8_t *data;
+	size_t len;
+	int err = write_out(c);
+
+	if (err)
+		return err;
+	packet_out(&c->p, &data, &len);
+
+	return transport_wait(c->t, len, extra, nextra, timeout_ms);
+}
+
 /* A local -EPERM, such as a firewall's, is no refusal. */
 bool conn_refused(const struct conn *c, int err)
 {
