@@ -365,8 +365,8 @@ int conn_keyed(struct conn *c)
 	}
 }
 
-/* Send DISCONNECT by application, and give it a moment to go out. */
-static void say_goodbye(struct conn *c)
+/* Send DISCONNECT with @code, and give it a moment to go out. */
+static void say_goodbye(struct conn *c, uint32_t code)
 {
 	uint64_t end = now_ms() + CONN_CLOSE_MS;
 	const uint8_t *data;
@@ -378,7 +378,7 @@ static void say_goodbye(struct conn *c)
 	buf_init(&bye, CONN_BYE_MAX);
 	err = buf_put_u8(&bye, SSH_MSG_DISCONNECT);
 	if (!err)
-		err = buf_put_u32(&bye, SSH_DISCONNECT_BY_APPLICATION);
+		err = buf_put_u32(&bye, code);
 	if (!err)
 		err = buf_put_cstring(&bye, "");
 	if (!err)
@@ -400,10 +400,24 @@ static void say_goodbye(struct conn *c)
 	}
 }
 
+/* Why a failed key exchange ends, as RFC 10042 section 2.1 asks. */
+static uint32_t failure_code(const struct conn *c)
+{
+	if (c->k.why == KEX_HOST_KEY_REFUSED)
+		return SSH_DISCONNECT_HOST_KEY_NOT_VERIFIABLE;
+	if (c->k.err == -EPROTO)
+		return SSH_DISCONNECT_PROTOCOL_ERROR;
+
+	return SSH_DISCONNECT_KEY_EXCHANGE_FAILED;
+}
+
 void conn_close(struct conn *c)
 {
-	if (c->t && c->k.done && !c->k.err && !c->disconnected)
-		say_goodbye(c);
+	/* Goodbye if keyed; if the exchange failed, say so. */
+	if (c->t && !c->disconnected && c->k.done && !c->k.err)
+		say_goodbye(c, SSH_DISCONNECT_BY_APPLICATION);
+	else if (c->t && !c->disconnected && c->k.err)
+		say_goodbye(c, failure_code(c));
 	transport_close(c->t);
 	c->t = NULL;
 	kex_free(&c->k);

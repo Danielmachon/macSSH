@@ -419,7 +419,16 @@ static const char *peer_then_ok(const char *script, char *ok)
 	return opt;
 }
 
-/* Closing a keyed connection says goodbye: DISCONNECT, by application. */
+/* A KEXINIT with no names in any list: nothing macSSH can take. */
+#define EMPTY_KEXINIT	"14 00112233445566778899aabbccddeeff" \
+			" 00000000 00000000 00000000 00000000 00000000" \
+			" 00000000 00000000 00000000 00000000 00000000" \
+			" 00 00000000"
+
+/*
+ * Closing a keyed connection says goodbye: DISCONNECT, by application.
+ * A failed key exchange ends with one too, saying why.
+ */
 TEST(goodbye)
 {
 	const char *opts[2] = { 0 };
@@ -431,6 +440,15 @@ TEST(goodbye)
 			       "\nkex\nexpect 1 0000000b\n", ok);
 	run(&r, "", opts, false);
 	CHECK_EQ(r.err, 0);
+	done(&r);
+	CHECK(!access(ok, F_OK));
+
+	opts[0] = peer_then_ok("version\nexpect-version\nexpect 20\n"
+			       "packet " EMPTY_KEXINIT "\nexpect 1 00000003\n",
+			       ok);
+	run(&r, "", opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	CHECK_EQ(r.c.k.why, KEX_NO_METHOD);
 	done(&r);
 	CHECK(!access(ok, F_OK));
 }
