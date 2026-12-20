@@ -83,7 +83,7 @@ TEST(ours)
 
 	buf_init(&b, 4096);
 	buf_init(&b2, 4096);
-	CHECK_EQ(kex_put_kexinit(&b, true), 0);
+	CHECK_EQ(kex_put_kexinit(&b, true, false), 0);
 	CHECK_EQ(kex_parse_kexinit(b.data, b.len, &ki), 0);
 	for (int i = 0; i < KEX_LISTS; i++)
 		CHECK(list_is(&ki, i, want[i]));
@@ -92,7 +92,7 @@ TEST(ours)
 		 b.data[b.len - 4], 0);
 
 	/* A fresh cookie each time. */
-	CHECK_EQ(kex_put_kexinit(&b2, false), 0);
+	CHECK_EQ(kex_put_kexinit(&b2, false, false), 0);
 	CHECK_EQ(kex_parse_kexinit(b2.data, b2.len, &ki2), 0);
 	CHECK(memcmp(ki.cookie, ki2.cookie, 16));
 	CHECK(list_is(&ki2, KEX_LIST_KEX, "mlkem768x25519-sha256"));
@@ -101,7 +101,7 @@ TEST(ours)
 
 	/* A full buffer leaves it as it was. */
 	b2.max = b2.len + 20;
-	CHECK_EQ(kex_put_kexinit(&b2, true), -EMSGSIZE);
+	CHECK_EQ(kex_put_kexinit(&b2, true, false), -EMSGSIZE);
 	CHECK_EQ(b2.len, b2.max - 20);
 	buf_free(&b);
 	buf_free(&b2);

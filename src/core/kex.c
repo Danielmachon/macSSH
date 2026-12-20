@@ -7,12 +7,33 @@
 #include "core/ssh.h"
 #include "util/mem.h"
 
-/* Our KEXINIT is a few hundred bytes; the server's may be any packet. */
-#define KEX_I_C_MAX	1024
-#define KEX_I_S_MAX	PACKET_LEN_MAX
+/* Our KEXINIT is a few hundred bytes; the peer's may be any packet. */
+#define KEX_OWN_MAX	1024
+#define KEX_PEER_MAX	PACKET_LEN_MAX
 
 #define EXT_SERVER_SIG_ALGS	"server-sig-algs"
 #define EXT_PING		"ping@openssh.com"
+
+/* A blob of string "ssh-mldsa44-ed25519" and string @n bytes. */
+#define KEX_BLOB_LEN(n)	(4 + sizeof(KEX_HOST_KEY_ALG) - 1 + 4 + (n))
+
+/* The server's reply: string K_S, string S_REPLY, string signature. */
+#define KEX_REPLY_LEN	(1 + 4 + KEX_BLOB_LEN(CRYPTO_SIG_PUB_LEN) + \
+			 4 + CRYPTO_KEM_REPLY_LEN + \
+			 4 + KEX_BLOB_LEN(CRYPTO_SIG_LEN))
+
+/* Our EXT_INFO, and what a packet adds at most: length, padding, tag. */
+#define KEX_EXT_INFO_MAX	64
+#define KEX_PACKET_EXTRA	(4 + 1 + 255 + CRYPTO_AEAD_TAG_LEN)
+
+/*
+ * The most one side sends in an exchange: the server's KEXINIT, reply,
+ * NEWKEYS and EXT_INFO. The client's KEXINIT, C_INIT and NEWKEYS are
+ * less.
+ */
+_Static_assert(KEX_OWN_MAX + KEX_REPLY_LEN + 1 + KEX_EXT_INFO_MAX +
+	       4 * KEX_PACKET_EXTRA <= KEX_OUT_ROOM,
+	       "KEX_OUT_ROOM is too small for the server's messages");
 
 void kex_setup(struct kex *k, struct packet *p, const struct version *v,
 	       kex_host_key_fn host_key, void *arg)
@@ -22,8 +43,34 @@ void kex_setup(struct kex *k, struct packet *p, const struct version *v,
 	k->v = v;
 	k->host_key = host_key;
 	k->host_key_arg = arg;
-	buf_init(&k->i_c, KEX_I_C_MAX);
-	buf_init(&k->i_s, KEX_I_S_MAX);
+	buf_init(&k->i_c, KEX_OWN_MAX);
+	buf_init(&k->i_s, KEX_PEER_MAX);
+}
+
+int kex_setup_server(struct kex *k, struct packet *p,
+		     const struct version *v,
+		     const struct crypto_sig_key *key)
+{
+	memset(k, 0, sizeof(*k));
+	k->p = p;
+	k->v = v;
+	k->server = true;
+	k->sign_key = key;
+	p->server = true;
+	buf_init(&k->i_c, KEX_PEER_MAX);
+	buf_init(&k->i_s, KEX_OWN_MAX);
+
+	return crypto_sig_key_public(key, k->host_pub, sizeof(k->host_pub));
+}
+
+static struct buf *own_kexinit(struct kex *k)
+{
+	return k->server ? &k->i_s : &k->i_c;
+}
+
+static struct buf *peer_kexinit(struct kex *k)
+{
+	return k->server ? &k->i_c : &k->i_s;
 }
 
 /* Drop what one exchange needed. */
@@ -59,12 +106,13 @@ static int kex_fail(struct kex *k, int err, enum kex_refusal why)
 
 static int send_kexinit(struct kex *k)
 {
+	struct buf *own = own_kexinit(k);
 	int err;
 
-	buf_reset(&k->i_c);
-	err = kex_put_kexinit(&k->i_c, !k->done);
+	buf_reset(own);
+	err = kex_put_kexinit(own, !k->done, k->server);
 	if (!err)
-		err = packet_send(k->p, k->i_c.data, k->i_c.len);
+		err = packet_send(k->p, own->data, own->len);
 	if (err)
 		return kex_fail(k, err, KEX_OK);
 	k->state = KEX_INIT;
@@ -94,7 +142,7 @@ int kex_rekey(struct kex *k)
 
 bool kex_busy(const struct kex *k)
 {
-	return !k->done || k->state == KEX_INIT || k->state == KEX_REPLY;
+	return !k->done || k->state == KEX_INIT || k->state == KEX_HYBRID;
 }
 
 bool kex_rekey_due(const struct kex *k)
@@ -107,7 +155,10 @@ bool kex_rekey_due(const struct kex *k)
 	       p->recv_bytes >= KEX_REKEY_BYTES;
 }
 
-/* The server's KEXINIT: answer with ours if need be, then C_INIT. */
+/*
+ * The peer's KEXINIT: answer with ours if need be. The client then
+ * sends C_INIT; the server waits for it.
+ */
 static int recv_kexinit(struct kex *k, const uint8_t *payload, size_t len)
 {
 	struct kex_init ki;
@@ -115,16 +166,19 @@ static int recv_kexinit(struct kex *k, const uint8_t *payload, size_t len)
 	struct buf b;
 	int err;
 
-	/* It stays set until the server's NEWKEYS. */
+	/* It stays set until the peer's NEWKEYS. */
 	if (k->got_kexinit)
 		return kex_fail(k, -EPROTO, KEX_OK);
 	err = kex_parse_kexinit(payload, len, &ki);
 	if (err)
 		return kex_fail(k, err, KEX_OK);
-	why = kex_choose(&ki, !k->done, &k->algs);
+	if (k->server)
+		why = kex_choose_server(&ki, !k->done, &k->algs);
+	else
+		why = kex_choose(&ki, !k->done, &k->algs);
 	if (why)
 		return kex_fail(k, -EPERM, why);
-	err = buf_put_bytes(&k->i_s, payload, len);
+	err = buf_put_bytes(peer_kexinit(k), payload, len);
 	if (err)
 		return kex_fail(k, err, KEX_OK);
 	k->got_kexinit = true;
@@ -132,6 +186,10 @@ static int recv_kexinit(struct kex *k, const uint8_t *payload, size_t len)
 		err = send_kexinit(k);
 		if (err)
 			return err;
+	}
+	if (k->server) {
+		k->state = KEX_HYBRID;
+		return 0;
 	}
 
 	err = crypto_kem_client_new(&k->kem, k->c_init, sizeof(k->c_init));
@@ -146,7 +204,7 @@ static int recv_kexinit(struct kex *k, const uint8_t *payload, size_t len)
 	buf_free(&b);
 	if (err)
 		return kex_fail(k, err, KEX_OK);
-	k->state = KEX_REPLY;
+	k->state = KEX_HYBRID;
 
 	return 0;
 }
@@ -218,13 +276,19 @@ static int parse_reply(const uint8_t *payload, size_t len,
 static int new_keys(struct kex *k, const uint8_t *key, const uint8_t *h,
 		    struct crypto_aead **send)
 {
+	enum crypto_aead_alg send_alg = k->algs.cipher_c2s;
+	enum crypto_aead_alg recv_alg = k->algs.cipher_s2c;
 	int err;
 
-	err = kex_new_aead(send, k->algs.cipher_c2s, true, key,
-			   CRYPTO_KEM_K_LEN, h, k->session_id);
+	if (k->server) {
+		send_alg = k->algs.cipher_s2c;
+		recv_alg = k->algs.cipher_c2s;
+	}
+	err = kex_new_aead(send, send_alg, !k->server, key, CRYPTO_KEM_K_LEN,
+			   h, k->session_id);
 	if (!err)
-		err = kex_new_aead(&k->recv_aead, k->algs.cipher_s2c, false,
-				   key, CRYPTO_KEM_K_LEN, h, k->session_id);
+		err = kex_new_aead(&k->recv_aead, recv_alg, k->server, key,
+				   CRYPTO_KEM_K_LEN, h, k->session_id);
 	if (err) {
 		crypto_aead_free(*send);
 		*send = NULL;
@@ -234,8 +298,9 @@ static int new_keys(struct kex *k, const uint8_t *key, const uint8_t *h,
 }
 
 /*
- * The server's reply: derive K, check that the host key signed H, ask
- * about the key, then send NEWKEYS and switch to the new send key.
+ * The client's side of the server's reply: derive K, check that the
+ * host key signed H, ask about the key, then send NEWKEYS and switch to
+ * the new send key.
  */
 static int recv_reply(struct kex *k, const uint8_t *payload, size_t len)
 {
@@ -247,7 +312,7 @@ static int recv_reply(struct kex *k, const uint8_t *payload, size_t len)
 	struct kex_reply rp;
 	int err;
 
-	if (k->state != KEX_REPLY)
+	if (k->server || k->state != KEX_HYBRID)
 		return kex_fail(k, -EPROTO, KEX_OK);
 	if (!k->v->done)
 		return kex_fail(k, -EINVAL, KEX_OK);
@@ -310,14 +375,137 @@ out:
 	return err ? kex_fail(k, err, why) : 0;
 }
 
+/* Append a blob of string "ssh-mldsa44-ed25519" and string @data. */
+static int put_blob(struct buf *out, const uint8_t *data, size_t len)
+{
+	size_t start = out->len;
+	int err;
+
+	err = buf_put_u32(out, 0);
+	if (!err)
+		err = buf_put_cstring(out, KEX_HOST_KEY_ALG);
+	if (!err)
+		err = buf_put_string(out, data, len);
+	if (!err)
+		err = buf_set_u32(out, start, out->len - start - 4);
+
+	return err;
+}
+
+/* RFC 8308 section 3.1: the one signature algorithm we take. */
+static int send_ext_info(struct kex *k)
+{
+	struct buf b;
+	int err;
+
+	buf_init(&b, KEX_EXT_INFO_MAX);
+	err = buf_put_u8(&b, SSH_MSG_EXT_INFO);
+	if (!err)
+		err = buf_put_u32(&b, 1);
+	if (!err)
+		err = buf_put_cstring(&b, EXT_SERVER_SIG_ALGS);
+	if (!err)
+		err = buf_put_cstring(&b, KEX_HOST_KEY_ALG);
+	if (!err)
+		err = packet_send(k->p, b.data, b.len);
+	buf_free(&b);
+
+	return err;
+}
+
+/*
+ * The client's C_INIT: encapsulate, sign H, and send the reply and
+ * NEWKEYS, then EXT_INFO under the new keys if it was asked for.
+ */
+static int recv_init(struct kex *k, const uint8_t *payload, size_t len)
+{
+	static const uint8_t newkeys = SSH_MSG_NEWKEYS;
+	uint8_t key[CRYPTO_KEM_K_LEN], h[KEX_HASH_LEN];
+	uint8_t s_reply[CRYPTO_KEM_REPLY_LEN], sig[CRYPTO_SIG_LEN];
+	struct crypto_aead *send = NULL;
+	struct kex_hash_input in;
+	const uint8_t *c_init;
+	size_t c_init_len;
+	struct buf b;
+	struct rd r;
+	uint8_t type;
+	int err;
+
+	if (k->state != KEX_HYBRID)
+		return kex_fail(k, -EPROTO, KEX_OK);
+	if (!k->v->done)
+		return kex_fail(k, -EINVAL, KEX_OK);
+	rd_init(&r, payload, len);
+	err = rd_u8(&r, &type);
+	if (!err)
+		err = rd_string(&r, &c_init, &c_init_len);
+	if (!err)
+		err = rd_end(&r);
+	if (!err)
+		err = crypto_kem_server(c_init, c_init_len, s_reply,
+					sizeof(s_reply), key, sizeof(key));
+	if (err)
+		return kex_fail(k, err, KEX_OK);
+
+	buf_init(&b, KEX_REPLY_LEN);
+	err = buf_put_u8(&b, SSH_MSG_KEX_HYBRID_REPLY);
+	if (!err)
+		err = put_blob(&b, k->host_pub, sizeof(k->host_pub));
+	if (err)
+		goto out;
+	in = (struct kex_hash_input){
+		.v_c = k->v->peer, .v_s = k->v->local,
+		.i_c = k->i_c.data, .i_c_len = k->i_c.len,
+		.i_s = k->i_s.data, .i_s_len = k->i_s.len,
+		/* The blob just put, without its length. */
+		.k_s = b.data + 1 + 4, .k_s_len = b.len - 1 - 4,
+		.c_init = c_init, .c_init_len = c_init_len,
+		.s_reply = s_reply, .s_reply_len = sizeof(s_reply),
+		.k = key, .k_len = sizeof(key),
+	};
+	err = kex_exchange_hash(&in, h, sizeof(h));
+	if (!err)
+		err = crypto_sig_sign(k->sign_key, h, sizeof(h), sig,
+				      sizeof(sig));
+	if (!err)
+		err = buf_put_string(&b, s_reply, sizeof(s_reply));
+	if (!err)
+		err = put_blob(&b, sig, sizeof(sig));
+	if (err)
+		goto out;
+	if (!k->done)
+		memcpy(k->session_id, h, sizeof(h));
+
+	err = new_keys(k, key, h, &send);
+	if (!err)
+		err = packet_send(k->p, b.data, b.len);
+	if (!err)
+		err = packet_send(k->p, &newkeys, 1);
+	if (err)
+		goto out;
+	packet_set_send_key(k->p, send);
+	send = NULL;
+	/* Set only in the first exchange. */
+	if (k->algs.ext_info)
+		err = send_ext_info(k);
+	k->state = KEX_NEWKEYS;
+out:
+	buf_free(&b);
+	crypto_aead_free(send);
+	mem_wipe(key, sizeof(key));
+	mem_wipe(h, sizeof(h));
+
+	return err ? kex_fail(k, err, KEX_OK) : 0;
+}
+
 static int recv_newkeys(struct kex *k)
 {
 	if (k->state != KEX_NEWKEYS)
 		return kex_fail(k, -EPROTO, KEX_OK);
 	packet_set_recv_key(k->p, k->recv_aead);
 	k->recv_aead = NULL;
-	/* We asked for it in the first KEXINIT only. */
-	k->ext_info_next = !k->done;
+	/* The client asked for it in the first KEXINIT only. */
+	k->ext_info_next = !k->server && !k->done;
 	k->done++;
 	kex_reset(k);
 
@@ -375,17 +563,24 @@ int kex_recv(struct kex *k, const uint8_t *payload, size_t len)
 	switch (type) {
 	case SSH_MSG_KEXINIT:
 		return recv_kexinit(k, payload, len);
+	case SSH_MSG_KEX_HYBRID_INIT:
+		if (k->server)
+			return recv_init(k, payload, len);
+		break;
 	case SSH_MSG_KEX_HYBRID_REPLY:
 		return recv_reply(k, payload, len);
 	case SSH_MSG_NEWKEYS:
 		return recv_newkeys(k);
 	case SSH_MSG_EXT_INFO:
-		/* A later one, before USERAUTH_SUCCESS, is the session's. */
+		/*
+		 * A later one, before USERAUTH_SUCCESS, is the session's, as
+		 * is the client's on the server.
+		 */
 		if (ext_info_next)
 			return recv_ext_info(k, payload, len);
 		break;
 	}
-	/* Other key exchange messages are never the server's to send. */
+	/* Other key exchange messages are never the peer's to send. */
 	if (type >= SSH_MSG_KEXINIT && type < SSH_MSG_USERAUTH_REQUEST)
 		return kex_fail(k, -EPROTO, KEX_OK);
 	/*

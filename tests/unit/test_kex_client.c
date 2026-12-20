@@ -659,7 +659,7 @@ TEST(busy)
 	CHECK(kex_busy(&c.k));
 	all_to_server(&c);
 	next_to_client(&c);
-	CHECK_EQ(c.k.state, KEX_REPLY);
+	CHECK_EQ(c.k.state, KEX_HYBRID);
 	CHECK(kex_busy(&c.k));
 	all_to_server(&c);
 	next_to_client(&c);
@@ -766,7 +766,7 @@ static void up_to_reply(struct conn *c)
 	carry(&c->s.p, &c->p);
 	CHECK_EQ(packet_next(&c->p, &pl, &len), 0);
 	CHECK_EQ(kex_recv(&c->k, pl, len), 0);
-	CHECK_EQ(c->k.state, KEX_REPLY);
+	CHECK_EQ(c->k.state, KEX_HYBRID);
 }
 
 /* Messages out of place end the exchange. */
@@ -823,6 +823,13 @@ TEST(order)
 		CHECK_EQ(c.k.done, 1);
 		conn_free(&c);
 	}
+
+	/* The server's own message of the method, while we wait for it. */
+	conn_init(&c, NULL);
+	up_to_reply(&c);
+	msg[0] = SSH_MSG_KEX_HYBRID_INIT;
+	CHECK_EQ(kex_recv(&c.k, msg, 2), -EPROTO);
+	conn_free(&c);
 
 	/* A second KEXINIT, before the reply or before NEWKEYS. */
 	conn_init(&c, NULL);

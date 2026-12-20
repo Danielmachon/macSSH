@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "core/kex.h"
@@ -9,12 +10,16 @@
 
 #define KEX_COOKIE_LEN	16
 
-/* What the client signals in its first KEXINIT, after the method. */
-#define KEX_MARKERS	",ext-info-c,kex-strict-c-v00@openssh.com,kex-strict-c"
+/* What each side signals in its first KEXINIT, after the method. */
+#define KEX_MARKERS_C	",ext-info-c,kex-strict-c-v00@openssh.com,kex-strict-c"
+#define KEX_MARKERS_S	",ext-info-s,kex-strict-s-v00@openssh.com,kex-strict-s"
 
-/* Either form of the server's strict KEX marker. */
+/* Either form of each side's strict KEX marker. */
 #define KEX_STRICT_S_OPENSSH	"kex-strict-s-v00@openssh.com"
 #define KEX_STRICT_S		"kex-strict-s"
+#define KEX_STRICT_C_OPENSSH	"kex-strict-c-v00@openssh.com"
+#define KEX_STRICT_C		"kex-strict-c"
+#define KEX_EXT_INFO_C		"ext-info-c"
 
 static const struct {
 	const char *name;
@@ -61,11 +66,15 @@ static int put_ciphers(struct buf *out)
 	return buf_put_cstring(out, list);
 }
 
-int kex_put_kexinit(struct buf *out, bool first)
+int kex_put_kexinit(struct buf *out, bool first, bool server)
 {
+	const char *markers = server ? KEX_MARKERS_S : KEX_MARKERS_C;
+	char kex[128];
 	size_t start = out->len;
 	uint8_t *cookie;
 	int err;
+
+	snprintf(kex, sizeof(kex), "%s%s", KEX_METHOD, first ? markers : "");
 
 	err = buf_put_u8(out, SSH_MSG_KEXINIT);
 	if (!err)
@@ -73,8 +82,7 @@ int kex_put_kexinit(struct buf *out, bool first)
 	if (!err)
 		err = crypto_random(cookie, KEX_COOKIE_LEN);
 	if (!err)
-		err = buf_put_cstring(out, first ? KEX_METHOD KEX_MARKERS :
-					   KEX_METHOD);
+		err = buf_put_cstring(out, kex);
 	if (!err)
 		err = buf_put_cstring(out, KEX_HOST_KEY_ALG);
 	for (int i = 0; i < 2 && !err; i++)
@@ -165,6 +173,52 @@ enum kex_refusal kex_choose(const struct kex_init *ki, bool first,
 	 */
 	if (ki->first_kex_packet_follows)
 		return KEX_GUESS;
+
+	return KEX_OK;
+}
+
+/* The client's first cipher in list @l that we have. */
+static int choose_cipher_server(const struct kex_init *ki, enum kex_list l,
+				enum crypto_aead_alg *alg)
+{
+	const uint8_t *list = ki->list[l], *name;
+	size_t list_len = ki->list_len[l], len;
+
+	while (name_list_next(&list, &list_len, &name, &len)) {
+		for (size_t i = 0; i < ARRAY_SIZE(ciphers); i++) {
+			if (len == strlen(ciphers[i].name) &&
+			    !memcmp(name, ciphers[i].name, len)) {
+				*alg = ciphers[i].alg;
+				return 0;
+			}
+		}
+	}
+
+	return -ENOENT;
+}
+
+enum kex_refusal kex_choose_server(const struct kex_init *ki, bool first,
+				   struct kex_algs *algs)
+{
+	/* We have one method and one host key type, so either is in or not. */
+	if (!has(ki, KEX_LIST_KEX, KEX_METHOD))
+		return KEX_NO_METHOD;
+	if (!has(ki, KEX_LIST_HOST_KEY, KEX_HOST_KEY_ALG))
+		return KEX_NO_HOST_KEY;
+	if (choose_cipher_server(ki, KEX_LIST_CIPHER_C2S, &algs->cipher_c2s))
+		return KEX_NO_CIPHER_C2S;
+	if (choose_cipher_server(ki, KEX_LIST_CIPHER_S2C, &algs->cipher_s2c))
+		return KEX_NO_CIPHER_S2C;
+	if (!has(ki, KEX_LIST_COMP_C2S, "none") ||
+	    !has(ki, KEX_LIST_COMP_S2C, "none"))
+		return KEX_NO_COMPRESSION;
+	if (first && !has(ki, KEX_LIST_KEX, KEX_STRICT_C_OPENSSH) &&
+	    !has(ki, KEX_LIST_KEX, KEX_STRICT_C))
+		return KEX_NO_STRICT;
+	/* A guess is right only if both lists start alike: never trusted. */
+	if (ki->first_kex_packet_follows)
+		return KEX_GUESS;
+	algs->ext_info = first && has(ki, KEX_LIST_KEX, KEX_EXT_INFO_C);
 
 	return KEX_OK;
 }
