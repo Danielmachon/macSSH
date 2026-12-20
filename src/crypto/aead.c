@@ -11,12 +11,28 @@
 
 #include "crypto/crypto.h"
 #include "internal.h"
+#include "util/buf.h"
 
 #define TAG_LEN		CRYPTO_AEAD_TAG_LEN
 #define GCM_KEY_LEN	32
 #define GCM_IV_LEN	12
+/* RFC 5647 section 7.1: the invocation counter is the IV's last 8 bytes. */
+#define GCM_COUNTER_LEN	8
 #define CHACHA_KEY_LEN	32
+/* K_1 and K_2. */
+#define CHACHA_KEYS	2
 #define POLY_KEY_LEN	32
+/*
+ * ChaCha20's IV: a little-endian block counter, then the sequence
+ * number as a big-endian uint64, whose low half is at CHACHA_SEQ_OFF.
+ */
+#define CHACHA_IV_LEN	16
+#define CHACHA_SEQ_OFF	12
+/* Blocks that packets are aligned to: AES's, and 8 with ChaCha20. */
+#define GCM_BLOCK_LEN	16
+#define CHACHA_BLOCK_LEN 8
+/* The packet length, which each cipher treats apart. */
+#define LENGTH_LEN	BUF_U32_LEN
 
 struct crypto_aead {
 	enum crypto_aead_alg alg;
@@ -35,7 +51,7 @@ size_t crypto_aead_key_len(enum crypto_aead_alg alg)
 	case CRYPTO_AES256_GCM:
 		return GCM_KEY_LEN;
 	case CRYPTO_CHACHA20_POLY1305:
-		return 2 * CHACHA_KEY_LEN;
+		return CHACHA_KEYS * CHACHA_KEY_LEN;
 	}
 
 	return 0;
@@ -50,9 +66,9 @@ size_t crypto_aead_block_len(enum crypto_aead_alg alg)
 {
 	switch (alg) {
 	case CRYPTO_AES256_GCM:
-		return 16;
+		return GCM_BLOCK_LEN;
 	case CRYPTO_CHACHA20_POLY1305:
-		return 8;
+		return CHACHA_BLOCK_LEN;
 	}
 
 	return 0;
@@ -115,24 +131,20 @@ int crypto_gcm_open(const uint8_t *key, const uint8_t *iv,
 	return gcm(key, iv, false, aad, aad_len, in, n, out, (uint8_t *)tag);
 }
 
-/* RFC 5647 section 7.1: the invocation counter is the last 8 bytes. */
 static void gcm_next_iv(uint8_t *iv)
 {
-	for (int i = GCM_IV_LEN - 1; i >= GCM_IV_LEN - 8; i--) {
+	for (int i = GCM_IV_LEN - 1; i >= GCM_IV_LEN - GCM_COUNTER_LEN; i--) {
 		if (++iv[i])
 			break;
 	}
 }
 
-/* A ChaCha20 cipher stream from 16-byte IV: LE counter, then BE seq. */
+/* A ChaCha20 cipher stream at block @counter for packet @seq. */
 static int chacha_set(EVP_CIPHER_CTX *ctx, uint32_t seq, uint8_t counter)
 {
-	uint8_t iv[16] = { counter };
+	uint8_t iv[CHACHA_IV_LEN] = { counter };
 
-	iv[12] = seq >> 24;
-	iv[13] = seq >> 16;
-	iv[14] = seq >> 8;
-	iv[15] = seq;
+	buf_store_u32(iv + CHACHA_SEQ_OFF, seq);
 
 	return EVP_CipherInit_ex2(ctx, NULL, NULL, iv, 1, NULL) == 1 ? 0 : -EIO;
 }
@@ -242,20 +254,20 @@ enum crypto_aead_alg crypto_aead_get_alg(const struct crypto_aead *a)
 int crypto_aead_length(struct crypto_aead *a, uint32_t seq,
 		       const uint8_t *in, size_t in_len, uint32_t *len)
 {
-	uint8_t p[4];
+	uint8_t p[LENGTH_LEN];
 	int err;
 
-	if (in_len < 4)
+	if (in_len < LENGTH_LEN)
 		return -EINVAL;
 
 	if (a->alg == CRYPTO_AES256_GCM) {
-		memcpy(p, in, 4);
+		memcpy(p, in, LENGTH_LEN);
 	} else {
-		err = chacha_xor(a->header, seq, 0, in, 4, p);
+		err = chacha_xor(a->header, seq, 0, in, LENGTH_LEN, p);
 		if (err)
 			return err;
 	}
-	*len = (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+	*len = buf_load_u32(p);
 
 	return 0;
 }
@@ -266,22 +278,23 @@ int crypto_aead_seal(struct crypto_aead *a, uint32_t seq,
 {
 	int err;
 
-	if (n < 4 || n > SIZE_MAX - TAG_LEN || out_len != n + TAG_LEN)
+	if (n < LENGTH_LEN || n > SIZE_MAX - TAG_LEN || out_len != n + TAG_LEN)
 		return -EINVAL;
 
 	if (a->alg == CRYPTO_AES256_GCM) {
-		uint8_t aad[4];
+		uint8_t aad[LENGTH_LEN];
 
-		memcpy(aad, in, 4);
-		memmove(out, in, 4);
-		err = crypto_gcm_seal(a->key, a->iv, aad, 4, in + 4, n - 4,
-				      out + 4, out + n);
+		memcpy(aad, in, LENGTH_LEN);
+		memmove(out, in, LENGTH_LEN);
+		err = crypto_gcm_seal(a->key, a->iv, aad, LENGTH_LEN,
+				      in + LENGTH_LEN, n - LENGTH_LEN,
+				      out + LENGTH_LEN, out + n);
 		gcm_next_iv(a->iv);
 	} else {
-		err = chacha_xor(a->header, seq, 0, in, 4, out);
+		err = chacha_xor(a->header, seq, 0, in, LENGTH_LEN, out);
 		if (!err)
-			err = chacha_xor(a->main, seq, 1, in + 4, n - 4,
-					 out + 4);
+			err = chacha_xor(a->main, seq, 1, in + LENGTH_LEN,
+					 n - LENGTH_LEN, out + LENGTH_LEN);
 		if (!err)
 			err = chacha_tag(a, seq, out, n, out + n);
 	}
@@ -300,7 +313,7 @@ int crypto_aead_open(struct crypto_aead *a, uint32_t seq,
 	size_t n;
 	int err;
 
-	if (in_len < 4 + TAG_LEN || out_len != in_len - TAG_LEN)
+	if (in_len < LENGTH_LEN + TAG_LEN || out_len != in_len - TAG_LEN)
 		return -EINVAL;
 	n = out_len;
 
@@ -308,12 +321,13 @@ int crypto_aead_open(struct crypto_aead *a, uint32_t seq,
 	memcpy(tag, in + n, TAG_LEN);
 
 	if (a->alg == CRYPTO_AES256_GCM) {
-		uint8_t aad[4];
+		uint8_t aad[LENGTH_LEN];
 
-		memcpy(aad, in, 4);
-		memmove(out, in, 4);
-		err = crypto_gcm_open(a->key, a->iv, aad, 4, in + 4, n - 4, tag,
-				      out + 4);
+		memcpy(aad, in, LENGTH_LEN);
+		memmove(out, in, LENGTH_LEN);
+		err = crypto_gcm_open(a->key, a->iv, aad, LENGTH_LEN,
+				      in + LENGTH_LEN, n - LENGTH_LEN, tag,
+				      out + LENGTH_LEN);
 		gcm_next_iv(a->iv);
 	} else {
 		/* The tag is checked before anything is decrypted. */
@@ -321,10 +335,11 @@ int crypto_aead_open(struct crypto_aead *a, uint32_t seq,
 		if (!err && !crypto_memeq(tag, want, TAG_LEN))
 			err = -EBADMSG;
 		if (!err)
-			err = chacha_xor(a->header, seq, 0, in, 4, out);
+			err = chacha_xor(a->header, seq, 0, in, LENGTH_LEN,
+					 out);
 		if (!err)
-			err = chacha_xor(a->main, seq, 1, in + 4, n - 4,
-					 out + 4);
+			err = chacha_xor(a->main, seq, 1, in + LENGTH_LEN,
+					 n - LENGTH_LEN, out + LENGTH_LEN);
 	}
 
 	if (err)
