@@ -17,10 +17,16 @@
  *	close		close the stream and end
  *	expect-version	read the other side's identification line
  *	expect N	read a packet; its message number must be N
+ *	kex [FAULT]	run a key exchange as the server, with a fresh
+ *			host key: the first, or a rekey. With a FAULT,
+ *			our KEXINIT or reply is changed as it goes out:
+ *			sig-flip, sig-name, sig-short, key-name,
+ *			key-short, reply-short, trailing or no-strict
  *
  * Spaces in HEX are ignored. Empty lines and lines starting with # are
  * skipped. The packet layer here sends any message at any time and
- * takes any message, so that the tests can check the other side.
+ * takes any message, so that the tests can check the other side. Once
+ * a key exchange is done, packets use its keys.
  *
  * Exit status: 0 at the end of the script, 1 if an expect failed or
  * the stream ended early, 2 for a bad script or an I/O error. Each
@@ -36,9 +42,13 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "core/kex.h"
 #include "core/packet.h"
+#include "core/ssh.h"
 #include "core/version.h"
+#include "crypto/crypto.h"
 #include "util/buf.h"
+#include "util/mem.h"
 
 #define PEER_LIFETIME	20
 #define SCRIPT_MAX	(64 * 1024)
@@ -51,11 +61,17 @@ struct peer {
 	size_t chunk;
 	long chunk_ms;
 	unsigned int lineno;
+	struct kex k;
+	struct crypto_sig_key *key;	/* NULL until the first kex */
 };
 
 /* Free everything, which ends the stream, and exit. */
 static void __attribute__((noreturn)) peer_exit(struct peer *pr, int status)
 {
+	if (pr->key) {
+		kex_free(&pr->k);
+		crypto_sig_key_free(pr->key);
+	}
 	packet_free(&pr->p);
 	buf_free(&pr->send);
 	exit(status);
@@ -238,6 +254,211 @@ static void send_packet(struct peer *pr, const char *arg)
 		die(2, pr, "packet too long");
 }
 
+enum fault {
+	F_NONE,
+	F_SIG_FLIP,
+	F_SIG_NAME,
+	F_SIG_SHORT,
+	F_KEY_NAME,
+	F_KEY_SHORT,
+	F_REPLY_SHORT,
+	F_TRAILING,
+	F_NO_STRICT,
+};
+
+static const char *const fault_names[] = {
+	[F_NONE] = "",
+	[F_SIG_FLIP] = "sig-flip",
+	[F_SIG_NAME] = "sig-name",
+	[F_SIG_SHORT] = "sig-short",
+	[F_KEY_NAME] = "key-name",
+	[F_KEY_SHORT] = "key-short",
+	[F_REPLY_SHORT] = "reply-short",
+	[F_TRAILING] = "trailing",
+	[F_NO_STRICT] = "no-strict",
+};
+
+/* Read a string from @r, or die: the payload is our own. */
+static void get_string(struct peer *pr, struct rd *r, const uint8_t **p,
+		       size_t *len)
+{
+	if (rd_string(r, p, len))
+		die(2, pr, "cannot parse our own message");
+}
+
+/* A blob of string @name and the @len bytes at @data. */
+static void put_blob(struct peer *pr, struct buf *out, const char *name,
+		     const uint8_t *data, size_t len)
+{
+	if (buf_put_u32(out, 4 + strlen(name) + 4 + len) ||
+	    buf_put_cstring(out, name) || buf_put_string(out, data, len))
+		die(2, pr, "reply too long");
+}
+
+/* Our reply, @in, with fault @f in @out. */
+static void fault_reply(struct peer *pr, enum fault f, const uint8_t *in,
+			size_t len, struct buf *out)
+{
+	const uint8_t *k_s, *s_reply, *sig_blob, *name, *pub, *sig;
+	size_t k_s_len, s_reply_len, sig_blob_len, name_len, pub_len, sig_len;
+	const char *key_name = KEX_HOST_KEY_ALG, *sig_name = KEX_HOST_KEY_ALG;
+	struct rd r, b;
+
+	rd_init(&r, in + 1, len - 1);
+	get_string(pr, &r, &k_s, &k_s_len);
+	get_string(pr, &r, &s_reply, &s_reply_len);
+	get_string(pr, &r, &sig_blob, &sig_blob_len);
+	rd_init(&b, k_s, k_s_len);
+	get_string(pr, &b, &name, &name_len);
+	get_string(pr, &b, &pub, &pub_len);
+	rd_init(&b, sig_blob, sig_blob_len);
+	get_string(pr, &b, &name, &name_len);
+	get_string(pr, &b, &sig, &sig_len);
+
+	switch (f) {
+	case F_SIG_NAME:
+		sig_name = "ssh-mldsa65-ed25519";
+		break;
+	case F_SIG_SHORT:
+		sig_len--;
+		break;
+	case F_KEY_NAME:
+		key_name = "ssh-ed25519";
+		break;
+	case F_KEY_SHORT:
+		pub_len--;
+		break;
+	case F_REPLY_SHORT:
+		s_reply_len--;
+		break;
+	default:
+		break;
+	}
+	if (buf_put_u8(out, SSH_MSG_KEX_HYBRID_REPLY))
+		die(2, pr, "reply too long");
+	put_blob(pr, out, key_name, pub, pub_len);
+	if (buf_put_string(out, s_reply, s_reply_len))
+		die(2, pr, "reply too long");
+	put_blob(pr, out, sig_name, sig, sig_len);
+	if (f == F_SIG_FLIP)
+		out->data[out->len - 100] ^= 0x10;
+	if (f == F_TRAILING && buf_put_u8(out, 0))
+		die(2, pr, "reply too long");
+}
+
+/* Our KEXINIT, @in, without the strict KEX marker, in @out. */
+static void fault_kexinit(struct peer *pr, const uint8_t *in, size_t len,
+			  struct buf *out)
+{
+	struct kex_init ki;
+
+	if (kex_parse_kexinit(in, len, &ki))
+		die(2, pr, "cannot parse our own KEXINIT");
+	if (buf_put_bytes(out, in, 1 + 16) ||
+	    buf_put_cstring(out, KEX_METHOD ",ext-info-s"))
+		die(2, pr, "KEXINIT too long");
+	for (int i = 1; i < KEX_LISTS; i++) {
+		if (buf_put_string(out, ki.list[i], ki.list_len[i]))
+			die(2, pr, "KEXINIT too long");
+	}
+	if (buf_put_bool(out, false) || buf_put_u32(out, 0))
+		die(2, pr, "KEXINIT too long");
+}
+
+/*
+ * Move what the key exchange queued to the send buffer. Until our
+ * NEWKEYS, packets are plain, so one with a @fault is made again.
+ */
+static void kex_out(struct peer *pr, enum fault fault)
+{
+	const uint8_t *data;
+	size_t len, off = 0, plen;
+	struct packet plain;
+	struct buf payload;
+	uint8_t type = 0;
+
+	packet_out(&pr->p, &data, &len);
+	packet_init(&plain);
+	plain.send_kex_done = true;
+	buf_init(&payload, PACKET_LEN_MAX);
+	while (fault && type != SSH_MSG_NEWKEYS && len - off >= 6) {
+		const uint8_t *pkt = data + off;
+		const uint8_t *pl = pkt + 5;
+		size_t pl_len;
+
+		plen = (size_t)pkt[0] << 24 | pkt[1] << 16 | pkt[2] << 8 |
+		       pkt[3];
+		pl_len = plen - 1 - pkt[4];
+		type = pl[0];
+		buf_reset(&payload);
+		if (type == SSH_MSG_KEX_HYBRID_REPLY && fault != F_NO_STRICT)
+			fault_reply(pr, fault, pl, pl_len, &payload);
+		else if (type == SSH_MSG_KEXINIT && fault == F_NO_STRICT)
+			fault_kexinit(pr, pl, pl_len, &payload);
+		else if (buf_put_bytes(&payload, pl, pl_len))
+			die(2, pr, "packet too long");
+		if (packet_send(&plain, payload.data, payload.len))
+			die(2, pr, "packet too long");
+		off += 4 + plen;
+	}
+	packet_out(&plain, &data, &plen);
+	if (plen && buf_put_bytes(&pr->send, data, plen))
+		die(2, pr, "packet too long");
+	packet_out(&pr->p, &data, &len);
+	if (len > off && buf_put_bytes(&pr->send, data + off, len - off))
+		die(2, pr, "packet too long");
+	if (packet_out_done(&pr->p, len))
+		die(2, pr, "packet_out_done failed");
+	buf_free(&payload);
+	packet_free(&plain);
+	flush(pr);
+}
+
+static void run_kex(struct peer *pr, const char *arg)
+{
+	enum fault fault = F_NONE;
+	const uint8_t *payload;
+	unsigned int target;
+	uint8_t priv[CRYPTO_SIG_PRIV_LEN];
+	size_t len;
+	int err;
+
+	while (strcmp(arg, fault_names[fault]))
+		if (++fault == ARRAY_SIZE(fault_names))
+			die(2, pr, "unknown fault '%s'", arg);
+	if (!pr->v.done)
+		die(2, pr, "kex before expect-version");
+	/* Packets are sealed in a rekey, so they cannot be made again. */
+	if (fault && pr->key && pr->k.done)
+		die(2, pr, "a fault only in the first kex");
+	if (!pr->key) {
+		if (crypto_sig_key_generate(&pr->key, priv, sizeof(priv)) ||
+		    kex_setup_server(&pr->k, &pr->p, &pr->v, pr->key))
+			die(2, pr, "no host key");
+		mem_wipe(priv, sizeof(priv));
+	}
+	target = pr->k.done + 1;
+	err = pr->k.done ? kex_rekey(&pr->k) : kex_start(&pr->k);
+	/* The client may have started it. */
+	if (err && err != -EBUSY)
+		die(2, pr, "kex: %s", strerror(-err));
+	kex_out(pr, fault);
+	while (pr->k.done < target) {
+		while ((err = packet_next(&pr->p, &payload, &len)) == -EAGAIN)
+			peer_read(pr);
+		if (err)
+			die(1, pr, "bad packet: %s", strerror(-err));
+		err = kex_recv(&pr->k, payload, len);
+		if (err == KEX_PASS)
+			die(1, pr, "message %u during the key exchange",
+			    payload[0]);
+		if (err)
+			die(1, pr, "kex: %s, %s", strerror(-err),
+			    kex_refusal_str(pr->k.why));
+		kex_out(pr, fault);
+	}
+}
+
 /* Run one script line, @s, which is changed. */
 static void run_action(struct peer *pr, char *s)
 {
@@ -276,6 +497,8 @@ static void run_action(struct peer *pr, char *s)
 		expect_version(pr);
 	} else if (!strcmp(s, "expect")) {
 		expect_packet(pr, parse_number(pr, arg, &end));
+	} else if (!strcmp(s, "kex")) {
+		run_kex(pr, arg);
 	} else {
 		die(2, pr, "unknown action '%s'", s);
 	}
@@ -318,6 +541,10 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	alarm(PEER_LIFETIME);
+	if (crypto_init()) {
+		fputs("peer: crypto_init failed\n", stderr);
+		return 2;
+	}
 
 	version_init(&pr.v);
 	packet_init(&pr.p);

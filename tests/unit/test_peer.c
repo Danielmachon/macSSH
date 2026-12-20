@@ -11,6 +11,8 @@
 #include <time.h>
 
 #include "test.h"
+#include "../lib/tclient.h"
+#include "core/kex.h"
 #include "core/packet.h"
 #include "core/ssh.h"
 #include "core/version.h"
@@ -44,11 +46,8 @@ static uint64_t now_ms(void)
 	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/*
- * Run the peer on @script, with its stderr dropped if @quiet, and send
- * our identification line.
- */
-static void client_start(struct client *c, const char *script, bool quiet)
+/* The command that runs the peer on @script, quietly if @quiet. */
+static const char *peer_cmd(const char *script, bool quiet)
 {
 	static char cmd[16384];
 	size_t n;
@@ -63,10 +62,19 @@ static void client_start(struct client *c, const char *script, bool quiet)
 	}
 	snprintf(cmd + n, sizeof(cmd) - n, "'%s", quiet ? " 2>/dev/null" : "");
 
+	return cmd;
+}
+
+/*
+ * Run the peer on @script, with its stderr dropped if @quiet, and send
+ * our identification line.
+ */
+static void client_start(struct client *c, const char *script, bool quiet)
+{
 	version_init(&c->v);
 	packet_init(&c->p);
 	CHECK_EQ(version_put(&c->v, &c->p.out), 0);
-	CHECK_EQ(transport_command_new(&c->t, cmd), 0);
+	CHECK_EQ(transport_command_new(&c->t, peer_cmd(script, quiet)), 0);
 	CHECK_EQ(transport_connect(c->t), 0);
 	CHECK_EQ(transport_state(c->t), TRANSPORT_OPEN);
 }
@@ -334,6 +342,113 @@ TEST(close_mid_packet)
 	client_stop(&c);
 }
 
+/* ssh-userauth, as a string. */
+#define USERAUTH_HEX	"0000000c7373682d7573657261757468"
+
+/* The peer as a server: exchanges and rekeys both ways, then traffic. */
+TEST(kex)
+{
+	const uint8_t *pl;
+	size_t len;
+	struct tclient c;
+	uint8_t request[] = { SSH_MSG_SERVICE_REQUEST, 0, 0, 0, 12,
+			      's', 's', 'h', '-', 'u', 's', 'e', 'r', 'a',
+			      'u', 't', 'h' };
+	static const uint8_t ignore[] = { SSH_MSG_IGNORE, 0, 0, 0, 0 };
+
+	CHECK_EQ(tclient_start(&c, peer_cmd("version\n"
+					    "expect-version\n"
+					    "kex\n"
+					    "expect 5\n"
+					    "packet 06" USERAUTH_HEX "\n"
+					    "kex\n"
+					    "kex\n"
+					    "expect 2\n"
+					    "packet 01 0000000b 00000003 627965"
+					    " 00000000\n"
+					    "sleep 1000\n", false), true), 0);
+	CHECK_EQ(tclient_keyed(&c, 1, WAIT_MS), 0);
+	CHECK_EQ(c.host_key_calls, 1);
+	CHECK(c.k.ext_info && c.k.ext_sig_alg);
+	CHECK_EQ(tclient_send(&c, request, sizeof(request)), 0);
+	CHECK_EQ(tclient_next(&c, &pl, &len, WAIT_MS), 0);
+	CHECK_EQ(pl[0], SSH_MSG_SERVICE_ACCEPT);
+	/* The peer's rekey, then ours as its next one starts. */
+	CHECK_EQ(tclient_keyed(&c, 2, WAIT_MS), 0);
+	CHECK(kex_rekey(&c.k) == 0 || kex_busy(&c.k));
+	CHECK_EQ(tclient_keyed(&c, 3, WAIT_MS), 0);
+	CHECK_EQ(c.host_key_calls, 1);
+	CHECK_EQ(tclient_send(&c, ignore, sizeof(ignore)), 0);
+	CHECK_EQ(tclient_next(&c, &pl, &len, WAIT_MS), 0);
+	CHECK_EQ(pl[0], SSH_MSG_DISCONNECT);
+	CHECK_EQ(len, 1 + 4 + 4 + 3 + 4);
+	CHECK_EQ(tclient_next(&c, &pl, &len, WAIT_MS), -ECONNRESET);
+	tclient_stop(&c);
+}
+
+/* Each fault the peer can put in its side of the exchange. */
+TEST(kex_faults)
+{
+	static const struct {
+		const char *fault;
+		int err;
+		enum kex_refusal why;
+	} cases[] = {
+		{ "sig-flip", -EBADMSG, KEX_BAD_SIGNATURE },
+		{ "sig-name", -EBADMSG, KEX_BAD_SIGNATURE },
+		{ "sig-short", -EBADMSG, KEX_BAD_SIGNATURE },
+		{ "key-name", -EBADMSG, KEX_BAD_HOST_KEY },
+		{ "key-short", -EBADMSG, KEX_BAD_HOST_KEY },
+		{ "reply-short", -EBADMSG, KEX_OK },
+		{ "trailing", -EBADMSG, KEX_OK },
+		{ "no-strict", -EPERM, KEX_NO_STRICT },
+	};
+	char script[256];
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct tclient c;
+
+		snprintf(script, sizeof(script),
+			 "version\nexpect-version\nkex %s\n",
+			 cases[i].fault);
+		CHECK_EQ(tclient_start(&c, peer_cmd(script, true), true), 0);
+		CHECK_EQ(tclient_keyed(&c, 1, WAIT_MS), cases[i].err);
+		CHECK_EQ(c.k.why, cases[i].why);
+		CHECK_EQ(c.host_key_calls, 0);
+		CHECK(!c.p.send_kex_done);
+		tclient_stop(&c);
+	}
+}
+
+/* A refused host key, and messages out of place. */
+TEST(kex_order)
+{
+	static const struct {
+		const char *script;
+		int err;
+	} cases[] = {
+		/* The reply before any KEXINIT. */
+		{ "version\nexpect-version\npacket 1f00\n", -EPROTO },
+		/* NEWKEYS with no exchange running. */
+		{ "version\nexpect-version\nkex\npacket 15\n", -EPROTO },
+	};
+	struct tclient c;
+
+	CHECK_EQ(tclient_start(&c, peer_cmd("version\nexpect-version\n"
+					    "kex\n", true), true), 0);
+	c.host_key_ret = -EACCES;
+	CHECK_EQ(tclient_keyed(&c, 1, WAIT_MS), -EACCES);
+	CHECK_EQ(c.k.why, KEX_HOST_KEY_REFUSED);
+	tclient_stop(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		CHECK_EQ(tclient_start(&c, peer_cmd(cases[i].script, true),
+				       true), 0);
+		CHECK_EQ(tclient_keyed(&c, 2, WAIT_MS), cases[i].err);
+		tclient_stop(&c);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	char *slash = strrchr(argv[0], '/');
@@ -342,11 +457,17 @@ int main(int argc, char **argv)
 	snprintf(peer_path, sizeof(peer_path), "%.*smacssh-peer",
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 	signal(SIGPIPE, SIG_IGN);
+	if (crypto_init())
+		return EXIT_FAILURE;
 	RUN(exchange);
 	RUN(peer_expect);
 	RUN(bad_version);
 	RUN(bad_packet);
 	RUN(close_mid_packet);
+	RUN(kex);
+	RUN(kex_faults);
+	RUN(kex_order);
+	crypto_exit();
 
 	return test_result();
 }
