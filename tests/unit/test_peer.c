@@ -28,6 +28,15 @@
 /* Long enough for any test; the peer itself gives up after 20 s. */
 #define WAIT_MS		5000
 
+/* Seeds for a fixed host key: 32 bytes of ML-DSA, 32 of Ed25519. */
+#define SEED_HEX	"000102030405060708090a0b0c0d0e0f" \
+			"101112131415161718191a1b1c1d1e1f" \
+			"202122232425262728292a2b2c2d2e2f" \
+			"303132333435363738393a3b3c3d3e3f"
+
+/* hostkey gives the same key in each of these runs. */
+#define KEY_RUNS	2
+
 static char peer_path[4096];
 
 struct client {
@@ -387,6 +396,44 @@ TEST(kex)
 }
 
 /* Each fault the peer can put in its side of the exchange. */
+/* With hostkey, the peer's key is the same each time. */
+TEST(host_key)
+{
+	uint8_t priv[CRYPTO_SIG_PRIV_LEN], pub[CRYPTO_SIG_PUB_LEN];
+	struct crypto_sig_key *key;
+	const uint8_t *pl;
+	struct tclient c;
+	size_t len;
+
+	test_hex(SEED_HEX, priv, sizeof(priv));
+	CHECK_EQ(crypto_sig_key_new(&key, priv, sizeof(priv)), 0);
+	CHECK_EQ(crypto_sig_key_public(key, pub, sizeof(pub)), 0);
+	crypto_sig_key_free(key);
+	for (int i = 0; i < KEY_RUNS; i++) {
+		CHECK_EQ(tclient_start(&c, peer_cmd("version\nexpect-version\n"
+						    "hostkey " SEED_HEX "\n"
+						    "kex\nsleep 1000\n", false),
+				       true), 0);
+		CHECK_EQ(tclient_keyed(&c, 1, WAIT_MS), 0);
+		CHECK_MEM(c.host_pub, pub, sizeof(pub));
+		tclient_stop(&c);
+	}
+
+	/* Too short, or too late: the peer stops. */
+	CHECK_EQ(tclient_start(&c, peer_cmd("version\nexpect-version\n"
+					    "hostkey 0001\nkex\n", true),
+			       true), 0);
+	CHECK_EQ(tclient_keyed(&c, 1, WAIT_MS), -ECONNRESET);
+	tclient_stop(&c);
+	CHECK_EQ(tclient_start(&c, peer_cmd("version\nexpect-version\nkex\n"
+					    "hostkey " SEED_HEX "\n"
+					    "sleep 1000\n", true), true), 0);
+	CHECK_EQ(tclient_keyed(&c, 1, WAIT_MS), 0);
+	CHECK(memcmp(c.host_pub, pub, sizeof(pub)));
+	CHECK_EQ(tclient_next(&c, &pl, &len, WAIT_MS), -ECONNRESET);
+	tclient_stop(&c);
+}
+
 TEST(kex_faults)
 {
 	static const struct {
@@ -465,6 +512,7 @@ int main(int argc, char **argv)
 	RUN(bad_packet);
 	RUN(close_mid_packet);
 	RUN(kex);
+	RUN(host_key);
 	RUN(kex_faults);
 	RUN(kex_order);
 	crypto_exit();

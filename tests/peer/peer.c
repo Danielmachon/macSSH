@@ -17,6 +17,8 @@
  *	close		close the stream and end
  *	expect-version	read the other side's identification line
  *	expect N	read a packet; its message number must be N
+ *	hostkey HEX	use the host key with these 64 bytes of seeds
+ *			(ML-DSA then Ed25519), not a fresh one
  *	kex [FAULT]	run a key exchange as the server, with a fresh
  *			host key: the first, or a rekey. With a FAULT,
  *			our KEXINIT or reply is changed as it goes out:
@@ -459,6 +461,22 @@ static void run_kex(struct peer *pr, const char *arg)
 	}
 }
 
+/* Use the host key with the seeds in @arg, before the first kex. */
+static void set_host_key(struct peer *pr, const char *arg)
+{
+	struct buf priv;
+
+	if (pr->key)
+		die(2, pr, "hostkey given twice, or after the first kex");
+	buf_init(&priv, CRYPTO_SIG_PRIV_LEN);
+	parse_hex(pr, arg, &priv);
+	if (priv.len != CRYPTO_SIG_PRIV_LEN ||
+	    crypto_sig_key_new(&pr->key, priv.data, priv.len) ||
+	    kex_setup_server(&pr->k, &pr->p, &pr->v, pr->key))
+		die(2, pr, "bad host key");
+	buf_free(&priv);
+}
+
 /* Run one script line, @s, which is changed. */
 static void run_action(struct peer *pr, char *s)
 {
@@ -497,6 +515,8 @@ static void run_action(struct peer *pr, char *s)
 		expect_version(pr);
 	} else if (!strcmp(s, "expect")) {
 		expect_packet(pr, parse_number(pr, arg, &end));
+	} else if (!strcmp(s, "hostkey")) {
+		set_host_key(pr, arg);
 	} else if (!strcmp(s, "kex")) {
 		run_kex(pr, arg);
 	} else {
