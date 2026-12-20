@@ -4,6 +4,7 @@
 # make check           build and run the unit tests and macssh --selftest
 # make SAN=1 check     the same with AddressSanitizer and UBSan, in build-san/
 # make fuzz            build the fuzzers with clang and run each for FUZZ_TIME s
+# make interop         build OpenSSH under tests/ext/build and test against it
 # make checkpatch      run the kernel's checkpatch.pl on master..HEAD
 # make V=1             show the full commands
 
@@ -16,6 +17,9 @@ O	?= $(if $(filter 1,$(SAN)),build-san,build)
 FUZZ_CC		?= clang
 FUZZ_TIME	?= 60
 CHECKPATCH	?= checkpatch.pl
+
+# Where make interop builds the servers it tests against.
+EXT		:= tests/ext/build
 
 CFLAGS	?= -O2 -g
 
@@ -68,7 +72,7 @@ PEER		:= $(O)/tests/macssh-peer
 
 LIB := $(O)/libmacssh.a
 
-.PHONY: all check fuzz checkpatch clean
+.PHONY: all check fuzz interop checkpatch clean
 .DELETE_ON_ERROR:
 .SECONDARY:
 
@@ -126,6 +130,10 @@ fuzz: $(FUZZERS)
 			-artifact_prefix=$$f- $$f.corpus \
 			|| exit 1; \
 	done
+
+interop:
+	$(call quiet,EXT,$(EXT))
+	$(Q)tests/ext/openssh.sh $(EXT)
 
 # Kernel-only rules, wire bytes written as split strings in tests, and
 # OpenSSL's own CamelCase names.

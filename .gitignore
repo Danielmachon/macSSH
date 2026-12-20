@@ -1,2 +1,3 @@
 /build*/
 /.checkpatch-camelcase.*
+/tests/ext/build/
