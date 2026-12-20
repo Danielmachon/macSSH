@@ -375,8 +375,7 @@ out:
 	return err ? kex_fail(k, err, why) : 0;
 }
 
-/* Append a blob of string "ssh-mldsa44-ed25519" and string @data. */
-static int put_blob(struct buf *out, const uint8_t *data, size_t len)
+int kex_put_blob(struct buf *out, const uint8_t *data, size_t len)
 {
 	size_t start = out->len;
 	int err;
@@ -450,7 +449,7 @@ static int recv_init(struct kex *k, const uint8_t *payload, size_t len)
 	buf_init(&b, KEX_REPLY_LEN);
 	err = buf_put_u8(&b, SSH_MSG_KEX_HYBRID_REPLY);
 	if (!err)
-		err = put_blob(&b, k->host_pub, sizeof(k->host_pub));
+		err = kex_put_blob(&b, k->host_pub, sizeof(k->host_pub));
 	if (err)
 		goto out;
 	in = (struct kex_hash_input){
@@ -471,7 +470,7 @@ static int recv_init(struct kex *k, const uint8_t *payload, size_t len)
 	if (!err)
 		err = buf_put_string(&b, s_reply, sizeof(s_reply));
 	if (!err)
-		err = put_blob(&b, sig, sizeof(sig));
+		err = kex_put_blob(&b, sig, sizeof(sig));
 	if (err)
 		goto out;
 	if (!k->done)
