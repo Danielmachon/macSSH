@@ -102,6 +102,14 @@ enum kex_refusal kex_choose(const struct kex_init *ki, bool first,
 enum kex_refusal kex_choose_server(const struct kex_init *ki, bool first,
 				   struct kex_algs *algs);
 
+/*
+ * Parse a host key or signature blob: string "ssh-mldsa44-ed25519" and
+ * a string of exactly @want bytes, which *@data is set to. -EBADMSG for
+ * anything else.
+ */
+int kex_parse_blob(const uint8_t *blob, size_t blob_len, size_t want,
+		   const uint8_t **data);
+
 /* The exchange hash H and the session ID are SHA-256 digests. */
 #define KEX_HASH_LEN	CRYPTO_SHA256_LEN
 

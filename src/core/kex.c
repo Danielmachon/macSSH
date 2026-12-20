@@ -209,9 +209,8 @@ static int recv_kexinit(struct kex *k, const uint8_t *payload, size_t len)
 	return 0;
 }
 
-/* A blob of string "ssh-mldsa44-ed25519" and a string of @want bytes. */
-static int parse_blob(const uint8_t *blob, size_t blob_len, size_t want,
-		      const uint8_t **data)
+int kex_parse_blob(const uint8_t *blob, size_t blob_len, size_t want,
+		   const uint8_t **data)
 {
 	const uint8_t *name;
 	size_t name_len, len;
@@ -260,12 +259,13 @@ static int parse_reply(const uint8_t *payload, size_t len,
 		err = rd_end(&r);
 	if (err)
 		return err;
-	err = parse_blob(rp->k_s, rp->k_s_len, CRYPTO_SIG_PUB_LEN, &rp->pub);
+	err = kex_parse_blob(rp->k_s, rp->k_s_len, CRYPTO_SIG_PUB_LEN,
+			     &rp->pub);
 	if (err) {
 		*why = KEX_BAD_HOST_KEY;
 		return err;
 	}
-	err = parse_blob(sig_blob, sig_blob_len, CRYPTO_SIG_LEN, &rp->sig);
+	err = kex_parse_blob(sig_blob, sig_blob_len, CRYPTO_SIG_LEN, &rp->sig);
 	if (err)
 		*why = KEX_BAD_SIGNATURE;
 
