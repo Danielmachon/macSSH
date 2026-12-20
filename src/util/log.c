@@ -6,6 +6,13 @@
 
 #include "util/log.h"
 
+/* Longer messages are cut and end in LOG_CUT. */
+#define LOG_LINE_MAX	1024
+#define LOG_CUT		"..."
+/* A byte that is not shown as itself is \xNN. */
+#define LOG_ESC_LEN	4
+#define LOG_PROGRAM	"macssh: "
+
 /* Process-wide setting, not session state. */
 static enum log_level log_level = LOG_INFO;
 
@@ -29,9 +36,6 @@ enum log_level log_get_level(void)
 	return log_level;
 }
 
-/* Longer messages are cut and end in "...". */
-#define LOG_LINE_MAX	1024
-
 /*
  * Messages will carry text from servers, so every byte that is not
  * printable ASCII, and the backslash, is written as \xNN. A server
@@ -39,20 +43,16 @@ enum log_level log_get_level(void)
  */
 static size_t log_escape(char *out, const char *in)
 {
-	static const char hex[] = "0123456789abcdef";
 	size_t n = 0;
 
 	for (; *in; in++) {
 		unsigned char c = *in;
 
-		if (c >= 0x20 && c < 0x7f && c != '\\') {
+		if (c >= ' ' && c <= '~' && c != '\\') {
 			out[n++] = c;
 			continue;
 		}
-		out[n++] = '\\';
-		out[n++] = 'x';
-		out[n++] = hex[c >> 4];
-		out[n++] = hex[c & 0xf];
+		n += snprintf(out + n, LOG_ESC_LEN + 1, "\\x%02x", c);
 	}
 
 	return n;
@@ -60,7 +60,9 @@ static size_t log_escape(char *out, const char *in)
 
 void log_msg(enum log_level level, const char *fmt, ...)
 {
-	char msg[LOG_LINE_MAX], line[4 * LOG_LINE_MAX + 8];
+	/* Each byte escaped, then the cut mark, a newline and a NUL. */
+	char msg[LOG_LINE_MAX];
+	char line[LOG_ESC_LEN * LOG_LINE_MAX + sizeof(LOG_CUT) + 1];
 	va_list ap;
 	size_t n;
 	int len;
@@ -79,11 +81,11 @@ void log_msg(enum log_level level, const char *fmt, ...)
 
 	n = log_escape(line, msg);
 	if (len >= (int)sizeof(msg)) {
-		memcpy(line + n, "...", 3);
-		n += 3;
+		memcpy(line + n, LOG_CUT, strlen(LOG_CUT));
+		n += strlen(LOG_CUT);
 	}
 	line[n++] = '\n';
 	line[n] = '\0';
 
-	fprintf(stderr, "macssh: %s%s", log_prefix[level], line);
+	fprintf(stderr, LOG_PROGRAM "%s%s", log_prefix[level], line);
 }

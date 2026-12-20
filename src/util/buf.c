@@ -7,6 +7,11 @@
 #include "util/buf.h"
 #include "util/mem.h"
 
+/* What a buffer first holds, before it doubles. */
+#define BUF_FIRST_CAP	256
+/* An mpint's top bit is its sign (RFC 4251 section 5). */
+#define MPINT_SIGN	0x80
+
 static uint32_t get_be32(const uint8_t *p)
 {
 	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
@@ -73,7 +78,7 @@ int rd_u32(struct rd *r, uint32_t *v)
 	const uint8_t *p;
 	int ret;
 
-	ret = rd_bytes(r, 4, &p);
+	ret = rd_bytes(r, BUF_U32_LEN, &p);
 	if (ret)
 		return ret;
 
@@ -87,11 +92,11 @@ int rd_u64(struct rd *r, uint64_t *v)
 	const uint8_t *p;
 	int ret;
 
-	ret = rd_bytes(r, 8, &p);
+	ret = rd_bytes(r, BUF_U64_LEN, &p);
 	if (ret)
 		return ret;
 
-	*v = (uint64_t)get_be32(p) << 32 | get_be32(p + 4);
+	*v = (uint64_t)get_be32(p) << 32 | get_be32(p + BUF_U32_LEN);
 
 	return 0;
 }
@@ -128,7 +133,7 @@ static bool name_valid(const uint8_t *s, size_t len)
 		return false;
 
 	for (size_t i = 0; i < len; i++) {
-		if (s[i] <= ' ' || s[i] >= 0x7f || s[i] == ',')
+		if (s[i] <= ' ' || s[i] > '~' || s[i] == ',')
 			return false;
 		if (s[i] == '@')
 			at++;
@@ -223,10 +228,10 @@ int rd_mpint(struct rd *r, const uint8_t **p, size_t *len)
 		return ret;
 
 	if (n) {
-		if (s[0] & 0x80)
+		if (s[0] & MPINT_SIGN)
 			return -EBADMSG;
 		if (s[0] == 0) {
-			if (n == 1 || !(s[1] & 0x80))
+			if (n == 1 || !(s[1] & MPINT_SIGN))
 				return -EBADMSG;
 			s++;
 			n--;
@@ -269,7 +274,7 @@ void buf_free(struct buf *b)
 /* Grow to hold @need bytes. realloc() is avoided so old copies are wiped. */
 static int buf_grow(struct buf *b, size_t need)
 {
-	size_t cap = b->cap ? b->cap : 256;
+	size_t cap = b->cap ? b->cap : BUF_FIRST_CAP;
 	uint8_t *data;
 
 	if (need <= b->cap)
@@ -372,21 +377,21 @@ int buf_put_bool(struct buf *b, bool v)
 
 int buf_put_u32(struct buf *b, uint32_t v)
 {
-	uint8_t p[4];
+	uint8_t p[BUF_U32_LEN];
 
 	put_be32(p, v);
 
-	return buf_put_bytes(b, p, 4);
+	return buf_put_bytes(b, p, sizeof(p));
 }
 
 int buf_put_u64(struct buf *b, uint64_t v)
 {
-	uint8_t p[8];
+	uint8_t p[BUF_U64_LEN];
 
 	put_be32(p, v >> 32);
-	put_be32(p + 4, v);
+	put_be32(p + BUF_U32_LEN, v);
 
-	return buf_put_bytes(b, p, 8);
+	return buf_put_bytes(b, p, sizeof(p));
 }
 
 int buf_put_string(struct buf *b, const void *p, size_t n)
@@ -395,20 +400,20 @@ int buf_put_string(struct buf *b, const void *p, size_t n)
 	size_t off;
 	int ret;
 
-	if (n > UINT32_MAX || n > SIZE_MAX - 4)
+	if (n > UINT32_MAX || n > SIZE_MAX - BUF_U32_LEN)
 		return -EMSGSIZE;
 	ret = buf_offset_of(b, p, n, &off);
 	if (ret)
 		return ret;
 
-	ret = buf_reserve(b, n + 4, &dst);
+	ret = buf_reserve(b, n + BUF_U32_LEN, &dst);
 	if (ret)
 		return ret;
 	p = buf_rebase(b, p, off);
 
 	put_be32(dst, n);
 	if (n)
-		memcpy(dst + 4, p, n);
+		memcpy(dst + BUF_U32_LEN, p, n);
 
 	return 0;
 }
@@ -430,31 +435,31 @@ int buf_put_mpint(struct buf *b, const uint8_t *be, size_t n)
 		n--;
 	}
 
-	pad = n && (be[0] & 0x80);
-	if (n > UINT32_MAX - pad || n > SIZE_MAX - 4 - pad)
+	pad = n && (be[0] & MPINT_SIGN);
+	if (n > UINT32_MAX - pad || n > SIZE_MAX - BUF_U32_LEN - pad)
 		return -EMSGSIZE;
 	total = n + pad;
 
 	ret = buf_offset_of(b, be, n, &off);
 	if (ret)
 		return ret;
-	ret = buf_reserve(b, total + 4, &dst);
+	ret = buf_reserve(b, total + BUF_U32_LEN, &dst);
 	if (ret)
 		return ret;
 	be = buf_rebase(b, be, off);
 
 	put_be32(dst, total);
 	if (pad)
-		dst[4] = 0;
+		dst[BUF_U32_LEN] = 0;
 	if (n)
-		memcpy(dst + 4 + pad, be, n);
+		memcpy(dst + BUF_U32_LEN + pad, be, n);
 
 	return 0;
 }
 
 int buf_set_u32(struct buf *b, size_t off, uint32_t v)
 {
-	if (b->len < 4 || off > b->len - 4)
+	if (b->len < BUF_U32_LEN || off > b->len - BUF_U32_LEN)
 		return -EINVAL;
 
 	put_be32(b->data + off, v);

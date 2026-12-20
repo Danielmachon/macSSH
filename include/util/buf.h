@@ -23,6 +23,9 @@
 
 /* RFC 4251 section 6: longest algorithm or method name. */
 #define SSH_NAME_MAX	64
+/* Bytes of a uint32 and a uint64, as are the length of a string. */
+#define BUF_U32_LEN	4
+#define BUF_U64_LEN	8
 
 struct rd {
 	const uint8_t *data;
