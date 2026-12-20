@@ -8,6 +8,10 @@
 
 #define IDENT_PREFIX	"SSH-"
 #define LOCAL_PREFIX	"SSH-2.0-"
+#define CRLF		"\r\n"
+/* The protoversions taken: 1.99 means 2.0 (RFC 4253 section 5.1). */
+#define PROTO_2		"2.0"
+#define PROTO_1_99	"1.99"
 
 /* Ours must fit, without being cut short. */
 _Static_assert(sizeof(LOCAL_PREFIX "macSSH_" MACSSH_VERSION) - 1 <=
@@ -32,11 +36,16 @@ int version_put(const struct version *v, struct buf *out)
 
 	err = buf_put_bytes(out, v->local, strlen(v->local));
 	if (!err)
-		err = buf_put_bytes(out, "\r\n", 2);
+		err = buf_put_bytes(out, CRLF, strlen(CRLF));
 	if (err)
 		out->len = len;
 
 	return err;
+}
+
+static bool equals(const uint8_t *p, size_t n, const char *s)
+{
+	return n == strlen(s) && !memcmp(p, s, n);
 }
 
 /*
@@ -53,15 +62,15 @@ static int parse_ident(struct version *v, const uint8_t *s, size_t n)
 	if (n > VERSION_LINE_MAX)
 		return -EMSGSIZE;
 	for (size_t i = 0; i < n; i++) {
-		if (s[i] < 0x20 || s[i] > 0x7e)
+		if (s[i] < ' ' || s[i] > '~')
 			return -EBADMSG;
 	}
 	dash = memchr(proto, '-', s + n - proto);
 	if (!dash)
 		return -EBADMSG;
 	proto_len = dash - proto;
-	if (!(proto_len == 3 && !memcmp(proto, "2.0", 3)) &&
-	    !(proto_len == 4 && !memcmp(proto, "1.99", 4)))
+	if (!equals(proto, proto_len, PROTO_2) &&
+	    !equals(proto, proto_len, PROTO_1_99))
 		return -EPROTONOSUPPORT;
 	sw = dash + 1;
 	for (sw_len = 0; sw + sw_len < s + n && sw[sw_len] != ' '; sw_len++)

@@ -21,6 +21,13 @@
 #define KEX_STRICT_C		"kex-strict-c"
 #define KEX_EXT_INFO_C		"ext-info-c"
 
+/* Our kex list in a first KEXINIT, either side's. */
+#define KEX_LIST_SIZE		sizeof(KEX_METHOD KEX_MARKERS_C)
+_Static_assert(sizeof(KEX_MARKERS_S) == sizeof(KEX_MARKERS_C),
+	       "both sides' markers fit in KEX_LIST_SIZE");
+/* Cipher, MAC, compression and language lists come one each way. */
+#define DIRECTIONS		2
+
 static const struct {
 	const char *name;
 	enum crypto_aead_alg alg;
@@ -28,6 +35,9 @@ static const struct {
 	{ KEX_AES256_GCM, CRYPTO_AES256_GCM },
 	{ KEX_CHACHA20, CRYPTO_CHACHA20_POLY1305 },
 };
+
+/* Every cipher name, with commas and a NUL. */
+#define CIPHER_LIST_SIZE	(ARRAY_SIZE(ciphers) * (SSH_NAME_MAX + 1))
 
 static const char *const refusals[] = {
 	[KEX_OK] = "agreed",
@@ -55,7 +65,7 @@ const char *kex_refusal_str(enum kex_refusal why)
 /* Our cipher list, the same each way. */
 static int put_ciphers(struct buf *out)
 {
-	char list[64] = "";
+	char list[CIPHER_LIST_SIZE] = "";
 
 	for (size_t i = 0; i < ARRAY_SIZE(ciphers); i++) {
 		if (i)
@@ -69,7 +79,7 @@ static int put_ciphers(struct buf *out)
 int kex_put_kexinit(struct buf *out, bool first, bool server)
 {
 	const char *markers = server ? KEX_MARKERS_S : KEX_MARKERS_C;
-	char kex[128];
+	char kex[KEX_LIST_SIZE];
 	size_t start = out->len;
 	uint8_t *cookie;
 	int err;
@@ -85,14 +95,14 @@ int kex_put_kexinit(struct buf *out, bool first, bool server)
 		err = buf_put_cstring(out, kex);
 	if (!err)
 		err = buf_put_cstring(out, KEX_HOST_KEY_ALG);
-	for (int i = 0; i < 2 && !err; i++)
+	for (int i = 0; i < DIRECTIONS && !err; i++)
 		err = put_ciphers(out);
 	/* Both ciphers carry their own MAC, so none is offered. */
-	for (int i = 0; i < 2 && !err; i++)
+	for (int i = 0; i < DIRECTIONS && !err; i++)
 		err = buf_put_cstring(out, "");
-	for (int i = 0; i < 2 && !err; i++)
+	for (int i = 0; i < DIRECTIONS && !err; i++)
 		err = buf_put_cstring(out, "none");
-	for (int i = 0; i < 2 && !err; i++)
+	for (int i = 0; i < DIRECTIONS && !err; i++)
 		err = buf_put_cstring(out, "");
 	if (!err)
 		err = buf_put_bool(out, false);
