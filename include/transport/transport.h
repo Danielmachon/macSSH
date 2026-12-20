@@ -22,6 +22,8 @@
 
 /* The most descriptors one transport asks to poll. */
 #define TRANSPORT_POLLFDS_MAX	2
+/* What transport_desc() can hold. */
+#define TRANSPORT_DESC_MAX	128
 
 struct transport;
 
@@ -49,7 +51,7 @@ struct transport {
 	const struct transport_ops *ops;
 	enum transport_state state;
 	/* What it is connected to, for messages. */
-	char desc[128];
+	char desc[TRANSPORT_DESC_MAX];
 };
 
 /*

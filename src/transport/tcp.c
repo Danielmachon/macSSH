@@ -14,6 +14,11 @@
 
 #include "internal.h"
 
+#define MS_PER_SEC	1000
+#define NS_PER_MS	1000000
+/* A numeric IPv6 address with its scope fits. */
+#define ADDR_MAX	64
+
 struct tcp_transport {
 	struct transport t;
 	struct fdio io;
@@ -38,7 +43,7 @@ static uint64_t now_ms(void)
 	if (clock_gettime(CLOCK_MONOTONIC, &ts))
 		return 0;
 
-	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+	return (uint64_t)ts.tv_sec * MS_PER_SEC + ts.tv_nsec / NS_PER_MS;
 }
 
 static void tcp_drop_socket(struct tcp_transport *tt)
@@ -48,9 +53,6 @@ static void tcp_drop_socket(struct tcp_transport *tt)
 	tt->io.in = -1;
 	tt->io.out = -1;
 }
-
-/* A numeric IPv6 address with its scope fits. */
-#define ADDR_MAX	64
 
 /* Name the host, and the address being tried, for messages. */
 static void tcp_describe(struct tcp_transport *tt, const struct tcp_addr *a)

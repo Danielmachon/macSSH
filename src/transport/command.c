@@ -27,6 +27,11 @@ extern char **environ;
 #define MS_PER_SEC		1000
 #define NS_PER_MS		1000000
 
+/* Signals the program must get with their default action. */
+static const int default_signals[] = {
+	SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD,
+};
+
 struct command_transport {
 	struct transport t;
 	struct fdio io;
@@ -38,11 +43,6 @@ static struct command_transport *to_cmd(const struct transport *t)
 {
 	return (struct command_transport *)t;
 }
-
-/* Signals the program must get with their default action. */
-static const int default_signals[] = {
-	SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD,
-};
 
 /*
  * Run /bin/sh -c "exec command" with stdin and stdout on @fd, so that

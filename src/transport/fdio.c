@@ -8,6 +8,10 @@
 
 #include "internal.h"
 
+/* Separate input and output: one pollfd each. */
+#define FDIO_FDS	2
+_Static_assert(FDIO_FDS <= TRANSPORT_POLLFDS_MAX, "fdio polls too many");
+
 /* Set O_NONBLOCK on @fd, noting in @was_blocking if it was clear. */
 static int set_nonblock(int fd, bool *was_blocking)
 {
@@ -104,7 +108,7 @@ int fdio_pollfds(const struct fdio *io, bool want_write,
 		fds[0] = (struct pollfd){ io->in, POLLIN | out_events, 0 };
 		return 1;
 	}
-	if (max < 2)
+	if (max < FDIO_FDS)
 		return -EINVAL;
 	/*
 	 * An idle output is not polled at all: poll reports POLLERR on a
@@ -113,7 +117,7 @@ int fdio_pollfds(const struct fdio *io, bool want_write,
 	fds[0] = (struct pollfd){ io->in, POLLIN, 0 };
 	fds[1] = (struct pollfd){ want_write ? io->out : -1, POLLOUT, 0 };
 
-	return 2;
+	return FDIO_FDS;
 }
 
 int fdio_check(const struct pollfd *fds, size_t n)
