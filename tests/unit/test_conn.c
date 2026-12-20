@@ -277,8 +277,14 @@ TEST(refused)
 	CHECK_EQ(r.err, -EPERM);
 	CHECK_EQ(r.c.key, CONN_KEY_REFUSED);
 	CHECK_EQ(r.c.k.why, KEX_HOST_KEY_REFUSED);
+	CHECK(conn_refused(&r.c, r.err));
 	check_said(fp);
 	check_said("StrictHostKeyChecking yes refuses unknown hosts");
+	/* Only with a reason from the exchange. */
+	r.c.k.why = KEX_OK;
+	CHECK(!conn_refused(&r.c, r.err));
+	r.c.k.why = KEX_HOST_KEY_REFUSED;
+	CHECK(!conn_refused(&r.c, -EBADMSG));
 	done(&r);
 	run(&r, KEXED, NULL, false);
 	CHECK_EQ(r.err, -EPERM);

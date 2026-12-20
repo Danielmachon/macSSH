@@ -2,17 +2,79 @@
 
 #include <errno.h>
 #include <getopt.h>
+#include <limits.h>
+#include <pwd.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include "client/config.h"
+#include "client/conn.h"
+#include "client/explain.h"
+#include "client/knownhosts.h"
+#include "client/prompt.h"
 #include "crypto/crypto.h"
 #include "util/log.h"
 
+/* As OpenSSH, 255 for macssh's own failures; 1 is a refusal. */
+#define EXIT_REACHED	0
+#define EXIT_REFUSED	1
+#define EXIT_ERROR	255
+/*
+ * Options in order; getopt says nothing, so that our messages have our
+ * prefix, and gives ':' for one that lacks its argument.
+ */
+#define SHORT_OPTS	"+:F:hl:o:p:qvV"
+#define DECIMAL		10
+#define URI_PREFIX	"ssh://"
+/* The configuration, under $XDG_CONFIG_HOME or else ~/.config. */
+#define CONFIG_HOME	".config"
+#define CONFIG_FILE	"macssh/config"
+#define SSH_DIR		".ssh"
+/* "Port " and a port number. */
+#define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
+
+enum {
+	OPT_SELFTEST = UCHAR_MAX + 1,
+	OPT_PROBE,
+};
+
+static const struct option long_opts[] = {
+	{ "help", no_argument, NULL, 'h' },
+	{ "version", no_argument, NULL, 'V' },
+	{ "selftest", no_argument, NULL, OPT_SELFTEST },
+	{ "probe", no_argument, NULL, OPT_PROBE },
+	{ 0 }
+};
+
+/* An -o option, or -p. */
+struct opt {
+	const char *text;
+	unsigned short port;	/* -p's, if not 0 */
+};
+
+/* What the command line asks for. */
+struct args {
+	bool help, version, selftest, probe;
+	int level;		/* an enum log_level, -1 if not given */
+	const char *config;	/* -F, NULL for the default file */
+	const char *user;	/* -l or user@, whichever came first */
+	char *host;
+	char **command;		/* NULL-terminated, maybe empty */
+	/* -o and -p, in their order, the first value of each counting. */
+	struct opt *opts;
+	size_t n_opts;
+};
+
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-h] [-V] [--selftest]\n");
+	fprintf(f, "usage: macssh [-qv] [-F file] [-l user] [-o option] "
+		"[-p port] [--probe] [user@]host [command]\n"
+		"       macssh [-h] [-V] [--selftest]\n");
 }
 
 /* What went wrong in a self-test: -EDOM is a wrong answer. */
@@ -101,37 +163,324 @@ static int run_selftest(void)
 	return err ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
-int main(int argc, char **argv)
+/* Keep -p @s as a Port option, if it is a port number. */
+static int add_port(struct args *a, const char *s)
 {
-	enum { OPT_SELFTEST = 0x100 };
-	static const struct option opts[] = {
-		{ "help", no_argument, NULL, 'h' },
-		{ "version", no_argument, NULL, 'V' },
-		{ "selftest", no_argument, NULL, OPT_SELFTEST },
-		{ 0 }
-	};
+	char *end;
+	unsigned long port;
+
+	errno = 0;
+	port = strtoul(s, &end, DECIMAL);
+	if (*s < '0' || *s > '9' || *end || errno || !port ||
+	    port > CONFIG_PORT_MAX) {
+		log_err("bad port '%s'", s);
+		return -EINVAL;
+	}
+	a->opts[a->n_opts++].port = port;
+
+	return 0;
+}
+
+/* Take the options from @argv[1] on: the index of the first other. */
+static int parse_opts(int argc, char **argv, struct args *a)
+{
 	int c;
 
-	while ((c = getopt_long(argc, argv, "hV", opts, NULL)) != -1) {
+	/* From the start: this is also run on what follows the host. */
+	optind = 0;
+	while ((c = getopt_long(argc, argv, SHORT_OPTS, long_opts, NULL)) !=
+	       -1) {
 		switch (c) {
+		case 'F':
+			a->config = optarg;
+			break;
 		case 'h':
-			print_usage(stdout);
-			return EXIT_SUCCESS;
+			a->help = true;
+			break;
+		case 'l':
+			if (!a->user)
+				a->user = optarg;
+			break;
+		case 'o':
+			a->opts[a->n_opts++].text = optarg;
+			break;
+		case 'p':
+			if (add_port(a, optarg))
+				return -EINVAL;
+			break;
+		case 'q':
+			a->level = LOG_ERR;
+			break;
+		case 'v':
+			if (a->level < LOG_DEBUG)
+				a->level = LOG_DEBUG;
+			else
+				a->level = LOG_TRACE;
+			break;
 		case 'V':
-			printf("macssh %s\n", MACSSH_VERSION);
-			return EXIT_SUCCESS;
+			a->version = true;
+			break;
 		case OPT_SELFTEST:
-			return run_selftest();
+			a->selftest = true;
+			break;
+		case OPT_PROBE:
+			a->probe = true;
+			break;
+		case ':':
+			log_err("option -%c needs an argument", optopt);
+			return -EINVAL;
 		default:
-			print_usage(stderr);
-			return EXIT_FAILURE;
+			/*
+			 * A short one getopt does not know is in optopt,
+			 * negative past 127 where char is signed; for a
+			 * long one, optind has gone past it.
+			 */
+			if (optopt && optopt <= UCHAR_MAX &&
+			    !strchr(SHORT_OPTS, optopt))
+				log_err("unknown option -%c", optopt);
+			else
+				log_err("unknown option %s", argv[optind - 1]);
+			return -EINVAL;
 		}
 	}
 
-	if (crypto_start())
-		return EXIT_FAILURE;
-	crypto_exit();
-	print_usage(stderr);
+	return optind;
+}
 
-	return EXIT_FAILURE;
+/*
+ * As OpenSSH takes them: options, [user@]host, more options unless
+ * "--" came before the host, and the command.
+ */
+static int parse_args(int argc, char **argv, struct args *a)
+{
+	int i = parse_opts(argc, argv, a);
+	bool ended;
+	char *at;
+
+	if (i < 0)
+		return i;
+	if (a->help || a->version || a->selftest)
+		return 0;
+	if (i == argc)
+		return -EINVAL;
+	ended = !strcmp(argv[i - 1], "--");
+	a->host = argv[i];
+	if (!strncmp(a->host, URI_PREFIX, strlen(URI_PREFIX))) {
+		log_err("%s: ssh:// URIs are not taken; give [user@]host, and "
+			"-p for the port", a->host);
+		return -EINVAL;
+	}
+	at = strrchr(a->host, '@');
+	if (at == a->host)
+		return -EINVAL;
+	if (at) {
+		*at = '\0';
+		if (!a->user)
+			a->user = a->host;
+		a->host = at + 1;
+	}
+	if (!*a->host)
+		return -EINVAL;
+	if (!ended && i + 1 < argc) {
+		/* Messages name argv[0]: macssh, not the host. */
+		char *host = argv[i];
+		int n;
+
+		argv[i] = argv[0];
+		n = parse_opts(argc - i, argv + i, a);
+		argv[i] = host;
+		if (n < 0)
+			return n;
+		i += n - 1;
+	}
+	a->command = argv + i + 1;
+	if (a->probe && *a->command) {
+		log_err("--probe runs no command");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/* Say what is wrong with the configuration, after @err. */
+static void say_config_error(const struct config *cfg, int err,
+			     const char *opt)
+{
+	if (err != -EINVAL || !cfg->err[0])
+		log_err("%s", strerror(-err));
+	else if (opt)
+		log_err("-o %s: %s", opt, cfg->err);
+	else
+		log_err("%s", cfg->err);
+}
+
+/*
+ * The user's home directory and login name. $HOME is the user's to
+ * set, as for git, if it is theirs: under sudo -E it is another user's,
+ * and their known_hosts must not be written as root. Otherwise it is
+ * the home OpenSSH takes, the password file's.
+ */
+static int find_user(const char **home, const char **login)
+{
+	struct passwd *pw = getpwuid(getuid());
+	struct stat st;
+
+	if (!pw) {
+		log_err("no user exists for uid %lu", (unsigned long)getuid());
+		return -ENOENT;
+	}
+	*login = pw->pw_name;
+	*home = getenv("HOME");
+	if (!*home || **home != '/' || stat(*home, &st) ||
+	    st.st_uid != getuid())
+		*home = pw->pw_dir;
+
+	return 0;
+}
+
+/* -F, else $XDG_CONFIG_HOME/macssh/config or ~/.config/macssh/config. */
+static int read_config(struct config *cfg, const struct args *a,
+		       const char *home)
+{
+	const char *xdg = getenv("XDG_CONFIG_HOME");
+	char path[PATH_MAX];
+	int n;
+
+	if (a->config && !strcmp(a->config, "none"))
+		return 0;
+	if (a->config)
+		return config_read(cfg, a->config, a->host, true);
+	/* A relative one is to be ignored, says the XDG spec. */
+	if (xdg && *xdg == '/')
+		n = snprintf(path, sizeof(path), "%s/%s", xdg, CONFIG_FILE);
+	else
+		n = snprintf(path, sizeof(path), "%s/%s/%s", home, CONFIG_HOME,
+			     CONFIG_FILE);
+	if (n < 0 || (size_t)n >= sizeof(path))
+		return -ENAMETOOLONG;
+
+	return config_read(cfg, path, a->host, false);
+}
+
+static int setup(struct config *cfg, const struct args *a, const char *home,
+		 const char *login)
+{
+	int err;
+
+	for (size_t i = 0; i < a->n_opts; i++) {
+		const char *text = a->opts[i].text;
+		char port[PORT_OPT_SIZE];
+
+		if (a->opts[i].port) {
+			snprintf(port, sizeof(port), "Port %hu",
+				 a->opts[i].port);
+			text = port;
+		}
+		err = config_option(cfg, text);
+		if (err) {
+			say_config_error(cfg, err, text);
+			return err;
+		}
+	}
+	err = read_config(cfg, a, home);
+	if (!err)
+		err = config_finish(cfg, a->host, a->user, home, login);
+	if (err)
+		say_config_error(cfg, err, NULL);
+
+	return err;
+}
+
+/* Print the known_hosts line for the key the server proved it holds. */
+static int print_line(const struct conn *c)
+{
+	char line[KH_ENTRY_MAX];
+	int err = kh_entry(line, c->name, c->host_pub,
+			   c->cfg->hash_known_hosts);
+
+	if (!err && (printf("%s\n", line) < 0 || fflush(stdout)))
+		err = -EIO;
+	if (err)
+		log_err("cannot print the known_hosts line: %s",
+			strerror(-err));
+
+	return err;
+}
+
+/* Connect as @a asks, and say what came of it. Returns the exit code. */
+static int run(const struct args *a)
+{
+	struct conn_opts o = { .probe = a->probe, .tty = PROMPT_TTY };
+	char ssh_dir[PATH_MAX];
+	const char *home, *login;
+	struct config cfg;
+	struct conn c;
+	int err, n, ret = EXIT_ERROR;
+
+	config_init(&cfg);
+	if (find_user(&home, &login))
+		goto out;
+	n = snprintf(ssh_dir, sizeof(ssh_dir), "%s/%s", home, SSH_DIR);
+	if (n < 0 || (size_t)n >= sizeof(ssh_dir)) {
+		log_err("%s: %s", home, strerror(ENAMETOOLONG));
+		goto out;
+	}
+	o.ssh_dir = ssh_dir;
+	if (setup(&cfg, a, home, login))
+		goto out;
+	if (a->level < 0)
+		log_set_level(cfg.log_level);
+	err = conn_open(&c, &cfg, &o);
+	if (!err)
+		err = conn_keyed(&c);
+	if (err) {
+		conn_explain(&c, err);
+		if (conn_refused(&c, err))
+			ret = EXIT_REFUSED;
+	} else {
+		conn_verdict(&c);
+		if (!a->probe)
+			log_err("login is not implemented yet");
+		else if (!print_line(&c))
+			ret = EXIT_REACHED;
+	}
+	conn_close(&c);
+out:
+	config_free(&cfg);
+
+	return ret;
+}
+
+int main(int argc, char **argv)
+{
+	struct args a = { .level = -1 };
+	int ret = EXIT_ERROR;
+
+	/* No more options than arguments. */
+	a.opts = calloc(argc, sizeof(*a.opts));
+	if (!a.opts) {
+		log_err("%s", strerror(ENOMEM));
+		return EXIT_ERROR;
+	}
+	if (parse_args(argc, argv, &a)) {
+		print_usage(stderr);
+	} else if (a.help) {
+		print_usage(stdout);
+		ret = EXIT_SUCCESS;
+	} else if (a.version) {
+		printf("macssh %s\n", MACSSH_VERSION);
+		ret = EXIT_SUCCESS;
+	} else if (a.selftest) {
+		ret = run_selftest();
+	} else {
+		if (a.level >= 0)
+			log_set_level(a.level);
+		if (!crypto_start()) {
+			ret = run(&a);
+			crypto_exit();
+		}
+	}
+	free(a.opts);
+
+	return ret;
 }

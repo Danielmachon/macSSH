@@ -76,6 +76,12 @@ int conn_open(struct conn *c, const struct config *cfg,
  */
 int conn_keyed(struct conn *c);
 
+/*
+ * Whether @err from conn_keyed() is a refusal: the server lacks what
+ * macSSH needs, or its host key is not taken.
+ */
+bool conn_refused(const struct conn *c, int err);
+
 /* Say goodbye to the server if keys are set, then close and free. */
 void conn_close(struct conn *c);
 

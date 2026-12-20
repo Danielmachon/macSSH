@@ -419,6 +419,12 @@ int conn_keyed(struct conn *c)
 	}
 }
 
+/* A local -EPERM, such as a firewall's, is no refusal. */
+bool conn_refused(const struct conn *c, int err)
+{
+	return err == -EPERM && c->k.why != KEX_OK;
+}
+
 /* Send DISCONNECT with @code, and give it a moment to go out. */
 static void say_goodbye(struct conn *c, uint32_t code)
 {
