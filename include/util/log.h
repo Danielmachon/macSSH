@@ -2,6 +2,11 @@
 #ifndef MACSSH_UTIL_LOG_H
 #define MACSSH_UTIL_LOG_H
 
+#include <stddef.h>
+
+/* A byte that is not shown as itself is \xNN. */
+#define LOG_ESC_LEN	4
+
 enum log_level {
 	LOG_ERR,
 	LOG_WARN,
@@ -20,6 +25,12 @@ enum log_level log_get_level(void);
  */
 void log_msg(enum log_level level, const char *fmt, ...)
 	__attribute__((format(printf, 2, 3)));
+
+/*
+ * Put @c at @out as messages show it, with a NUL after it: itself if it
+ * is printable ASCII but the backslash, else \xNN. Returns its length.
+ */
+size_t log_escape_char(char out[LOG_ESC_LEN + 1], unsigned char c);
 
 #define log_err(...)	log_msg(LOG_ERR, __VA_ARGS__)
 #define log_warn(...)	log_msg(LOG_WARN, __VA_ARGS__)

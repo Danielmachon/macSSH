@@ -10,11 +10,10 @@
 #include <unistd.h>
 
 #include "client/prompt.h"
+#include "util/log.h"
 
 /* Longer lines are cut, as in log messages. */
 #define PROMPT_LINE_MAX		1024
-/* A byte shown as \xNN takes four. */
-#define PROMPT_ESC_LEN		4
 /* The longest answer taken, as OpenSSH reads at most 1023 bytes. */
 #define PROMPT_ANSWER_MAX	1024
 /* Taken off both ends of an answer. */
@@ -39,23 +38,10 @@ static int write_all(int fd, const char *s, size_t len)
 	return 0;
 }
 
-/* Put @c at @out as it is shown, with a NUL after it: its length. */
-static size_t escape(char *out, unsigned char c)
-{
-	if (c >= ' ' && c <= '~' && c != '\\') {
-		out[0] = c;
-		out[1] = '\0';
-		return 1;
-	}
-	snprintf(out, PROMPT_ESC_LEN + 1, "\\x%02x", c);
-
-	return PROMPT_ESC_LEN;
-}
-
 int prompt_say(int fd, const char *fmt, ...)
 {
 	/* Each byte of text but its NUL shown, then a newline and a NUL. */
-	char text[PROMPT_LINE_MAX], line[PROMPT_ESC_LEN * PROMPT_LINE_MAX];
+	char text[PROMPT_LINE_MAX], line[LOG_ESC_LEN * PROMPT_LINE_MAX];
 	va_list ap;
 	size_t n = 0;
 	int len;
@@ -66,7 +52,7 @@ int prompt_say(int fd, const char *fmt, ...)
 	if (len < 0)
 		return -EINVAL;
 	for (const char *p = text; *p; p++)
-		n += escape(line + n, *p);
+		n += log_escape_char(line + n, *p);
 	line[n++] = '\n';
 
 	return write_all(fd, line, n);

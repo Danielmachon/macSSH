@@ -9,8 +9,6 @@
 /* Longer messages are cut and end in LOG_CUT. */
 #define LOG_LINE_MAX	1024
 #define LOG_CUT		"..."
-/* A byte that is not shown as itself is \xNN. */
-#define LOG_ESC_LEN	4
 #define LOG_PROGRAM	"macssh: "
 
 /* Process-wide setting, not session state. */
@@ -41,19 +39,24 @@ enum log_level log_get_level(void)
  * printable ASCII, and the backslash, is written as \xNN. A server
  * cannot send terminal control sequences or fake extra lines.
  */
+size_t log_escape_char(char out[LOG_ESC_LEN + 1], unsigned char c)
+{
+	if (c >= ' ' && c <= '~' && c != '\\') {
+		out[0] = c;
+		out[1] = '\0';
+		return 1;
+	}
+	snprintf(out, LOG_ESC_LEN + 1, "\\x%02x", c);
+
+	return LOG_ESC_LEN;
+}
+
 static size_t log_escape(char *out, const char *in)
 {
 	size_t n = 0;
 
-	for (; *in; in++) {
-		unsigned char c = *in;
-
-		if (c >= ' ' && c <= '~' && c != '\\') {
-			out[n++] = c;
-			continue;
-		}
-		n += snprintf(out + n, LOG_ESC_LEN + 1, "\\x%02x", c);
-	}
+	for (; *in; in++)
+		n += log_escape_char(out + n, *in);
 
 	return n;
 }
