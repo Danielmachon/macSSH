@@ -99,15 +99,14 @@ static int mlkem_key(const uint8_t *seed, const uint8_t *dk, EVP_PKEY **pkp,
 				  OSSL_PKEY_PARAM_PRIV_KEY;
 	size_t key_len = seed ? CRYPTO_KEM_MLKEM_SEED_LEN : MLKEM_DK_LEN;
 	const uint8_t *key = seed ? seed : dk;
-	OSSL_PARAM params[2];
+	OSSL_PARAM params[] = {
+		OSSL_PARAM_octet_string(name, (void *)key, key_len),
+		OSSL_PARAM_END
+	};
 	EVP_PKEY_CTX *ctx;
 	EVP_PKEY *pk = NULL;
 	size_t len = 0;
 	int err = -EIO;
-
-	params[0] = OSSL_PARAM_construct_octet_string(name, (void *)key,
-						      key_len);
-	params[1] = OSSL_PARAM_construct_end();
 
 	ctx = EVP_PKEY_CTX_new_from_name(crypto_libctx(), "ML-KEM-768", NULL);
 	if (!ctx)

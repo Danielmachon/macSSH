@@ -11,9 +11,20 @@
 #include "internal.h"
 #include "util/mem.h"
 
-#if OPENSSL_VERSION_NUMBER < 0x30500000L
+/* OPENSSL_VERSION_NUMBER of 3.5.0, the first with ML-KEM and ML-DSA. */
+#define OPENSSL_MIN	0x30500000UL
+
+#if OPENSSL_VERSION_NUMBER < OPENSSL_MIN
 #error "OpenSSL 3.5 or newer is required"
 #endif
+
+/* Key types the default provider must offer. */
+static const char *const key_types[] = {
+	"ML-KEM-768",
+	"X25519",
+	"ML-DSA-44",
+	"ED25519",
+};
 
 /* Process-wide library state, not session state. */
 static struct ossl_lib_ctx_st *libctx;
@@ -66,16 +77,8 @@ EVP_MAC *crypto_hmac(void)
 
 bool crypto_version_ok(unsigned long v)
 {
-	return v >= 0x30500000UL;
+	return v >= OPENSSL_MIN;
 }
-
-/* Key types the default provider must offer. */
-static const char *const key_types[] = {
-	"ML-KEM-768",
-	"X25519",
-	"ML-DSA-44",
-	"ED25519",
-};
 
 static bool have_key_types(void)
 {

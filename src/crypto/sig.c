@@ -17,6 +17,10 @@
 #define ED25519_PK_LEN	32
 #define ED25519_SIG_LEN	64
 #define SEED_LEN	32
+/* FIPS 204: an ML-DSA context string has at most 255 bytes. */
+#define MLDSA_CTX_MAX	255
+/* What mldsa_params() sets: context, deterministic, entropy, end. */
+#define MLDSA_PARAMS	4
 
 /* draft-ietf-sshm-composite-sigs-01 section 4.2.2. */
 static const char prefix[] = "CompositeAlgorithmSignatures2025";
@@ -269,7 +273,7 @@ static int sign(const struct crypto_sig_key *k, int deterministic,
 		const void *msg, size_t n, uint8_t *sig, size_t len)
 {
 	uint8_t mp[MPRIME_LEN];
-	OSSL_PARAM params[4];
+	OSSL_PARAM params[MLDSA_PARAMS];
 	int err;
 
 	if (len != CRYPTO_SIG_LEN)
@@ -344,12 +348,12 @@ int crypto_mldsa_sign_kat(const uint8_t *sk, const uint8_t *ctx,
 					CRYPTO_MLDSA_SK_LEN),
 		OSSL_PARAM_END
 	};
-	OSSL_PARAM params[4];
+	OSSL_PARAM params[MLDSA_PARAMS];
 	EVP_PKEY_CTX *pctx;
 	EVP_PKEY *pk = NULL;
 	int det = !rnd, err = -EIO;
 
-	if (ctx_len > 255)
+	if (ctx_len > MLDSA_CTX_MAX)
 		return -EINVAL;
 	pctx = EVP_PKEY_CTX_new_from_name(crypto_libctx(), "ML-DSA-44", NULL);
 	if (!pctx)

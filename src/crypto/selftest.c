@@ -10,10 +10,18 @@
 #include "util/mem.h"
 #include "selftest_vectors.h"
 
-#define MLKEM_PK_LEN	1184
-#define MLKEM_CT_LEN	1088
+/* FIPS 203 key generation takes d, then z. */
+#define MLKEM_D_LEN	32
 #define MLDSA_SIG_LEN	2420
 #define ED25519_SIG_LEN	64
+/* A byte inside the X25519 share of C_INIT, and of the Ed25519 signature. */
+#define X25519_BYTE	16
+#define ED25519_BYTE	10
+/* The bit flipped in what a broken test takes or gives, and in a forgery. */
+#define BREAK_BIT	0x10
+#define FORGE_BIT	0x01
+#define RANDOM_LEN	32
+#define NS_PER_SEC	1000000000
 
 static const char comp_msg[] = "The quick brown fox jumps over the lazy dog.";
 #define COMP_MSG_LEN	(sizeof(comp_msg) - 1)
@@ -24,7 +32,7 @@ static void input(uint8_t *dst, const uint8_t *src, size_t n,
 {
 	memcpy(dst, src, n);
 	if (brk & CRYPTO_SELFTEST_BREAK_INPUT)
-		dst[n / 2] ^= 0x10;
+		dst[n / 2] ^= BREAK_BIT;
 }
 
 /* Compare an output, with one bit flipped first if it is to be broken. */
@@ -32,7 +40,7 @@ static int expect(uint8_t *got, const uint8_t *want, size_t n,
 		  unsigned int brk)
 {
 	if (brk & CRYPTO_SELFTEST_BREAK_OUTPUT)
-		got[n / 2] ^= 0x10;
+		got[n / 2] ^= BREAK_BIT;
 
 	return crypto_memeq(got, want, n) ? 0 : -EDOM;
 }
@@ -45,7 +53,7 @@ static int expect_digest(uint8_t *got, size_t n, const uint8_t *want,
 	int err;
 
 	if (brk & CRYPTO_SELFTEST_BREAK_OUTPUT)
-		got[n / 2] ^= 0x10;
+		got[n / 2] ^= BREAK_BIT;
 	err = crypto_hash(CRYPTO_SHA256, got, n, d, sizeof(d));
 	if (err)
 		return err;
@@ -76,11 +84,11 @@ static int expect_refused(int err, const uint8_t *out, size_t n)
 static int hash_test(enum crypto_hash_alg alg, const uint8_t *want,
 		     unsigned int brk)
 {
-	uint8_t msg[3], out[CRYPTO_HASH_MAX];
+	uint8_t msg[sizeof(ST_ABC) - 1], out[CRYPTO_HASH_MAX];
 	size_t len = crypto_hash_len(alg);
 	int err;
 
-	input(msg, (const uint8_t *)"abc", sizeof(msg), brk);
+	input(msg, (const uint8_t *)ST_ABC, sizeof(msg), brk);
 	err = crypto_hash(alg, msg, sizeof(msg), out, len);
 	if (err)
 		return err;
@@ -116,7 +124,7 @@ static int st_hmac(unsigned int brk)
 /* Two draws are not all zero and differ: the generator is not stuck. */
 static int st_random(unsigned int brk)
 {
-	uint8_t a[32], b[32];
+	uint8_t a[RANDOM_LEN], b[RANDOM_LEN];
 	int err;
 
 	err = crypto_random(a, sizeof(a));
@@ -142,8 +150,9 @@ static int st_kem_keygen(unsigned int brk)
 	int err;
 
 	/* Break d: z is only used to reject bad ciphertexts. */
-	input(seed, st_keygen_seed, 32, brk);
-	memcpy(seed + 32, st_keygen_seed + 32, 32);
+	input(seed, st_keygen_seed, MLKEM_D_LEN, brk);
+	memcpy(seed + MLKEM_D_LEN, st_keygen_seed + MLKEM_D_LEN,
+	       sizeof(seed) - MLKEM_D_LEN);
 	err = crypto_kem_client_new_seeded(&k, seed, st_x25519_a, init,
 					   sizeof(init));
 	mem_wipe(seed, sizeof(seed));
@@ -213,7 +222,7 @@ static int st_kem_pairwise(unsigned int brk)
 	if (err)
 		return err;
 	if (brk & CRYPTO_SELFTEST_BREAK_INPUT)
-		init[MLKEM_PK_LEN + 16] ^= 0x10;
+		init[MLKEM_PK_LEN + X25519_BYTE] ^= BREAK_BIT;
 	err = crypto_kem_server(init, sizeof(init), reply, sizeof(reply),
 				key, sizeof(key));
 	if (!err)
@@ -278,7 +287,7 @@ static int st_sig_verify(unsigned int brk)
 		return err;
 
 	/* Each half must verify: break the Ed25519 one. */
-	sig[MLDSA_SIG_LEN + 10] ^= 0x01;
+	sig[MLDSA_SIG_LEN + ED25519_BYTE] ^= FORGE_BIT;
 	err = crypto_sig_verify(pub, sizeof(pub), comp_msg, COMP_MSG_LEN, sig,
 				sizeof(sig));
 
@@ -357,7 +366,7 @@ static int st_sig_pairwise(unsigned int brk)
 		return err;
 
 	/* Another message must not verify. */
-	msg[0] ^= 0x01;
+	msg[0] ^= FORGE_BIT;
 	err = crypto_sig_verify(pub, sizeof(pub), msg, sizeof(msg), sig,
 				sizeof(sig));
 
@@ -387,7 +396,7 @@ static int st_gcm(unsigned int brk)
 
 	/* A forged tag is refused. */
 	memcpy(ct, st_gcm_ct, sizeof(ct));
-	ct[n] ^= 0x01;
+	ct[n] ^= FORGE_BIT;
 	err = crypto_gcm_open(st_gcm_key, st_gcm_iv, st_gcm_aad,
 			      sizeof(st_gcm_aad), ct, n, ct + n, back);
 
@@ -416,7 +425,7 @@ static int chacha_packet(struct crypto_aead *a, uint32_t seq,
 
 	/* A forged tag is refused. */
 	memcpy(wire, want, sizeof(wire));
-	wire[sizeof(wire) - 1] ^= 0x01;
+	wire[sizeof(wire) - 1] ^= FORGE_BIT;
 	err = crypto_aead_open(a, seq, wire, sizeof(wire), plain,
 			       sizeof(plain));
 
@@ -433,9 +442,10 @@ static int st_chacha(unsigned int brk)
 			      sizeof(st_chacha_key), NULL, 0);
 	if (err)
 		return err;
-	err = chacha_packet(a, 7, st_chacha_wire, brk);
+	err = chacha_packet(a, ST_CHACHA_SEQ, st_chacha_wire, brk);
 	if (!err)
-		err = chacha_packet(a, 0xfedcba98, st_chacha_wire_seq, brk);
+		err = chacha_packet(a, ST_CHACHA_SEQ_HIGH, st_chacha_wire_seq,
+				    brk);
 	crypto_aead_free(a);
 
 	return err;
@@ -505,7 +515,7 @@ static uint64_t now_ns(void)
 	if (clock_gettime(CLOCK_MONOTONIC, &ts))
 		return 0;
 
-	return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+	return (uint64_t)ts.tv_sec * NS_PER_SEC + ts.tv_nsec;
 }
 
 int crypto_selftest_all(void)
