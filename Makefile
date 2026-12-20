@@ -146,7 +146,7 @@ fuzz: $(FUZZERS)
 			|| exit 1; \
 	done
 
-$(O)/interop/%: $(O)/tests/interop/%.o $(TLIB_OBJS) $(LIB)
+$(O)/interop/%: $(O)/tests/interop/%.o $(TLIB_OBJS) $(CLIENT_LIB) $(LIB)
 	$(call quiet,LD,$@)
 	@mkdir -p $(@D)
 	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)

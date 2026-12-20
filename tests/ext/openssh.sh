@@ -51,6 +51,12 @@ if [ ! -x "$src/sshd" ] || [ ! -x "$src/ssh" ]; then
 	cd ..
 fi
 
+# The agent and ssh-add, in the tree configured above.
+if [ ! -x "$src/ssh-agent" ] || [ ! -x "$src/ssh-add" ]; then
+	make -C "$src" -j"$(nproc)" ssh-agent ssh-add >>make.log 2>&1 ||
+		{ tail -20 make.log; exit 1; }
+fi
+
 mkdir -p keys
 for k in host_mldsa:mldsa44-ed25519 host_ed25519:ed25519 \
 	 user_mldsa:mldsa44-ed25519; do
