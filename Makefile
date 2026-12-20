@@ -59,6 +59,8 @@ LIB_SRCS	:= $(wildcard src/util/*.c src/core/*.c src/crypto/*.c \
 CLIENT_SRCS	:= $(wildcard src/client/*.c)
 TEST_SRCS	:= $(wildcard tests/unit/test_*.c)
 PEER_SRCS	:= $(wildcard tests/peer/*.c)
+TLIB_SRCS	:= $(wildcard tests/lib/*.c)
+INTEROP_SRCS	:= $(wildcard tests/interop/interop_*.c)
 FUZZ_SRCS	:= $(wildcard tests/fuzz/fuzz_*.c)
 HEADERS		:= $(wildcard include/*/*.h src/*/*.h)
 
@@ -67,6 +69,9 @@ CLIENT_OBJS	:= $(CLIENT_SRCS:%.c=$(O)/%.o)
 TESTS		:= $(TEST_SRCS:tests/unit/%.c=$(O)/tests/%)
 FUZZERS		:= $(FUZZ_SRCS:tests/fuzz/%.c=$(O)/fuzz/%)
 PEER_OBJS	:= $(PEER_SRCS:%.c=$(O)/%.o)
+# Code that tests share.
+TLIB_OBJS	:= $(TLIB_SRCS:%.c=$(O)/%.o)
+INTEROPS	:= $(INTEROP_SRCS:tests/interop/%.c=$(O)/interop/%)
 # The scripted peer, which tests run next to themselves.
 PEER		:= $(O)/tests/macssh-peer
 
@@ -92,7 +97,7 @@ $(O)/macssh: $(CLIENT_OBJS) $(LIB)
 	$(call quiet,LD,$@)
 	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(O)/tests/%: $(O)/tests/unit/%.o $(LIB)
+$(O)/tests/%: $(O)/tests/unit/%.o $(TLIB_OBJS) $(LIB)
 	$(call quiet,LD,$@)
 	@mkdir -p $(@D)
 	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -131,9 +136,18 @@ fuzz: $(FUZZERS)
 			|| exit 1; \
 	done
 
-interop:
+$(O)/interop/%: $(O)/tests/interop/%.o $(TLIB_OBJS) $(LIB)
+	$(call quiet,LD,$@)
+	@mkdir -p $(@D)
+	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+interop: $(INTEROPS)
 	$(call quiet,EXT,$(EXT))
 	$(Q)tests/ext/openssh.sh $(EXT)
+	@fail=0; for t in $(INTEROPS); do \
+		if $$t $(abspath $(EXT)); then printf '  %-7s %s\n' PASS $$t; \
+		else printf '  %-7s %s\n' FAIL $$t; fail=1; fi; \
+	done; exit $$fail
 
 # Kernel-only rules, wire bytes written as split strings in tests, and
 # OpenSSL's own CamelCase names.
@@ -156,4 +170,5 @@ clean:
 	$(Q)rm -rf build build-san
 
 -include $(LIB_OBJS:.o=.d) $(CLIENT_OBJS:.o=.d) $(PEER_OBJS:.o=.d) \
+	 $(TLIB_OBJS:.o=.d) $(INTEROP_SRCS:%.c=$(O)/%.d) \
 	 $(TEST_SRCS:tests/unit/%.c=$(O)/tests/unit/%.d)
