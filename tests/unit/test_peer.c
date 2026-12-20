@@ -235,6 +235,21 @@ TEST(exchange)
 /* The peer checks what it reads: a wrong message ends it. */
 TEST(peer_expect)
 {
+	static const uint8_t init_ab[] = {
+		SSH_MSG_KEX_HYBRID_INIT, 0xaa, 0xbb,
+	};
+	static const struct {
+		const char *script;
+		int want;
+	} goes_on[] = {
+		{ "version\nexpect-version\nexpect 30 aabb\npacket 14\n", 0 },
+		{ "version\nexpect-version\nexpect 30 aa\npacket 14\n", 0 },
+		{ "version\nexpect-version\nexpect 30 aa bb\npacket 14\n", 0 },
+		{ "version\nexpect-version\nexpect 30 aabbcc\npacket 14\n",
+		  -ECONNRESET },
+		{ "version\nexpect-version\nexpect 30 aacc\npacket 14\n",
+		  -ECONNRESET },
+	};
 	struct client c;
 	const uint8_t *pl;
 	size_t len;
@@ -245,6 +260,14 @@ TEST(peer_expect)
 	CHECK_EQ(packet_send(&c.p, &init, 1), 0);
 	CHECK_EQ(client_next(&c, &pl, &len), -ECONNRESET);
 	client_stop(&c);
+
+	/* What follows the message number: as given, or shorter. */
+	for (size_t i = 0; i < ARRAY_SIZE(goes_on); i++) {
+		client_start(&c, goes_on[i].script, true);
+		CHECK_EQ(packet_send(&c.p, init_ab, sizeof(init_ab)), 0);
+		CHECK_EQ(client_next(&c, &pl, &len), goes_on[i].want);
+		client_stop(&c);
+	}
 }
 
 /* Bad identification lines, each refused before the peer goes. */

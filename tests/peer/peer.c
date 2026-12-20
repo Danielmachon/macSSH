@@ -16,7 +16,8 @@
  *	sleep MS	wait
  *	close		close the stream and end
  *	expect-version	read the other side's identification line
- *	expect N	read a packet; its message number must be N
+ *	expect N [HEX]	read a packet; its message number must be N,
+ *			and what follows it must start with HEX
  *	hostkey HEX	use the host key with these 64 bytes of seeds
  *			(ML-DSA then Ed25519), not a fresh one
  *	kex [FAULT]	run a key exchange as the server, with a fresh
@@ -221,9 +222,10 @@ static void expect_version(struct peer *pr)
 		peer_read(pr);
 }
 
-static void expect_packet(struct peer *pr, long type)
+static void expect_packet(struct peer *pr, long type, const char *rest)
 {
 	const uint8_t *payload;
+	struct buf want;
 	size_t len;
 	int err;
 
@@ -235,6 +237,12 @@ static void expect_packet(struct peer *pr, long type)
 		die(1, pr, "bad packet: %s", strerror(-err));
 	if (payload[0] != type)
 		die(1, pr, "got message %u, not %ld", payload[0], type);
+	buf_init(&want, PACKET_PAYLOAD_MAX);
+	parse_hex(pr, rest, &want);
+	if (want.len &&
+	    (want.len > len - 1 || memcmp(payload + 1, want.data, want.len)))
+		die(1, pr, "message %ld does not go on as expected", type);
+	buf_free(&want);
 }
 
 static void send_packet(struct peer *pr, const char *arg)
@@ -514,7 +522,9 @@ static void run_action(struct peer *pr, char *s)
 	} else if (!strcmp(s, "expect-version")) {
 		expect_version(pr);
 	} else if (!strcmp(s, "expect")) {
-		expect_packet(pr, parse_number(pr, arg, &end));
+		long type = parse_number(pr, arg, &end);
+
+		expect_packet(pr, type, end);
 	} else if (!strcmp(s, "hostkey")) {
 		set_host_key(pr, arg);
 	} else if (!strcmp(s, "kex")) {
