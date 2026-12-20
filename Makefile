@@ -66,6 +66,8 @@ HEADERS		:= $(wildcard include/*/*.h src/*/*.h)
 
 LIB_OBJS	:= $(LIB_SRCS:%.c=$(O)/%.o)
 CLIENT_OBJS	:= $(CLIENT_SRCS:%.c=$(O)/%.o)
+# All of the client but main(), so that tests can link it.
+CLIENT_LIB_OBJS	:= $(filter-out $(O)/src/client/main.o,$(CLIENT_OBJS))
 TESTS		:= $(TEST_SRCS:tests/unit/%.c=$(O)/tests/%)
 FUZZERS		:= $(FUZZ_SRCS:tests/fuzz/%.c=$(O)/fuzz/%)
 PEER_OBJS	:= $(PEER_SRCS:%.c=$(O)/%.o)
@@ -76,6 +78,7 @@ INTEROPS	:= $(INTEROP_SRCS:tests/interop/%.c=$(O)/interop/%)
 PEER		:= $(O)/tests/macssh-peer
 
 LIB := $(O)/libmacssh.a
+CLIENT_LIB := $(O)/libclient.a
 
 .PHONY: all check fuzz interop checkpatch clean
 .DELETE_ON_ERROR:
@@ -93,11 +96,16 @@ $(LIB): $(LIB_OBJS)
 	@mkdir -p $(@D)
 	$(Q)rm -f $@ && $(AR) rcs $@ $^
 
-$(O)/macssh: $(CLIENT_OBJS) $(LIB)
+$(CLIENT_LIB): $(CLIENT_LIB_OBJS)
+	$(call quiet,AR,$@)
+	@mkdir -p $(@D)
+	$(Q)rm -f $@ && $(AR) rcs $@ $^
+
+$(O)/macssh: $(O)/src/client/main.o $(CLIENT_LIB) $(LIB)
 	$(call quiet,LD,$@)
 	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(O)/tests/%: $(O)/tests/unit/%.o $(TLIB_OBJS) $(LIB)
+$(O)/tests/%: $(O)/tests/unit/%.o $(TLIB_OBJS) $(CLIENT_LIB) $(LIB)
 	$(call quiet,LD,$@)
 	@mkdir -p $(@D)
 	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
