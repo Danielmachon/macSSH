@@ -458,6 +458,15 @@ TEST(goodbye)
 	done(&r);
 	CHECK(!access(ok, F_OK));
 
+	/* The server writes once ours has come: it must not die of it. */
+	opts[0] = peer_then_ok("version\nexpect-version\nhostkey " SEED_HEX
+			       "\nkex\nexpect 1 0000000b\nsleep 100\n"
+			       "raw 0000000c\nsleep 100\n", ok);
+	run(&r, "", opts, false);
+	CHECK_EQ(r.err, 0);
+	done(&r);
+	CHECK(!access(ok, F_OK));
+
 	opts[0] = peer_then_ok("version\nexpect-version\nexpect 20\n"
 			       "packet " EMPTY_KEXINIT "\nexpect 1 00000003\n",
 			       ok);

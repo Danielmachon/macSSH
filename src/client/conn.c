@@ -425,7 +425,11 @@ bool conn_refused(const struct conn *c, int err)
 	return err == -EPERM && c->k.why != KEX_OK;
 }
 
-/* Send DISCONNECT with @code, and give it a moment to go out. */
+/*
+ * Send DISCONNECT with @code, and give it a moment to go out and the
+ * server time to end the connection: it may still be writing to us,
+ * and would die of that before it reads ours if we closed first.
+ */
 static void say_goodbye(struct conn *c, uint32_t code)
 {
 	uint64_t end = now_ms() + CONN_CLOSE_MS;
@@ -449,13 +453,23 @@ static void say_goodbye(struct conn *c, uint32_t code)
 	if (err)
 		return;
 	for (;;) {
+		uint8_t sink[CONN_READ_MAX];
 		uint64_t now = now_ms();
+		ssize_t n;
 
-		if (write_out(c))
+		/* Whatever keeps coming, at most CONN_CLOSE_MS. */
+		if (now >= end || write_out(c))
 			return;
 		packet_out(&c->p, &data, &len);
-		if (!len || now >= end ||
-		    transport_wait(c->t, true, NULL, 0, end - now))
+		/* Out: what comes now is not read, but waited past. */
+		if (!len) {
+			n = transport_read(c->t, sink, sizeof(sink));
+			if (!n || (n < 0 && n != -EAGAIN))
+				return;
+			if (n > 0)
+				continue;
+		}
+		if (transport_wait(c->t, len, NULL, 0, end - now))
 			return;
 	}
 }
