@@ -27,13 +27,15 @@ fetch() {
 	fi
 }
 
-if [ ! -x "$src/sshd" ]; then
+if [ ! -x "$src/sshd" ] || [ ! -x "$src/ssh" ]; then
 	fetch "$tar"
 	fetch "$tar.asc"
 	echo "$SHA256  $tar" | sha256sum -c --quiet -
-	rm -f release-key.gpg
-	gpg --batch --quiet --homedir "$(mktemp -d)" --dearmor \
+	rm -rf release-key.gpg gnupg
+	mkdir -m 700 gnupg
+	gpg --batch --quiet --homedir gnupg --dearmor \
 		-o release-key.gpg "$here/openssh-release-key.asc"
+	rm -rf gnupg
 	gpgv --quiet --keyring ./release-key.gpg "$tar.asc" "$tar"
 
 	rm -rf "$src"
@@ -44,7 +46,7 @@ if [ ! -x "$src/sshd" ]; then
 		--with-privsep-user="$(id -un)" \
 		--with-privsep-path="$PWD/empty" >../configure.log 2>&1 ||
 		{ tail -20 ../configure.log; exit 1; }
-	make -j"$(nproc)" sshd sshd-session sshd-auth ssh-keygen \
+	make -j"$(nproc)" sshd sshd-session sshd-auth ssh-keygen ssh \
 		>../make.log 2>&1 || { tail -20 ../make.log; exit 1; }
 	cd ..
 fi

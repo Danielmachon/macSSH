@@ -26,6 +26,7 @@
 
 static const char *dir;
 static char run_dir[4096];
+static char peer_path[4096];
 
 /* Write a config with @extra lines, and start sshd -i with it. */
 static void start(struct tclient *c, const char *name, const char *extra,
@@ -267,13 +268,92 @@ TEST(disconnect)
 	tclient_stop(&c);
 }
 
+/* What our server sends after the exchange, then a DISCONNECT. */
+#define SERVER_SCRIPT							\
+	"version\n"							\
+	"expect-version\n"						\
+	"kex\n"								\
+	"expect 7\n"							\
+	"expect 5\n"							\
+	"packet 06 0000000c 7373682d7573657261757468\n"			\
+	"expect 50\n"							\
+	"packet 01 0000000b 00000003 627965 00000000\n"			\
+	"sleep 500\n"
+
+/*
+ * OpenSSH's client against our server, the peer: the exchange, its
+ * EXT_INFO and ours, and messages each way under the keys.
+ */
+TEST(server)
+{
+	static const struct {
+		const char *ciphers, *want;
+	} cases[] = {
+		{ NULL, "server->client cipher: " KEX_CHACHA20 },
+		{ KEX_AES256_GCM, "server->client cipher: " KEX_AES256_GCM },
+		{ KEX_CHACHA20, "client->server cipher: " KEX_CHACHA20 },
+	};
+	static const char *const want[] = {
+		"kex: algorithm: mlkem768x25519-sha256",
+		"kex: host key algorithm: ssh-mldsa44-ed25519",
+		"server-sig-algs=<ssh-mldsa44-ed25519>",
+		"SSH2_MSG_SERVICE_ACCEPT received",
+		"Received disconnect from UNKNOWN port 65535:11: bye",
+	};
+	static char out[1 << 20];
+	char script[4352], cmd[16384];
+	size_t n;
+	FILE *f;
+
+	snprintf(script, sizeof(script), "%s/server.script", run_dir);
+	f = fopen(script, "w");
+	CHECK(f && fputs(SERVER_SCRIPT, f) >= 0);
+	if (f)
+		fclose(f);
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		const char *c = "", *opt = "";
+
+		if (cases[i].ciphers) {
+			c = cases[i].ciphers;
+			opt = "-c ";
+		}
+		snprintf(cmd, sizeof(cmd),
+			 "%s/" OPENSSH "/ssh -F none -vv"
+			 " -o 'ProxyCommand=%s %s'"
+			 " -o UserKnownHostsFile=/dev/null"
+			 " -o GlobalKnownHostsFile=/dev/null"
+			 " -o StrictHostKeyChecking=no -o BatchMode=yes"
+			 " -o IdentityAgent=none -o IdentitiesOnly=yes"
+			 " %s%s macssh-peer true 2>&1",
+			 dir, peer_path, script, opt, c);
+		f = popen(cmd, "r");
+		CHECK(f);
+		if (!f)
+			continue;
+		n = fread(out, 1, sizeof(out) - 1, f);
+		out[n] = 0;
+		pclose(f);
+		for (size_t j = 0; j < ARRAY_SIZE(want); j++)
+			CHECK(strstr(out, want[j]));
+		CHECK(strstr(out, cases[i].want));
+		CHECK(!strstr(out, "peer: "));
+		if (test_failures)
+			fputs(out, stderr);
+	}
+}
+
 int main(int argc, char **argv)
 {
+	char *slash = strrchr(argv[0], '/');
+
 	if (argc != 2) {
 		fputs("usage: interop_openssh DIR\n", stderr);
 		return EXIT_FAILURE;
 	}
 	dir = argv[1];
+	/* The peer is built in ../tests from here. */
+	snprintf(peer_path, sizeof(peer_path), "%.*s../tests/macssh-peer",
+		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 	snprintf(run_dir, sizeof(run_dir), "%s/run", dir);
 	mkdir(run_dir, 0700);
 	if (crypto_init())
@@ -283,6 +363,7 @@ int main(int argc, char **argv)
 	RUN(refusals);
 	RUN(host_key_refused);
 	RUN(disconnect);
+	RUN(server);
 	crypto_exit();
 
 	return test_result();

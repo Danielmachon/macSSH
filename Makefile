@@ -141,7 +141,7 @@ $(O)/interop/%: $(O)/tests/interop/%.o $(TLIB_OBJS) $(LIB)
 	@mkdir -p $(@D)
 	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-interop: $(INTEROPS)
+interop: $(INTEROPS) $(PEER)
 	$(call quiet,EXT,$(EXT))
 	$(Q)tests/ext/openssh.sh $(EXT)
 	@fail=0; for t in $(INTEROPS); do \
