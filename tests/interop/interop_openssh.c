@@ -8,16 +8,20 @@
  */
 
 #include <errno.h>
+#include <pwd.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "../unit/test.h"
 #include "../lib/tclient.h"
+#include "client/keyfile.h"
 #include "core/ssh.h"
+#include "core/userauth.h"
 #include "util/buf.h"
 #include "util/mem.h"
 
@@ -268,6 +272,86 @@ TEST(disconnect)
 	tclient_stop(&c);
 }
 
+static int sign_with(void *arg, const uint8_t *pub, const uint8_t *data,
+		     size_t len, uint8_t sig[CRYPTO_SIG_LEN])
+{
+	return crypto_sig_sign(arg, data, len, sig, CRYPTO_SIG_LEN);
+}
+
+/* Messages to user authentication until it has news, or an error. */
+static int auth_news(struct tclient *c, struct userauth *ua)
+{
+	const uint8_t *pl;
+	size_t len;
+	int ret;
+
+	for (;;) {
+		ret = tclient_next(c, &pl, &len, WAIT_MS);
+		if (ret)
+			return ret;
+		ret = userauth_recv(ua, pl, len);
+		/* OpenSSH sends EXT_INFO again before success. */
+		if (ret == USERAUTH_PASS && pl[0] == SSH_MSG_EXT_INFO)
+			continue;
+		if (ret == USERAUTH_PASS)
+			return -EPROTO;
+		if (ret != USERAUTH_WAIT)
+			return ret;
+	}
+}
+
+/* A key sshd does not list is refused; the user's is taken. */
+TEST(userauth)
+{
+	uint8_t other_pub[CRYPTO_SIG_PUB_LEN], other_priv[CRYPTO_SIG_PRIV_LEN];
+	struct passwd *pw = getpwuid(getuid());
+	struct crypto_sig_key *key, *other;
+	char path[4352], log[4352], text[65536];
+	struct userauth ua;
+	struct tclient c;
+	struct keyfile k;
+	FILE *f;
+	size_t n;
+
+	snprintf(path, sizeof(path), "%s/keys/user_mldsa", dir);
+	CHECK_EQ(keyfile_read(path, &k), 0);
+	CHECK_EQ(crypto_sig_key_new(&key, k.priv, sizeof(k.priv)), 0);
+	CHECK_EQ(crypto_sig_key_generate(&other, other_priv,
+					 sizeof(other_priv)), 0);
+	CHECK_EQ(crypto_sig_key_public(other, other_pub, sizeof(other_pub)),
+		 0);
+	CHECK(pw);
+	if (!pw)
+		return;
+
+	start(&c, "userauth", NULL, NULL);
+	CHECK_EQ(tclient_keyed(&c, 1, WAIT_MS), 0);
+	CHECK_EQ(userauth_setup(&ua, &c.p, &c.k, pw->pw_name, sign_with, key),
+		 0);
+	CHECK_EQ(userauth_start(&ua), 0);
+	CHECK_EQ(auth_news(&c, &ua), USERAUTH_NEXT_KEY);
+	CHECK(strstr(ua.methods, "publickey"));
+	CHECK_EQ(userauth_try(&ua, other_pub), 0);
+	CHECK_EQ(auth_news(&c, &ua), USERAUTH_NEXT_KEY);
+	CHECK_EQ(userauth_try(&ua, k.pub), 0);
+	CHECK_EQ(auth_news(&c, &ua), USERAUTH_DONE);
+	tclient_stop(&c);
+
+	/* sshd says so too. */
+	snprintf(log, sizeof(log), "%s/userauth.log", run_dir);
+	f = fopen(log, "r");
+	n = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
+	text[n] = '\0';
+	if (f)
+		fclose(f);
+	CHECK(strstr(text, "Accepted publickey for "));
+	CHECK(strstr(text, "ssh-mldsa44-ed25519 SHA256:"));
+	crypto_sig_key_free(key);
+	crypto_sig_key_free(other);
+	mem_wipe(other_priv, sizeof(other_priv));
+	keyfile_wipe(&k);
+}
+
 /* What our server sends after the exchange, then a DISCONNECT. */
 #define SERVER_SCRIPT							\
 	"version\n"							\
@@ -363,6 +447,7 @@ int main(int argc, char **argv)
 	RUN(refusals);
 	RUN(host_key_refused);
 	RUN(disconnect);
+	RUN(userauth);
 	RUN(server);
 	crypto_exit();
 
