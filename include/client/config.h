@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef MACSSH_CLIENT_CONFIG_H
+#define MACSSH_CLIENT_CONFIG_H
+
+/*
+ * The client's configuration: lines of "Keyword value" or
+ * "Keyword=value" as in OpenSSH's ssh_config(5), grouped under Host
+ * lines whose patterns name the hosts they apply to. -o options take
+ * the same form and come first. The first value given for a keyword is
+ * the one used. Keywords are a subset of OpenSSH's. Those that would
+ * choose algorithms, or turn host key checks off, are refused: macSSH
+ * has no such choice.
+ *
+ * Functions return 0, -EINVAL with config.err set for a mistake in the
+ * configuration, or another error.
+ */
+
+#include <limits.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define CONFIG_FILES_MAX	4
+#define CONFIG_LINE_MAX		8192
+#define CONFIG_SIZE_MAX		(1024 * 1024)
+/* Most words on a line, with the keyword. */
+#define CONFIG_ARGS_MAX		64
+#define CONFIG_ERR_MAX		256
+#define CONFIG_DEFAULT_PORT	22
+#define CONFIG_PORT_MAX		65535
+/* Room for a port number and a NUL. */
+#define CONFIG_PORT_SIZE	sizeof("65535")
+/* ConnectTimeout is in seconds, and must fit in ms in an int. */
+#define CONFIG_TIMEOUT_MAX	(INT_MAX / 1000)
+
+enum config_strict {
+	CONFIG_STRICT_UNSET,
+	CONFIG_STRICT_ASK,		/* about a new host key */
+	CONFIG_STRICT_YES,		/* refuse a new host key */
+	CONFIG_STRICT_ACCEPT_NEW,	/* add a new host key */
+};
+
+/* A list of known_hosts files; set with none in it for "none". */
+struct config_files {
+	char *path[CONFIG_FILES_MAX];
+	size_t n;
+	bool set;
+};
+
+struct config {
+	char *host_name;
+	unsigned int port;		/* 0 until set */
+	char *user;
+	bool user_from_option;		/* -o, not a file: it is checked */
+	char *proxy_command;		/* NULL for "none" or until set */
+	bool proxy_command_set;
+	int connect_timeout;		/* seconds, 0 for none; -1 until set */
+	struct config_files user_known_hosts, global_known_hosts;
+	enum config_strict strict;
+	int hash_known_hosts;		/* 0 or 1; -1 until set */
+	int log_level;			/* an enum log_level; -1 until set */
+	/* What is wrong, and where, after -EINVAL. */
+	char err[CONFIG_ERR_MAX];
+};
+
+void config_init(struct config *c);
+void config_free(struct config *c);
+
+/* One option, as given to -o. Host lines are not taken here. */
+int config_option(struct config *c, const char *opt);
+
+/*
+ * Take the @len bytes of @text, named @file in messages, for the host
+ * given as @host.
+ */
+int config_parse(struct config *c, const char *text, size_t len,
+		 const char *file, const char *host);
+
+/*
+ * Read @path for @host. A missing file is no error unless @required.
+ * The file must be ours or root's and writable by no one else, since
+ * it can name a command to run.
+ */
+int config_read(struct config *c, const char *path, const char *host,
+		bool required);
+
+/*
+ * Fill in what was not set, with @host and @user (NULL if none) as the
+ * command line gave them, our @home directory and @login name: @user
+ * is taken over any User, HostName is @host, Port 22, User @login, the
+ * known_hosts files OpenSSH reads, StrictHostKeyChecking ask. Expand
+ * %h and %% in HostName, %h %n %p %r and %% in ProxyCommand, and a
+ * leading ~/ in file names. @host and @user are refused if they have
+ * characters a shell treats apart, before they go into ProxyCommand.
+ */
+int config_finish(struct config *c, const char *host, const char *user,
+		  const char *home, const char *login);
+
+#endif

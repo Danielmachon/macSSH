@@ -131,7 +131,7 @@ enum kh_match kh_match_hosts(const char *hosts, size_t len,
 		}
 		if (n > KH_PATTERN_MAX)
 			return KH_NO_MATCH;
-		if (match_pattern(p, n, name)) {
+		if (match_pattern(p, n, name, true)) {
 			if (negated)
 				return KH_NO_MATCH;
 			if (memchr(p, '*', n) || memchr(p, '?', n))
