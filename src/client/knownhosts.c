@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "client/hostkey.h"
 #include "client/knownhosts.h"
@@ -15,6 +18,10 @@
 #define KH_HASH_MAGIC	"|1|"
 #define KH_HASH_DELIM	'|'
 #define ASCII_DEL	0x7f
+#define DECIMAL		10
+#define KH_PORT_SEP	"]:"
+#define KH_FILE_MODE	0600
+#define KH_DIR_MODE	0700
 /* OpenSSH matches no list with a longer pattern in it (match.c). */
 #define KH_PATTERN_MAX	1022
 
@@ -144,6 +151,40 @@ enum kh_match kh_match_hosts(const char *hosts, size_t len,
 static bool name_char(char c)
 {
 	return c > ' ' && c < ASCII_DEL && !strchr(",*?![]|#@\\", c);
+}
+
+/* @n bytes at @s of a host name in lower case, at most 255. */
+static bool valid_host(const char *s, size_t n)
+{
+	if (!n || n > KH_HOST_MAX)
+		return false;
+	for (size_t i = 0; i < n; i++) {
+		if (!name_char(s[i]) || s[i] != match_lower(s[i]))
+			return false;
+	}
+
+	return true;
+}
+
+/* A name as kh_name() makes it: host, or [host]:port. */
+static bool valid_name(const char *name)
+{
+	const char *end;
+	long port;
+
+	if (name[0] != '[')
+		return valid_host(name, strlen(name));
+	end = strstr(name, KH_PORT_SEP);
+	if (!end || !valid_host(name + 1, end - name - 1))
+		return false;
+	end += strlen(KH_PORT_SEP);
+	/* Digits as %u writes them, from 1 to the most, but not the default. */
+	if (end[0] < '1' || end[0] > '9' || strlen(end) > KH_PORT_DIGITS ||
+	    strspn(end, "0123456789") != strlen(end))
+		return false;
+	port = strtol(end, NULL, DECIMAL);
+
+	return port <= KH_PORT_MAX && port != KH_DEFAULT_PORT;
 }
 
 int kh_name(char out[KH_NAME_MAX + 1], const char *host, unsigned int port)
@@ -286,4 +327,113 @@ int kh_check_file(const char *file, const char *name,
 	free(buf);
 
 	return ret;
+}
+
+int kh_entry(char out[KH_ENTRY_MAX], const char *name,
+	     const uint8_t pub[CRYPTO_SIG_PUB_LEN], bool hash)
+{
+	uint8_t salt[CRYPTO_HMAC_SHA1_LEN], mac[CRYPTO_HMAC_SHA1_LEN];
+	char salt64[BASE64_SIZE(CRYPTO_HMAC_SHA1_LEN)];
+	char mac64[sizeof(salt64)], key[HOSTKEY_BASE64_SIZE];
+	int err, n;
+
+	/* Nothing the file treats apart, so one line holds one entry. */
+	if (!valid_name(name))
+		return -EINVAL;
+	err = hostkey_base64(pub, key);
+	if (err)
+		return err;
+	if (!hash) {
+		n = snprintf(out, KH_ENTRY_MAX, "%s %s %s", name,
+			     KEX_HOST_KEY_ALG, key);
+		return n > 0 && (size_t)n < KH_ENTRY_MAX ? 0 : -EINVAL;
+	}
+	err = crypto_random(salt, sizeof(salt));
+	if (!err)
+		err = crypto_hmac_sha1(salt, sizeof(salt), name, strlen(name),
+				       mac);
+	if (!err)
+		err = base64_encode(salt64, sizeof(salt64), salt, sizeof(salt),
+				    true);
+	if (!err)
+		err = base64_encode(mac64, sizeof(mac64), mac, sizeof(mac),
+				    true);
+	if (err)
+		return err;
+	n = snprintf(out, KH_ENTRY_MAX, "%s%s|%s %s %s", KH_HASH_MAGIC,
+		     salt64, mac64, KEX_HOST_KEY_ALG, key);
+
+	return n > 0 && (size_t)n < KH_ENTRY_MAX ? 0 : -EINVAL;
+}
+
+static int write_all(int fd, const char *p, size_t n)
+{
+	while (n) {
+		ssize_t w = write(fd, p, n);
+
+		if (w < 0)
+			return -errno;
+		p += w;
+		n -= w;
+	}
+
+	return 0;
+}
+
+/* Whether @file's directory is @dir. */
+static bool in_dir(const char *file, const char *dir)
+{
+	size_t n = strlen(dir);
+	const char *slash = strrchr(file, '/');
+
+	return slash && (size_t)(slash - file) == n && !memcmp(file, dir, n);
+}
+
+static int open_append(const char *file, const char *make_dir)
+{
+	int flags = O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC;
+	int fd = open(file, flags, KH_FILE_MODE);
+
+	if (fd < 0 && errno == ENOENT && make_dir && in_dir(file, make_dir)) {
+		if (mkdir(make_dir, KH_DIR_MODE) && errno != EEXIST)
+			return -errno;
+		fd = open(file, flags, KH_FILE_MODE);
+	}
+
+	return fd < 0 ? -errno : fd;
+}
+
+int kh_add(const char *file, const char *name,
+	   const uint8_t pub[CRYPTO_SIG_PUB_LEN], bool hash,
+	   const char *make_dir)
+{
+	/* A newline first, if the file needs one, and after. */
+	char line[1 + KH_ENTRY_MAX + 1] = "\n";
+	const char *start = line + 1;
+	struct stat st;
+	char last;
+	int err, fd;
+
+	err = kh_entry(line + 1, name, pub, hash);
+	if (err)
+		return err;
+	strcat(line, "\n");
+	fd = open_append(file, make_dir);
+	if (fd < 0)
+		return fd;
+	err = fstat(fd, &st) ? -errno : 0;
+	if (!err && st.st_size > 0) {
+		ssize_t n = pread(fd, &last, 1, st.st_size - 1);
+
+		if (n < 0)
+			err = -errno;
+		else if (n == 1 && last != '\n')
+			start = line;
+	}
+	if (!err)
+		err = write_all(fd, start, strlen(start));
+	if (close(fd) && !err)
+		err = -errno;
+
+	return err;
 }

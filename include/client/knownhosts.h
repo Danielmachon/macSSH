@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "client/hostkey.h"
+#include "core/kex.h"
 #include "crypto/crypto.h"
 #include "util/buf.h"
 
@@ -108,5 +110,27 @@ void kh_result_init(struct kh_result *r);
  */
 int kh_check_file(const char *file, const char *name,
 		  const uint8_t pub[CRYPTO_SIG_PUB_LEN], struct kh_result *r);
+
+/* A line, newline and NUL: a name or its hash, the type and the key. */
+#define KH_ENTRY_MAX	(KH_NAME_MAX + 1 + sizeof(KEX_HOST_KEY_ALG) + \
+			 HOSTKEY_BASE64_SIZE + 1)
+
+/*
+ * The known_hosts line for @pub under @name, without a newline, with
+ * the name hashed under a fresh salt if @hash. -EINVAL unless @name is
+ * one kh_name() could have made.
+ */
+int kh_entry(char out[KH_ENTRY_MAX], const char *name,
+	     const uint8_t pub[CRYPTO_SIG_PUB_LEN], bool hash);
+
+/*
+ * Append the line for @pub under @name to @file in one write, after a
+ * newline if the file does not end in one. A missing file is made with
+ * mode 0600. If its directory is missing too and is @make_dir, that is
+ * made with mode 0700, as OpenSSH makes ~/.ssh.
+ */
+int kh_add(const char *file, const char *name,
+	   const uint8_t pub[CRYPTO_SIG_PUB_LEN], bool hash,
+	   const char *make_dir);
 
 #endif

@@ -35,6 +35,20 @@
 #define DIR_SIZE	64
 #define CMD_SIZE	(DIR_SIZE + 16)
 
+/* Modes the writer makes, and others for files it is given. */
+#define FILE_MODE	0600
+#define DIR_MODE	0700
+#define SHARED_MODE	0644
+#define READ_ONLY	0400
+#define MODE_BITS	07777
+/* A line, then two, as written. */
+#define TWO_LINES	(2 * KH_ENTRY_MAX)
+/* A hashed name: magic, salt, a bar, the hash. */
+#define HASH_MAGIC	"|1|"
+#define HASH_B64_LEN	(BASE64_SIZE(CRYPTO_HMAC_SHA1_LEN) - 1)
+#define HASHED_LEN	(sizeof(HASH_MAGIC) - 1 + HASH_B64_LEN + 1 + \
+			 HASH_B64_LEN)
+
 /* One byte past the longest host name and key type. */
 #define HOST_TOO_LONG	(KH_HOST_MAX + 1)
 #define TYPE_TOO_LONG	(SSH_NAME_MAX + 1)
@@ -467,6 +481,161 @@ TEST(read_errors)
 		CHECK_EQ(kh_check_file(f, "h", key_a, &r), -EACCES);
 }
 
+/* The whole of @path, NUL-terminated, in a static buffer. */
+static const char *slurp(const char *path)
+{
+	static char text[FILE_MAX];
+	size_t n = 0;
+	FILE *f = fopen(path, "r");
+
+	CHECK(f);
+	if (f) {
+		n = fread(text, 1, sizeof(text) - 1, f);
+		fclose(f);
+	}
+	text[n] = '\0';
+
+	return text;
+}
+
+static mode_t mode_of(const char *path)
+{
+	struct stat st;
+
+	CHECK_EQ(stat(path, &st), 0);
+
+	return st.st_mode & MODE_BITS;
+}
+
+TEST(entry)
+{
+	char line[KH_ENTRY_MAX], want[KH_ENTRY_MAX];
+	struct kh_line l;
+	size_t n;
+
+	CHECK_EQ(kh_entry(line, "[h]:2222", key_a, false), 0);
+	snprintf(want, sizeof(want), "[h]:2222 %s%s", T, b64_a);
+	CHECK(!strcmp(line, want));
+
+	/* A hashed name matches only the name, with a new salt each time. */
+	CHECK_EQ(kh_entry(line, "[h]:2222", key_a, true), 0);
+	CHECK_EQ(kh_parse_line(line, strlen(line), &l), 1);
+	CHECK_EQ(l.hosts_len, HASHED_LEN);
+	CHECK_MEM(l.hosts, HASH_MAGIC, strlen(HASH_MAGIC));
+	CHECK_EQ(kh_match_hosts(l.hosts, l.hosts_len, "[h]:2222"), KH_LITERAL);
+	CHECK_EQ(kh_match_hosts(l.hosts, l.hosts_len, "h"), KH_NO_MATCH);
+	CHECK(!strcmp(line + l.hosts_len, want + strlen("[h]:2222")));
+	n = l.hosts_len;
+	memcpy(want, line, n);
+	CHECK_EQ(kh_entry(line, "[h]:2222", key_a, true), 0);
+	CHECK(memcmp(line, want, n));
+
+	/* The longest names, plain and with a port. */
+	memset(want, 'a', HOST_TOO_LONG);
+	want[KH_HOST_MAX] = '\0';
+	CHECK_EQ(kh_entry(line, want, key_a, false), 0);
+	CHECK_EQ(kh_entry(line, want, key_a, true), 0);
+	want[KH_HOST_MAX] = 'a';
+	want[HOST_TOO_LONG] = '\0';
+	CHECK_EQ(kh_entry(line, want, key_a, false), -EINVAL);
+	want[0] = '[';
+	snprintf(want + HOST_TOO_LONG, sizeof(want) - HOST_TOO_LONG, "]:%u",
+		 KH_PORT_MAX);
+	CHECK_EQ(strlen(want), KH_NAME_MAX);
+	CHECK_EQ(kh_entry(line, want, key_a, false), 0);
+	want[1] = '[';
+	CHECK_EQ(kh_entry(line, want, key_a, false), -EINVAL);
+}
+
+/* Names that kh_name() could not have made are not written. */
+TEST(bad_names)
+{
+	static const char *const bad[] = {
+		"", "a\nb", "a\n* ssh-ed25519 AAAA\nb", "a b", "a\tb", "*",
+		"a?", "!a", "a,b", "[a]b", "[a]", "[a]:", "[]:22", "[a]:0",
+		"[a]:022", "[a]:65536", "[a]:123456", "[a]:22x", "[a]:-1",
+		"[a:22", "[a]:2]:22", "|1|x", "#a", "@a", "a\\b", "a\x7f",
+		"\xc3\xa6", "A", "example.COM", "[A]:2222", "[a]:22",
+	};
+	char path[PATH_SIZE], line[KH_ENTRY_MAX];
+
+	snprintf(path, sizeof(path), "%s/badnames", dir);
+	CHECK_EQ(kh_add(path, "[a]:2222", key_a, false, NULL), 0);
+	strcpy(line, slurp(path));
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		CHECK_EQ(kh_add(path, bad[i], key_a, false, NULL), -EINVAL);
+		CHECK_EQ(kh_add(path, bad[i], key_a, true, NULL), -EINVAL);
+	}
+	CHECK(!strcmp(slurp(path), line));
+}
+
+TEST(add)
+{
+	char path[PATH_SIZE], sub[DIR_SIZE + sizeof("/ssh")], want[TWO_LINES];
+	struct kh_result r;
+	const char *f;
+
+	/* A new file, mode 0600; the line reads back. */
+	snprintf(path, sizeof(path), "%s/added", dir);
+	CHECK_EQ(kh_add(path, "h", key_a, false, NULL), 0);
+	CHECK_EQ(mode_of(path), FILE_MODE);
+	snprintf(want, sizeof(want), "h %s%s\n", T, b64_a);
+	CHECK(!strcmp(slurp(path), want));
+	r = check(path, "h", key_a);
+	CHECK_EQ(r.status, KH_KNOWN);
+	CHECK(r.literal);
+
+	/* Appended, hashed; the first line stays. */
+	CHECK_EQ(kh_add(path, "g", key_b, true, NULL), 0);
+	CHECK(!strncmp(slurp(path), want, strlen(want)));
+	r = check(path, "g", key_b);
+	CHECK_EQ(r.status, KH_KNOWN);
+	CHECK_EQ(r.at.line, line_of(slurp(path), "\n" HASH_MAGIC));
+	CHECK(r.literal);
+	r = check(path, "h", key_b);
+	CHECK_EQ(r.status, KH_CHANGED);
+
+	/* A file without a final newline gets one first. */
+	f = put_file("nonl", "# x", strlen("# x"));
+	CHECK_EQ(chmod(f, SHARED_MODE), 0);
+	CHECK_EQ(kh_add(f, "h", key_a, false, NULL), 0);
+	snprintf(want, sizeof(want), "# x\nh %s%s\n", T, b64_a);
+	CHECK(!strcmp(slurp(f), want));
+	CHECK_EQ(mode_of(f), SHARED_MODE);
+	f = put_file("one", "#", strlen("#"));
+	CHECK_EQ(kh_add(f, "h", key_a, false, NULL), 0);
+	/* "#", then the newline and line that follow "# x" in want. */
+	CHECK(!strcmp(slurp(f) + 1, want + strlen("# x")));
+	CHECK_EQ(slurp(f)[0], '#');
+	f = put_file("nl", "# x\n", strlen("# x\n"));
+	CHECK_EQ(kh_add(f, "h", key_a, false, NULL), 0);
+	CHECK(!strcmp(slurp(f), want));
+
+	/* The directory is made only if it is the one named. */
+	snprintf(sub, sizeof(sub), "%s/ssh", dir);
+	snprintf(path, sizeof(path), "%s/known_hosts", sub);
+	CHECK_EQ(kh_add(path, "h", key_a, false, NULL), -ENOENT);
+	CHECK_EQ(kh_add(path, "h", key_a, false, dir), -ENOENT);
+	sub[strlen(sub) - 1] = '\0';
+	CHECK_EQ(kh_add(path, "h", key_a, false, sub), -ENOENT);
+	CHECK_EQ(access(sub, F_OK), -1);
+	strcat(sub, "h");
+	CHECK_EQ(kh_add(path, "h", key_a, false, sub), 0);
+	CHECK_EQ(mode_of(sub), DIR_MODE);
+	CHECK_EQ(mode_of(path), FILE_MODE);
+	snprintf(path, sizeof(path), "%s/x/known_hosts", sub);
+	CHECK_EQ(kh_add(path, "h", key_a, false, sub), -ENOENT);
+
+	/* Not writable; a name too long for a line. */
+	f = put_file("readonly", "", 0);
+	CHECK_EQ(chmod(f, READ_ONLY), 0);
+	if (geteuid())
+		CHECK_EQ(kh_add(f, "h", key_a, false, NULL), -EACCES);
+	memset(want, 'a', KH_NAME_MAX + 1);
+	want[KH_NAME_MAX + 1] = '\0';
+	CHECK_EQ(kh_add(path, want, key_a, false, NULL), -EINVAL);
+}
+
 static void make_key(uint8_t *pub, char *b64)
 {
 	uint8_t priv[CRYPTO_SIG_PRIV_LEN];
@@ -498,6 +667,9 @@ int main(void)
 	RUN(other_types);
 	RUN(skipped_lines);
 	RUN(read_errors);
+	RUN(entry);
+	RUN(add);
+	RUN(bad_names);
 	crypto_exit();
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
 	CHECK_EQ(system(cmd), 0);
