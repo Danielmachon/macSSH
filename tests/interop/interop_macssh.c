@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * The macssh program against OpenSSH's sshd -i through ProxyCommand:
+ * first contact on a terminal, the known_hosts files both write and
+ * read, refusals, and what sshd's log says macssh sent it.
+ *
+ * usage: interop_macssh DIR, the directory tests/ext/openssh.sh built in.
+ */
+
+#include <errno.h>
+#include <poll.h>
+#include <pty.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "../unit/test.h"
+
+#define OPENSSH		"openssh-10.6p2"
+#define HOST		"interop-host"
+#define PATH_SIZE	4352
+#define OUT_MAX		65536
+#define WAIT_MS		10000
+#define ARGS_MAX	32
+
+static const char *dir;
+static char macssh_path[4096], run_dir[4096], home[2 * PATH_SIZE];
+static char known[2 * PATH_SIZE], keygen[PATH_SIZE];
+/* "HOST ssh-mldsa44-ed25519 BASE64", as known_hosts lists sshd's key. */
+static char host_line[16384];
+
+/* What a run printed, and how it ended. */
+struct result {
+	int status;	/* the exit status, or -1 */
+	char out[OUT_MAX], err[OUT_MAX];
+};
+
+/*
+ * The ProxyCommand option for sshd with the config lines @extra, its
+ * log in @log.
+ */
+static const char *proxy(const char *name, const char *extra, char *log)
+{
+	static char opt[3 * PATH_SIZE];
+	char cfg[PATH_SIZE];
+	FILE *f;
+
+	snprintf(cfg, sizeof(cfg), "%s/%s.cfg", run_dir, name);
+	snprintf(log, PATH_SIZE, "%s/%s.log", run_dir, name);
+	unlink(log);
+	f = fopen(cfg, "w");
+	CHECK(f);
+	if (!f)
+		exit(EXIT_FAILURE);
+	fprintf(f,
+		"HostKey %s/keys/host_mldsa\n"
+		"HostKey %s/keys/host_ed25519\n"
+		"PidFile none\n"
+		"StrictModes no\n"
+		"SshdSessionPath %s/" OPENSSH "/sshd-session\n"
+		"SshdAuthPath %s/" OPENSSH "/sshd-auth\n"
+		"LogLevel DEBUG3\n"
+		"%s",
+		dir, dir, dir, dir, extra ? extra : "");
+	fclose(f);
+	snprintf(opt, sizeof(opt),
+		 "ProxyCommand %s/" OPENSSH "/sshd -i -f %s -E %s", dir, cfg,
+		 log);
+
+	return opt;
+}
+
+static void make_argv(char **argv, const char *const *args)
+{
+	int n = 0;
+
+	argv[n++] = macssh_path;
+	argv[n++] = "-F";
+	argv[n++] = "none";
+	argv[n++] = "-o";
+	argv[n++] = "GlobalKnownHostsFile none";
+	for (; *args && n + 1 < ARGS_MAX; args++)
+		argv[n++] = (char *)*args;
+	argv[n] = NULL;
+}
+
+static char *envp[] = { home, "PATH=/usr/bin:/bin", NULL };
+
+static void slurp(FILE *f, char *out)
+{
+	size_t n;
+
+	rewind(f);
+	n = fread(out, 1, OUT_MAX - 1, f);
+	out[n] = '\0';
+	fclose(f);
+}
+
+/* Run macssh with @args, without a terminal. */
+static void run(struct result *res, const char *const *args)
+{
+	FILE *out = tmpfile(), *err = tmpfile();
+	char *argv[ARGS_MAX];
+	int status;
+	pid_t pid;
+
+	CHECK(out && err);
+	make_argv(argv, args);
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+	if (!pid) {
+		setsid();
+		dup2(fileno(out), STDOUT_FILENO);
+		dup2(fileno(err), STDERR_FILENO);
+		execve(macssh_path, argv, envp);
+		_exit(EXIT_FAILURE);
+	}
+	res->status = -1;
+	if (waitpid(pid, &status, 0) == pid && WIFEXITED(status))
+		res->status = WEXITSTATUS(status);
+	slurp(out, res->out);
+	slurp(err, res->err);
+}
+
+/*
+ * Run macssh with @args on a terminal of its own, typing @answer once
+ * it asks. Everything shown is in out.
+ */
+static void run_pty(struct result *res, const char *const *args,
+		    const char *answer)
+{
+	char *argv[ARGS_MAX];
+	size_t n = 0;
+	int master, status;
+	pid_t pid;
+
+	make_argv(argv, args);
+	fflush(stderr);
+	pid = forkpty(&master, NULL, NULL, NULL);
+	CHECK(pid >= 0);
+	if (pid < 0)
+		return;
+	if (!pid) {
+		execve(macssh_path, argv, envp);
+		_exit(EXIT_FAILURE);
+	}
+	for (;;) {
+		struct pollfd p = { .fd = master, .events = POLLIN };
+		ssize_t got;
+
+		if (poll(&p, 1, WAIT_MS) != 1)
+			break;
+		got = read(master, res->out + n, OUT_MAX - 1 - n);
+		/* EIO once macssh has ended. */
+		if (got <= 0)
+			break;
+		n += got;
+		res->out[n] = '\0';
+		if (answer && strstr(res->out, "? ")) {
+			CHECK_EQ(write(master, answer, strlen(answer)),
+				 (ssize_t)strlen(answer));
+			answer = NULL;
+		}
+	}
+	res->out[n] = '\0';
+	res->err[0] = '\0';
+	close(master);
+	res->status = -1;
+	if (waitpid(pid, &status, 0) == pid && WIFEXITED(status))
+		res->status = WEXITSTATUS(status);
+}
+
+#define MACSSH(res, ...) \
+	run(res, (const char *const[]){ __VA_ARGS__, NULL })
+#define MACSSH_PTY(res, answer, ...) \
+	run_pty(res, (const char *const[]){ __VA_ARGS__, NULL }, answer)
+
+static void has(const char *text, const char *what)
+{
+	if (!strstr(text, what))
+		fprintf(stderr, "wanted \"%s\" in: %s\n", what, text);
+	CHECK(strstr(text, what));
+}
+
+static void read_file(const char *path, char *out, size_t size)
+{
+	FILE *f = fopen(path, "r");
+	size_t n = 0;
+
+	if (f) {
+		n = fread(out, 1, size - 1, f);
+		fclose(f);
+	}
+	out[n] = '\0';
+}
+
+static void put_known(const char *text)
+{
+	FILE *f;
+
+	unlink(known);
+	if (!text)
+		return;
+	f = fopen(known, "w");
+	CHECK(f && fputs(text, f) >= 0);
+	if (f)
+		fclose(f);
+	CHECK_EQ(chmod(known, 0600), 0);
+}
+
+/* What sshd logged, waiting a moment for it to finish writing. */
+static void read_log(const char *log, char *out, size_t size)
+{
+	struct timespec wait = { 0, 100000000 };
+
+	for (int i = 0; i < 20; i++) {
+		read_file(log, out, size);
+		if (strstr(out, "Received disconnect") ||
+		    strstr(out, "Unable to negotiate"))
+			break;
+		nanosleep(&wait, NULL);
+	}
+}
+
+/* Whether ssh-keygen -F finds @name in known_hosts. */
+static bool keygen_finds(const char *name)
+{
+	char cmd[4 * PATH_SIZE];
+
+	snprintf(cmd, sizeof(cmd), "%s -F %s -f %s >/dev/null", keygen, name,
+		 known);
+
+	return system(cmd) == 0;
+}
+
+static void line_with_newline(char *out, size_t size)
+{
+	snprintf(out, size, "%s\n", host_line);
+}
+
+TEST(first_contact)
+{
+	static char text[OUT_MAX], log_text[OUT_MAX];
+	char log[PATH_SIZE], fp[128], answer[160];
+	struct result r;
+	const char *p;
+
+	/* yes: added, and OpenSSH finds it. */
+	put_known(NULL);
+	MACSSH_PTY(&r, "yes\n", "-o", proxy("first", NULL, log), HOST);
+	CHECK_EQ(r.status, 255);
+	has(r.out, "The authenticity of host '" HOST "' cannot be "
+		   "established.");
+	has(r.out, "login is not implemented yet");
+	read_file(known, text, sizeof(text));
+	line_with_newline(log_text, sizeof(log_text));
+	CHECK(!strcmp(text, log_text));
+	CHECK(keygen_finds(HOST));
+	/* Goodbye: SSH_DISCONNECT_BY_APPLICATION. */
+	read_log(log, log_text, sizeof(log_text));
+	has(log_text, "Received disconnect from UNKNOWN port 65535:11:");
+
+	/* The fingerprint pasted, as shown. */
+	p = strstr(r.out, "fingerprint is ");
+	CHECK(p);
+	if (!p)
+		return;
+	snprintf(fp, sizeof(fp), "%.*s", (int)strcspn(p + 15, ".\r\n"),
+		 p + 15);
+	snprintf(answer, sizeof(answer), "%s\n", fp);
+	put_known(NULL);
+	MACSSH_PTY(&r, answer, "-o", proxy("first-fp", NULL, log), HOST);
+	CHECK_EQ(r.status, 255);
+	CHECK(keygen_finds(HOST));
+
+	/* no: refused, and sshd is told the key could not be verified. */
+	put_known("");
+	MACSSH_PTY(&r, "no\n", "-o", proxy("first-no", NULL, log), HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.out, "was not taken");
+	read_file(known, text, sizeof(text));
+	CHECK(!text[0]);
+	read_log(log, log_text, sizeof(log_text));
+	has(log_text, "Received disconnect from UNKNOWN port 65535:9:");
+}
+
+TEST(accept_new)
+{
+	static char text[OUT_MAX], want[OUT_MAX];
+	char log[PATH_SIZE];
+	struct result r;
+
+	put_known(NULL);
+	MACSSH(&r, "-o", proxy("accept-new", NULL, log), "-o",
+	       "StrictHostKeyChecking accept-new", HOST);
+	CHECK_EQ(r.status, 255);
+	has(r.err, "added to ");
+	read_file(known, text, sizeof(text));
+	line_with_newline(want, sizeof(want));
+	CHECK(!strcmp(text, want));
+	CHECK(keygen_finds(HOST));
+
+	/* Known now, with no change to the file. */
+	MACSSH(&r, "-o", proxy("known", NULL, log), HOST);
+	CHECK_EQ(r.status, 255);
+	has(r.err, "known_hosts:1");
+	has(r.err, "login is not implemented yet");
+	read_file(known, text, sizeof(text));
+	CHECK(!strcmp(text, want));
+}
+
+TEST(hashed)
+{
+	static char text[OUT_MAX], want[OUT_MAX];
+	char log[PATH_SIZE], cmd[4 * PATH_SIZE];
+	struct result r;
+
+	/* Written hashed, and found by ssh-keygen -F. */
+	put_known(NULL);
+	MACSSH(&r, "-o", proxy("hash", NULL, log), "-o",
+	       "StrictHostKeyChecking accept-new", "-o", "HashKnownHosts yes",
+	       HOST);
+	CHECK_EQ(r.status, 255);
+	read_file(known, text, sizeof(text));
+	CHECK(!strncmp(text, "|1|", 3));
+	CHECK(keygen_finds(HOST));
+	MACSSH(&r, "-o", proxy("hash-known", NULL, log), "--probe", HOST);
+	CHECK_EQ(r.status, 0);
+	has(r.err, "known_hosts:1");
+
+	/* Hashed by ssh-keygen -H, and found by macssh. */
+	line_with_newline(want, sizeof(want));
+	put_known(want);
+	snprintf(cmd, sizeof(cmd), "%s -H -f %s >/dev/null 2>&1", keygen,
+		 known);
+	CHECK_EQ(system(cmd), 0);
+	read_file(known, text, sizeof(text));
+	CHECK(!strncmp(text, "|1|", 3));
+	MACSSH(&r, "-o", proxy("keygen-hash", NULL, log), "--probe", HOST);
+	CHECK_EQ(r.status, 0);
+	has(r.err, "known_hosts:1");
+}
+
+TEST(changed_and_revoked)
+{
+	static char text[OUT_MAX], log_text[OUT_MAX];
+	char log[PATH_SIZE], pub[PATH_SIZE], user_key[8192];
+	struct result r;
+
+	/* Another ML-DSA key listed for the host: the user's key. */
+	snprintf(pub, sizeof(pub), "%s/keys/user_mldsa.pub", dir);
+	read_file(pub, user_key, sizeof(user_key));
+	user_key[strcspn(user_key, "\n")] = '\0';
+	*strrchr(user_key, ' ') = '\0';
+	snprintf(text, sizeof(text), HOST " %s\n", user_key);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("changed", NULL, log), "-o",
+	       "StrictHostKeyChecking accept-new", HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.err, "the host key has changed");
+	has(r.err, "remove line 1 of");
+	read_log(log, log_text, sizeof(log_text));
+	has(log_text, "Received disconnect from UNKNOWN port 65535:9:");
+
+	/* Revoked, though listed too. */
+	snprintf(text, sizeof(text), "%s\n@revoked * %s\n", host_line,
+		 strchr(host_line, ' ') + 1);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("revoked", NULL, log), "--probe", HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.err, "is revoked in");
+	CHECK(!r.out[0]);
+}
+
+TEST(refusals)
+{
+	static char log_text[OUT_MAX];
+	char log[PATH_SIZE];
+	struct result r;
+
+	MACSSH(&r, "-o", proxy("no-mlkem", "KexAlgorithms curve25519-sha256\n",
+			       log), "--probe", HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.err, "curve25519-sha256");
+	/* sshd finds no match either, and ends first. */
+	read_log(log, log_text, sizeof(log_text));
+	has(log_text, "Unable to negotiate");
+
+	MACSSH(&r, "-o", proxy("no-mldsa", "HostKeyAlgorithms ssh-ed25519\n",
+			       log), "--probe", HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.err, "has no post-quantum host key");
+}
+
+TEST(probe)
+{
+	static char want[OUT_MAX];
+	char log[PATH_SIZE];
+	struct result r;
+
+	put_known(NULL);
+	MACSSH(&r, "-o", proxy("probe", NULL, log), "--probe", HOST);
+	CHECK_EQ(r.status, 0);
+	line_with_newline(want, sizeof(want));
+	CHECK(!strcmp(r.out, want));
+	CHECK(access(known, F_OK));
+}
+
+/* "HOST type base64" from sshd's host_mldsa.pub. */
+static void make_host_line(void)
+{
+	char path[PATH_SIZE], pub[8192], *sp;
+
+	snprintf(path, sizeof(path), "%s/keys/host_mldsa.pub", dir);
+	read_file(path, pub, sizeof(pub));
+	pub[strcspn(pub, "\n")] = '\0';
+	sp = strchr(pub, ' ');
+	sp = sp ? strchr(sp + 1, ' ') : NULL;
+	if (sp)
+		*sp = '\0';
+	snprintf(host_line, sizeof(host_line), HOST " %s", pub);
+}
+
+int main(int argc, char **argv)
+{
+	char *slash = strrchr(argv[0], '/');
+	char path[PATH_SIZE];
+
+	if (argc != 2) {
+		fputs("usage: interop_macssh DIR\n", stderr);
+		return EXIT_FAILURE;
+	}
+	dir = argv[1];
+	/* macssh is built in .. from here. */
+	snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh",
+		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+	snprintf(keygen, sizeof(keygen), "%s/" OPENSSH "/ssh-keygen", dir);
+	snprintf(run_dir, sizeof(run_dir), "%s/run", dir);
+	mkdir(run_dir, 0700);
+	snprintf(path, sizeof(path), "%s/home", run_dir);
+	mkdir(path, 0700);
+	snprintf(home, sizeof(home), "HOME=%s", path);
+	snprintf(path, sizeof(path), "%s/home/.ssh", run_dir);
+	mkdir(path, 0700);
+	snprintf(known, sizeof(known), "%s/known_hosts", path);
+	signal(SIGPIPE, SIG_IGN);
+	make_host_line();
+
+	RUN(first_contact);
+	RUN(accept_new);
+	RUN(hashed);
+	RUN(changed_and_revoked);
+	RUN(refusals);
+	RUN(probe);
+
+	return test_result();
+}
