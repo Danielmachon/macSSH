@@ -251,10 +251,11 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 }
 
 /* What we may send before our first NEWKEYS. */
+/* A DISCONNECT too, as RFC 10042 asks when the exchange fails. */
 static bool kex_send_ok(const struct packet *p, uint8_t type)
 {
 	return type == SSH_MSG_KEXINIT || type == own_method_msg(p) ||
-	       type == SSH_MSG_NEWKEYS;
+	       type == SSH_MSG_NEWKEYS || type == SSH_MSG_DISCONNECT;
 }
 
 int packet_send(struct packet *p, const uint8_t *payload, size_t len)

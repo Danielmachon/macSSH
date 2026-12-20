@@ -809,9 +809,21 @@ TEST(strict_send)
 	CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_REPLY), -EINVAL);
 	CHECK_EQ(send_msg(&a, SSH_MSG_EXT_INFO), -EINVAL);
 	CHECK_EQ(a.err, 0);
+	CHECK_EQ(a.send_seq, 0);
+	/* A failed exchange is ended with a DISCONNECT. */
+	CHECK_EQ(send_msg(&a, SSH_MSG_DISCONNECT), 0);
+	CHECK_EQ(a.send_seq, 1);
+	packet_free(&a);
+	packet_init(&a);
 	CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
 	CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_INIT), 0);
 	CHECK_EQ(a.send_seq, 2);
+	CHECK_EQ(send_msg(&a, SSH_MSG_DISCONNECT), 0);
+	CHECK_EQ(a.send_seq, 3);
+	packet_free(&a);
+	packet_init(&a);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_INIT), 0);
 	CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
 	CHECK(a.send_kex_done);
 	CHECK_EQ(a.send_seq, 0);

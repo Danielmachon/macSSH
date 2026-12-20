@@ -109,8 +109,9 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len);
 /*
  * Make a packet of the @len bytes at @payload, to be sent. -ENOBUFS if
  * too much waits to be sent already: hand that to the transport first.
- * -EINVAL for a message not allowed before our first NEWKEYS, and
- * -EOVERFLOW if the sequence number would wrap.
+ * -EINVAL for a message not allowed before our first NEWKEYS (but a
+ * DISCONNECT always is), and -EOVERFLOW if the sequence number would
+ * wrap.
  */
 int packet_send(struct packet *p, const uint8_t *payload, size_t len);
 
