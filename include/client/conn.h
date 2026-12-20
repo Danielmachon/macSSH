@@ -1,0 +1,80 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef MACSSH_CLIENT_CONN_H
+#define MACSSH_CLIENT_CONN_H
+
+/*
+ * A connection to a server: transport, version exchange, packet layer
+ * and key exchange in one event loop, with the server's host key looked
+ * up in known_hosts and taken or refused as the configuration says.
+ * What is refused is said on stderr as it happens.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "client/config.h"
+#include "client/knownhosts.h"
+#include "core/kex.h"
+#include "core/packet.h"
+#include "core/version.h"
+#include "transport/transport.h"
+
+/* What is kept of a DISCONNECT's description. */
+#define CONN_DISCONNECT_TEXT_MAX	256
+
+/* What became of the server's host key. */
+enum conn_key {
+	CONN_KEY_NONE,		/* not seen */
+	CONN_KEY_KNOWN,		/* in a known_hosts file */
+	CONN_KEY_ADDED,		/* new, and added to the user's file */
+	CONN_KEY_UNSAVED,	/* new, taken, but it could not be added */
+	CONN_KEY_PROBED,	/* new, seen by a probe, which adds nothing */
+	CONN_KEY_REFUSED,	/* a message said why */
+};
+
+struct conn_opts {
+	/* Look, but never ask about a host key or write one. */
+	bool probe;
+	/* The directory that may be made for the user's known_hosts. */
+	const char *ssh_dir;
+};
+
+struct conn {
+	const struct config *cfg;
+	struct conn_opts opts;
+	char name[KH_NAME_MAX + 1];	/* the host in known_hosts */
+	struct transport *t;
+	struct version v;
+	struct packet p;
+	struct kex k;
+	/* The server's first KEXINIT, to say what it offers. */
+	struct buf kexinit;
+	struct kh_result kh;
+	enum conn_key key;
+	uint8_t host_pub[CRYPTO_SIG_PUB_LEN];
+	/* A DISCONNECT from the server, and whether keys protected it. */
+	bool disconnected, disconnect_keyed;
+	uint32_t disconnect_code;
+	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
+	uint64_t deadline;		/* in ms, 0 for none */
+};
+
+/*
+ * Start connecting to the host @cfg names, which must outlive @c:
+ * through its ProxyCommand, or over TCP. -EINVAL if the host name is
+ * one known_hosts cannot hold.
+ */
+int conn_open(struct conn *c, const struct config *cfg,
+	      const struct conn_opts *opts);
+
+/*
+ * Run until the first key exchange is done. Errors are those of the
+ * layers, -ECONNRESET if the server closed or disconnected, and
+ * -ETIMEDOUT after ConnectTimeout.
+ */
+int conn_keyed(struct conn *c);
+
+/* Say goodbye to the server if keys are set, then close and free. */
+void conn_close(struct conn *c);
+
+#endif

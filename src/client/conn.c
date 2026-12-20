@@ -1,0 +1,412 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "client/conn.h"
+#include "client/hostkey.h"
+#include "core/ssh.h"
+#include "util/log.h"
+#include "util/mem.h"
+
+/* How long closing waits for our DISCONNECT to go out. */
+#define CONN_CLOSE_MS	1000
+#define MS_PER_SEC	1000
+#define NS_PER_MS	1000000
+/* Bytes taken from the transport at a time. */
+#define CONN_READ_MAX	16384
+/* Our DISCONNECT: message number, reason and two empty strings. */
+#define CONN_BYE_MAX	(1 + 3 * sizeof(uint32_t))
+
+static uint64_t now_ms(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts))
+		return 0;
+
+	return (uint64_t)ts.tv_sec * MS_PER_SEC + ts.tv_nsec / NS_PER_MS;
+}
+
+static void set_deadline(struct conn *c)
+{
+	int secs = c->cfg->connect_timeout;
+
+	c->deadline = secs > 0 ? now_ms() + (uint64_t)secs * MS_PER_SEC : 0;
+}
+
+static int look_up(struct conn *c, const uint8_t *pub)
+{
+	/* The user's files, then the system's. */
+	const struct config_files *lists[] = {
+		&c->cfg->user_known_hosts, &c->cfg->global_known_hosts,
+	};
+
+	kh_result_init(&c->kh);
+	for (size_t i = 0; i < ARRAY_SIZE(lists); i++) {
+		const struct config_files *f = lists[i];
+
+		for (size_t j = 0; j < f->n; j++) {
+			int err = kh_check_file(f->path[j], c->name, pub,
+						&c->kh);
+
+			/* Without every file, a changed key could pass. */
+			if (err) {
+				log_err("cannot read %s: %s", f->path[j],
+					strerror(-err));
+				return err;
+			}
+		}
+	}
+
+	return 0;
+}
+
+static int refuse(struct conn *c)
+{
+	c->key = CONN_KEY_REFUSED;
+
+	return -EPERM;
+}
+
+static int say_changed(struct conn *c, const char *fp)
+{
+	char known[HOSTKEY_FP_SIZE];
+	int err = hostkey_fingerprint(c->kh.known, known);
+
+	if (err)
+		return err;
+	log_err("%s: the host key has changed: the server offers %s, but "
+		"%s:%lu has %s", c->name, fp, c->kh.at.file, c->kh.at.line,
+		known);
+	log_err("someone may be intercepting the connection, or the "
+		"server's key was replaced; if %s is right, remove line %lu "
+		"of %s and connect again", fp, c->kh.at.line, c->kh.at.file);
+
+	return refuse(c);
+}
+
+static int say_revoked(struct conn *c, const char *fp)
+{
+	log_err("%s: the host key %s is revoked in %s:%lu", c->name, fp,
+		c->kh.at.file, c->kh.at.line);
+
+	return refuse(c);
+}
+
+static void say_other_type(const struct conn *c)
+{
+	log_err("%s is known with a %s key in %s:%lu, which macSSH cannot "
+		"check this key against", c->name, c->kh.other_type,
+		c->kh.other_at.file, c->kh.other_at.line);
+}
+
+/* Add the key to the user's first file; if that fails, still take it. */
+static int add_key(struct conn *c, const char *fp)
+{
+	const struct config_files *f = &c->cfg->user_known_hosts;
+	int err;
+
+	/* A key that cannot be remembered would be taken every time. */
+	if (!f->n) {
+		log_err("%s: UserKnownHostsFile is none, so the new key %s "
+			"cannot be remembered, and it is not taken", c->name,
+			fp);
+		return refuse(c);
+	}
+	err = kh_add(f->path[0], c->name, c->host_pub,
+		     c->cfg->hash_known_hosts, c->opts.ssh_dir);
+	if (err) {
+		log_warn("cannot add %s (%s) to %s: %s; taken for this "
+			 "connection only", c->name, fp, f->path[0],
+			 strerror(-err));
+		c->key = CONN_KEY_UNSAVED;
+		return 0;
+	}
+	c->key = CONN_KEY_ADDED;
+
+	return 0;
+}
+
+static int new_host(struct conn *c, const char *fp)
+{
+	if (c->opts.probe) {
+		c->key = CONN_KEY_PROBED;
+		return 0;
+	}
+	/* Only a person who was asked may take it over another type. */
+	if (c->kh.other && c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW) {
+		say_other_type(c);
+		log_err("%s: StrictHostKeyChecking accept-new does not take "
+			"its new key %s without asking", c->name, fp);
+		return refuse(c);
+	}
+	if (c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW)
+		return add_key(c, fp);
+	if (c->kh.other)
+		say_other_type(c);
+	if (c->cfg->strict == CONFIG_STRICT_YES)
+		log_err("%s: the host key %s is not known, and "
+			"StrictHostKeyChecking yes refuses unknown hosts",
+			c->name, fp);
+	else
+		log_err("%s: the host key %s is not known and there is no "
+			"terminal to ask on; macssh --probe %s shows the line "
+			"to add to known_hosts once the key is checked",
+			c->name, fp, c->cfg->host_name);
+
+	return refuse(c);
+}
+
+/* The host key callback: the key has signed the exchange hash. */
+static int check_host_key(void *arg, const uint8_t *pub, size_t len)
+{
+	char fp[HOSTKEY_FP_SIZE];
+	struct conn *c = arg;
+	int err;
+
+	if (len != sizeof(c->host_pub))
+		return -EINVAL;
+	memcpy(c->host_pub, pub, len);
+	err = hostkey_fingerprint(pub, fp);
+	if (!err)
+		err = look_up(c, pub);
+	if (err) {
+		c->key = CONN_KEY_REFUSED;
+		return err;
+	}
+	switch (c->kh.status) {
+	case KH_KNOWN:
+		c->key = CONN_KEY_KNOWN;
+		break;
+	case KH_REVOKED_KEY:
+		err = say_revoked(c, fp);
+		break;
+	case KH_CHANGED:
+		err = say_changed(c, fp);
+		break;
+	case KH_NEW:
+		err = new_host(c, fp);
+		break;
+	}
+
+	return err;
+}
+
+static int start_transport(struct conn *c)
+{
+	const struct config *cfg = c->cfg;
+	char port[CONFIG_PORT_SIZE];
+	int err;
+
+	if (cfg->proxy_command) {
+		err = transport_command_new(&c->t, cfg->proxy_command);
+	} else {
+		snprintf(port, sizeof(port), "%u", cfg->port);
+		err = transport_tcp_new(&c->t, cfg->host_name, port,
+					cfg->connect_timeout * MS_PER_SEC);
+	}
+	if (!err)
+		err = transport_connect(c->t);
+
+	return err;
+}
+
+int conn_open(struct conn *c, const struct config *cfg,
+	      const struct conn_opts *opts)
+{
+	int err;
+
+	memset(c, 0, sizeof(*c));
+	c->cfg = cfg;
+	c->opts = *opts;
+	version_init(&c->v);
+	packet_init(&c->p);
+	kex_setup(&c->k, &c->p, &c->v, check_host_key, c);
+	buf_init(&c->kexinit, PACKET_LEN_MAX);
+	err = kh_name(c->name, cfg->host_name, cfg->port);
+	if (err) {
+		log_err("%s: not a host name macSSH can check", cfg->host_name);
+		return err;
+	}
+	set_deadline(c);
+	err = version_put(&c->v, &c->p.out);
+	if (!err)
+		err = kex_start(&c->k);
+	if (!err)
+		err = start_transport(c);
+
+	return err;
+}
+
+/* Hand what waits to be sent to the transport. */
+static int write_out(struct conn *c)
+{
+	const uint8_t *data;
+	size_t len;
+	ssize_t n;
+
+	packet_out(&c->p, &data, &len);
+	if (!len)
+		return 0;
+	n = transport_write(c->t, data, len);
+	if (n == -EAGAIN)
+		return 0;
+	if (n < 0)
+		return n;
+
+	return packet_out_done(&c->p, n);
+}
+
+/* Feed what the transport has: -EAGAIN if nothing, -ECONNRESET at end. */
+static int read_in(struct conn *c)
+{
+	uint8_t data[CONN_READ_MAX];
+	size_t len = sizeof(data), used = 0;
+	ssize_t n;
+	int err;
+
+	if (c->v.done && len > packet_room(&c->p))
+		len = packet_room(&c->p);
+	n = transport_read(c->t, data, len);
+	if (n == 0)
+		return -ECONNRESET;
+	if (n < 0)
+		return n;
+	if (!c->v.done) {
+		err = version_feed(&c->v, data, n, &used);
+		if (err != -EAGAIN && err)
+			return err;
+	}
+	if (used < (size_t)n)
+		return packet_feed(&c->p, data + used, n - used);
+
+	return 0;
+}
+
+/* Keep what a DISCONNECT says, for the message. */
+static void note_disconnect(struct conn *c, const uint8_t *pl, size_t len)
+{
+	const uint8_t *text;
+	size_t n;
+	struct rd r;
+	uint8_t type;
+
+	c->disconnected = true;
+	c->disconnect_keyed = c->k.done > 0;
+	rd_init(&r, pl, len);
+	if (rd_u8(&r, &type) || rd_u32(&r, &c->disconnect_code) ||
+	    rd_string(&r, &text, &n))
+		return;
+	if (n >= sizeof(c->disconnect_text))
+		n = sizeof(c->disconnect_text) - 1;
+	memcpy(c->disconnect_text, text, n);
+	c->disconnect_text[n] = '\0';
+}
+
+static int take(struct conn *c, const uint8_t *pl, size_t len)
+{
+	int err;
+
+	if (pl[0] == SSH_MSG_DISCONNECT) {
+		note_disconnect(c, pl, len);
+		return -ECONNRESET;
+	}
+	if (pl[0] == SSH_MSG_KEXINIT && !c->k.done && !c->kexinit.len) {
+		err = buf_put_bytes(&c->kexinit, pl, len);
+		if (err)
+			return err;
+	}
+	/* Nothing but the exchange may come before it is done. */
+	err = kex_recv(&c->k, pl, len);
+
+	return err == KEX_PASS ? -EPROTO : err;
+}
+
+int conn_keyed(struct conn *c)
+{
+	const uint8_t *pl, *data;
+	size_t len, out_len;
+	int err = 0, wait;
+
+	for (;;) {
+		while (c->v.done &&
+		       (err = packet_next(&c->p, &pl, &len)) == 0) {
+			err = take(c, pl, len);
+			if (err)
+				return err;
+			if (c->k.done)
+				return write_out(c);
+		}
+		if (c->v.done && err != -EAGAIN)
+			return err;
+		err = write_out(c);
+		if (err)
+			return err;
+		err = read_in(c);
+		if (!err)
+			continue;
+		if (err != -EAGAIN)
+			return err;
+		wait = -1;
+		if (c->deadline) {
+			uint64_t now = now_ms();
+
+			if (now >= c->deadline)
+				return -ETIMEDOUT;
+			wait = c->deadline - now;
+		}
+		packet_out(&c->p, &data, &out_len);
+		err = transport_wait(c->t, out_len, NULL, 0, wait);
+		if (err)
+			return err;
+	}
+}
+
+/* Send DISCONNECT by application, and give it a moment to go out. */
+static void say_goodbye(struct conn *c)
+{
+	uint64_t end = now_ms() + CONN_CLOSE_MS;
+	const uint8_t *data;
+	struct buf bye;
+	size_t len;
+	int err;
+
+	/* No description, no language tag. */
+	buf_init(&bye, CONN_BYE_MAX);
+	err = buf_put_u8(&bye, SSH_MSG_DISCONNECT);
+	if (!err)
+		err = buf_put_u32(&bye, SSH_DISCONNECT_BY_APPLICATION);
+	if (!err)
+		err = buf_put_cstring(&bye, "");
+	if (!err)
+		err = buf_put_cstring(&bye, "");
+	if (!err)
+		err = packet_send(&c->p, bye.data, bye.len);
+	buf_free(&bye);
+	if (err)
+		return;
+	for (;;) {
+		uint64_t now = now_ms();
+
+		if (write_out(c))
+			return;
+		packet_out(&c->p, &data, &len);
+		if (!len || now >= end ||
+		    transport_wait(c->t, true, NULL, 0, end - now))
+			return;
+	}
+}
+
+void conn_close(struct conn *c)
+{
+	if (c->t && c->k.done && !c->k.err && !c->disconnected)
+		say_goodbye(c);
+	transport_close(c->t);
+	c->t = NULL;
+	kex_free(&c->k);
+	packet_free(&c->p);
+	buf_free(&c->kexinit);
+}
