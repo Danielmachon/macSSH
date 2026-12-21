@@ -40,7 +40,7 @@ static uint8_t pub[CRYPTO_SIG_PUB_LEN], other[CRYPTO_SIG_PUB_LEN];
 static char fp[HOSTKEY_FP_SIZE], other_fp[HOSTKEY_FP_SIZE];
 
 /* What a connection said on stderr. */
-static char said[8192];
+static char said[65536];
 /* The terminal a connection asks on, if any. */
 static const char *ask_tty;
 
@@ -172,6 +172,32 @@ TEST(known)
 	CHECK(!said[0]);
 	CHECK_MEM(r.c.host_pub, pub, sizeof(pub));
 	CHECK(r.c.kexinit.len > 0 && r.c.kexinit.data[0] == SSH_MSG_KEXINIT);
+	done(&r);
+}
+
+/* At debug3, every message of the exchange is traced, each way. */
+TEST(trace)
+{
+	struct run r;
+
+	put_known(line_for("testhost", pub), 0600);
+	log_set_level(LOG_DEBUG3);
+	run(&r, KEXED, NULL, false);
+	log_set_level(LOG_INFO);
+	CHECK_EQ(r.err, 0);
+	check_said("debug3: packet sent #0: 20 KEXINIT, ");
+	check_said("debug3: packet taken #0: 20 KEXINIT, ");
+	check_said("debug3: packet sent #1: 30 KEX_HYBRID_INIT, ");
+	check_said("debug3: packet taken #1: 31 KEX_HYBRID_REPLY, ");
+	check_said("debug3: packet sent #2: 21 NEWKEYS, 1 bytes\n"
+		   "macssh: debug3:   0000: 15\n");
+	check_said("debug3: packet taken #2: 21 NEWKEYS, 1 bytes\n");
+	done(&r);
+
+	/* Not below it: the trace is not even made then. */
+	run(&r, KEXED, NULL, false);
+	CHECK(!r.c.p.trace);
+	CHECK(!strstr(said, "packet"));
 	done(&r);
 }
 
@@ -1321,6 +1347,7 @@ int main(int argc, char **argv)
 	make_key(NULL, other, other_fp);
 	CHECK_EQ(mkdir(ssh_dir, 0700), 0);
 	RUN(known);
+	RUN(trace);
 	RUN(waits_for_line);
 	RUN(accept_new);
 	RUN(files);

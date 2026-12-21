@@ -54,6 +54,12 @@ void log_to_syslog(enum logsys_facility facility);
 int log_set_verbose(char *const *lists, size_t n);
 
 /*
+ * Whether a message at @level may be printed: by the level set, or as
+ * LogVerbose may want it, which depends on where it comes from.
+ */
+bool log_may_show(enum log_level level);
+
+/*
  * Print one line to stderr, or where log_to_file() or log_to_syslog()
  * said; a trailing newline is added. Text is shown as log_escape() puts
  * it. @file, @func and @line say where it comes from, for LogVerbose.

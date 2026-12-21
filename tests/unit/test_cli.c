@@ -452,6 +452,7 @@ TEST(syslog)
 	has(got, "]: warning: cannot add");
 	has(got, "]: error: ");
 	has(got, "]: debug1: ");
+	has(got, "]: debug3: packet sent #0: 20 KEXINIT, ");
 
 	/* One message each, after those of LOCAL3. */
 	end = got + strlen(got);
@@ -788,6 +789,13 @@ TEST(levels)
 	       "LogVerbose knownhosts.c:*", "testhost");
 	has(r.err, "debug1: knownhosts.c:");
 	has(r.err, "known_hosts:1: malformed, skipped");
+
+	/* The trace of messages too, which -v does not reach. */
+	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-o",
+	       "LogVerbose trace.c:*", "testhost");
+	has(r.err, "debug3: trace.c:trace_packet():");
+	has(r.err, "packet sent #0: 20 KEXINIT, ");
+	has(r.err, "packet taken #0: 20 KEXINIT, ");
 
 	/* -E: all of it in the file, none on stderr. */
 	snprintf(path, sizeof(path), "%s/log", dir);

@@ -288,6 +288,11 @@ void log_show(const char *text, size_t len)
 	fputc('\n', stderr);
 }
 
+bool log_may_show(enum log_level level)
+{
+	return level <= log_level || log_n_verbose;
+}
+
 void log_msg(enum log_level level, const char *file, const char *func,
 	     int at, const char *fmt, ...)
 {
@@ -298,7 +303,7 @@ void log_msg(enum log_level level, const char *file, const char *func,
 	va_list ap;
 	int len;
 
-	if (level > log_level && !log_n_verbose)
+	if (!log_may_show(level))
 		return;
 
 	/* As OpenSSH: a message LogVerbose wants says where it is from. */

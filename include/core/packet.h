@@ -74,6 +74,13 @@
 #define PACKET_HELD_SENT_MAX \
 	(PACKET_HELD_MAX / (BUF_U32_LEN + 1) * (1 + PACKET_OVERHEAD_MAX))
 
+/*
+ * Told of each message as it is sealed to be sent (@sent) or taken in,
+ * with its sequence number, for a trace of the connection.
+ */
+typedef void packet_trace_fn(void *arg, bool sent, uint32_t seq,
+			     const uint8_t *payload, size_t len);
+
 struct packet {
 	/*
 	 * Bytes are taken from the front of each buffer, at an offset,
@@ -105,6 +112,9 @@ struct packet {
 	struct crypto_aead *recv_aead, *send_aead;
 	size_t recv_block, send_block;
 	int err;
+	/* NULL for no trace. */
+	packet_trace_fn *trace;
+	void *trace_arg;
 };
 
 void packet_init(struct packet *p);
@@ -119,6 +129,9 @@ void packet_free(struct packet *p);
  */
 int packet_set_send_key(struct packet *p, struct crypto_aead *aead);
 void packet_set_recv_key(struct packet *p, struct crypto_aead *aead);
+
+/* Tell @fn, with @arg, of every message from now on; NULL for none. */
+void packet_set_trace(struct packet *p, packet_trace_fn *fn, void *arg);
 
 /*
  * Free space for received bytes. packet_feed() takes at most this; once

@@ -131,7 +131,11 @@ Never ask for a pseudo-terminal.
 .TP
 .B \-v
 Say more: debug messages, marked debug1, as LogLevel DEBUG1 shows them;
-twice, debug2 as well; three times, debug3.
+twice, debug2 as well; three times, debug3, with a trace of every
+message sent and taken, its number, name, length and bytes in hex, but
+with what may be secret or private blanked: the data of channels, a
+password and keyboard-interactive answers, whose length is not told
+either, and the values of variables sent.
 .TP
 .B \-V
 Print the version.

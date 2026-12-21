@@ -25,6 +25,8 @@
 #define SSH_MSG_USERAUTH_SUCCESS		52
 #define SSH_MSG_USERAUTH_BANNER			53
 #define SSH_MSG_USERAUTH_PK_OK			60
+/* Keyboard-interactive, RFC 4256 */
+#define SSH_MSG_USERAUTH_INFO_RESPONSE		61
 
 /* Connection, RFC 4254 */
 #define SSH_MSG_GLOBAL_REQUEST			80

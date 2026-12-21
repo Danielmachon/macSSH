@@ -10,6 +10,7 @@
 #include "client/conn.h"
 #include "client/hostkey.h"
 #include "client/prompt.h"
+#include "client/trace.h"
 #include "core/ssh.h"
 #include "util/log.h"
 #include "util/mem.h"
@@ -330,6 +331,11 @@ int conn_open(struct conn *c, const struct config *cfg,
 
 	set_deadline(c);
 	c->opened_at = now_ms();
+
+	/* The trace costs, so only when it may be shown. */
+	if (log_may_show(LOG_DEBUG3))
+		packet_set_trace(&c->p, trace_packet, NULL);
+
 	err = version_put(&c->v, &c->p.out);
 	if (!err)
 		err = start_transport(c);

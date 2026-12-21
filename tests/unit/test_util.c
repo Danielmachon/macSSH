@@ -161,9 +161,12 @@ TEST(log_verbose)
 	char big[1010] = "";
 	const char *got;
 
+	CHECK(log_may_show(LOG_INFO) && !log_may_show(LOG_VERBOSE));
+
 	/* capture() logs from its own place, which no pattern names. */
 	CHECK_EQ(log_set_verbose(lists, ARRAY_SIZE(lists)), 0);
 	CHECK(!strcmp(capture(LOG_DEBUG, "hidden"), ""));
+	CHECK(log_may_show(LOG_DEBUG3));
 
 	/* This one does, and the message says where it comes from. */
 	lists[1] = "test_util.c:capture():*";

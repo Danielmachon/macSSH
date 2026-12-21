@@ -63,6 +63,12 @@ static int packet_fail(struct packet *p, int err)
 	return err;
 }
 
+void packet_set_trace(struct packet *p, packet_trace_fn *fn, void *arg)
+{
+	p->trace = fn;
+	p->trace_arg = arg;
+}
+
 /* The messages held while keys were renewed, in their order. */
 static int release(struct packet *p)
 {
@@ -273,8 +279,8 @@ static int skip_guess(struct packet *p, uint8_t type, size_t used,
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 {
 	size_t tag = p->recv_aead ? CRYPTO_AEAD_TAG_LEN : 0;
+	uint32_t plen, seq;
 	size_t in_len;
-	uint32_t plen;
 	uint8_t *in;
 	uint8_t pad;
 	int err;
@@ -321,6 +327,8 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 		return skip_guess(p, in[PACKET_PAYLOAD_OFF],
 				  PACKET_LENGTH_LEN + plen + tag, payload, len);
 
+	/* Its number, before recv_check() counts it or NEWKEYS resets it. */
+	seq = p->recv_seq;
 	err = recv_check(p, in[PACKET_PAYLOAD_OFF]);
 	if (err)
 		return packet_fail(p, err);
@@ -328,6 +336,9 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 	*payload = in + PACKET_PAYLOAD_OFF;
 	*len = plen - 1 - pad;
 	p->in_used = PACKET_LENGTH_LEN + plen + tag;
+
+	if (p->trace)
+		p->trace(p->trace_arg, false, seq, *payload, *len);
 
 	if (in[PACKET_PAYLOAD_OFF] == SSH_MSG_NEWKEYS)
 		p->recv_bytes = 0;
@@ -434,6 +445,9 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 		p->out.len -= total;
 		return packet_fail(p, err);
 	}
+
+	if (p->trace)
+		p->trace(p->trace_arg, true, p->send_seq, payload, len);
 
 	if (payload[0] == SSH_MSG_KEXINIT && p->send_kex_done)
 		p->holding = true;
