@@ -20,8 +20,10 @@ to weaken them.
 
 Strict key exchange (draft-ietf-sshm-strict-kex) is required, under
 both its draft and its OpenSSH names. Both ciphers are AEAD, so no
-MAC is negotiated. A server that lacks any of these is refused with a
-message saying what it lacks.
+MAC is used; the MAC lists name hmac-sha2-256-etm@openssh.com and
+hmac-sha2-256 only because RFC 4253 section 7.1 wants a name in each
+list, as OpenSSH sends its MACs whatever the cipher. A server that
+lacks any of these is refused with a message saying what it lacks.
 
 ## Security rules
 

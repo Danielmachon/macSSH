@@ -27,6 +27,12 @@ _Static_assert(sizeof(KEX_MARKERS_S) == sizeof(KEX_MARKERS_C),
 	       "both sides' markers fit in KEX_LIST_SIZE");
 /* Cipher, MAC, compression and language lists come one each way. */
 #define DIRECTIONS		2
+/*
+ * Both ciphers carry their own MAC, so no MAC is used; but each list
+ * must name one (RFC 4253 section 7.1), so these are, as OpenSSH lists
+ * its MACs whatever the cipher.
+ */
+#define KEX_MACS		"hmac-sha2-256-etm@openssh.com,hmac-sha2-256"
 
 static const struct {
 	const char *name;
@@ -97,9 +103,8 @@ int kex_put_kexinit(struct buf *out, bool first, bool server)
 		err = buf_put_cstring(out, KEX_HOST_KEY_ALG);
 	for (int i = 0; i < DIRECTIONS && !err; i++)
 		err = put_ciphers(out);
-	/* Both ciphers carry their own MAC, so none is offered. */
 	for (int i = 0; i < DIRECTIONS && !err; i++)
-		err = buf_put_cstring(out, "");
+		err = buf_put_cstring(out, KEX_MACS);
 	for (int i = 0; i < DIRECTIONS && !err; i++)
 		err = buf_put_cstring(out, "none");
 	for (int i = 0; i < DIRECTIONS && !err; i++)

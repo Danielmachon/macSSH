@@ -71,8 +71,10 @@ TEST(ours)
 					"chacha20-poly1305@openssh.com",
 		[KEX_LIST_CIPHER_S2C] = "aes256-gcm@openssh.com,"
 					"chacha20-poly1305@openssh.com",
-		[KEX_LIST_MAC_C2S] = "",
-		[KEX_LIST_MAC_S2C] = "",
+		[KEX_LIST_MAC_C2S] = "hmac-sha2-256-etm@openssh.com,"
+				     "hmac-sha2-256",
+		[KEX_LIST_MAC_S2C] = "hmac-sha2-256-etm@openssh.com,"
+				     "hmac-sha2-256",
 		[KEX_LIST_COMP_C2S] = "none",
 		[KEX_LIST_COMP_S2C] = "none",
 		[KEX_LIST_LANG_C2S] = "",
