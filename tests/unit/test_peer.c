@@ -27,6 +27,13 @@
 
 /* Long enough for any test; the peer itself gives up after 20 s. */
 #define WAIT_MS		5000
+/*
+ * A refusal must come while the peer is still there, so that it is not
+ * taken for the end of the stream: the peer stays far longer than the
+ * test waits, which is long enough for a loaded machine.
+ */
+#define REFUSE_WAIT_MS	10000
+#define PEER_STAY_MS	15000
 
 /* Seeds for a fixed host key: 32 bytes of ML-DSA, 32 of Ed25519. */
 #define SEED_HEX	"000102030405060708090a0b0c0d0e0f" \
@@ -294,10 +301,11 @@ TEST(bad_version)
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		struct client c;
 
-		snprintf(script, sizeof(script), "%ssleep 3000\n",
-			 cases[i].script);
+		snprintf(script, sizeof(script), "%ssleep %d\n",
+			 cases[i].script, PEER_STAY_MS);
 		client_start(&c, script, false);
-		CHECK_EQ(client_run(&c, NULL, NULL, 1000), cases[i].err);
+		CHECK_EQ(client_run(&c, NULL, NULL, REFUSE_WAIT_MS),
+			 cases[i].err);
 		client_stop(&c);
 	}
 
@@ -347,13 +355,14 @@ TEST(bad_packet)
 		const uint8_t *pl;
 		size_t len;
 
-		snprintf(script, sizeof(script), "version\n%ssleep 3000\n",
-			 cases[i].script);
+		snprintf(script, sizeof(script), "version\n%ssleep %d\n",
+			 cases[i].script, PEER_STAY_MS);
 		client_start(&c, script, false);
 		while (c.p.recv_seq < cases[i].seq &&
-		       !client_run(&c, &pl, &len, 1000))
+		       !client_run(&c, &pl, &len, REFUSE_WAIT_MS))
 			;
-		CHECK_EQ(client_run(&c, &pl, &len, 1000), cases[i].err);
+		CHECK_EQ(client_run(&c, &pl, &len, REFUSE_WAIT_MS),
+			 cases[i].err);
 		CHECK_EQ(c.p.recv_seq, cases[i].seq);
 		client_stop(&c);
 	}
