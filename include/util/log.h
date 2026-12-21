@@ -30,6 +30,13 @@ enum log_level log_get_level(void);
 void log_set_utf8(bool on);
 
 /*
+ * From now on, write messages to the end of the file @path, made with
+ * mode 0600 if it is new, instead of stderr, as OpenSSH's -E does; NULL
+ * for stderr again. 0, or a negative errno with nothing changed.
+ */
+int log_to_file(const char *path);
+
+/*
  * Print one line to stderr; a trailing newline is added. Text is shown
  * as log_escape() puts it.
  */
@@ -44,6 +51,13 @@ void log_msg(enum log_level level, const char *fmt, ...)
  * bytes for each byte of @in, and the NUL. Returns the length put.
  */
 size_t log_escape(char *out, const char *in);
+
+/*
+ * Show the user the @len bytes of @text, a line of what a server has to
+ * say to them: escaped, whole, and on stderr wherever messages go, but
+ * not at a level under LOG_INFO.
+ */
+void log_show(const char *text, size_t len);
 
 #define log_err(...)	log_msg(LOG_ERR, __VA_ARGS__)
 #define log_warn(...)	log_msg(LOG_WARN, __VA_ARGS__)

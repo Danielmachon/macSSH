@@ -201,7 +201,7 @@ TEST(usage)
 
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
-	has(r.err, "usage: macssh [-GqtTvx]");
+	has(r.err, "usage: macssh [-GqtTvx] [-E log_file]");
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
@@ -611,6 +611,7 @@ TEST(user)
 /* -q hides warnings, -v shows debug messages. */
 TEST(levels)
 {
+	char path[2 * PATH_SIZE], text[OUT_MAX];
 	struct result r;
 
 	put_file(known, "garbage\n");
@@ -621,6 +622,35 @@ TEST(levels)
 	has(r.err, "known_hosts:1: malformed, skipped");
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-vv", "testhost");
 	has(r.err, "known_hosts:1: malformed, skipped");
+
+	/* -E: all of it in the file, none on stderr. */
+	snprintf(path, sizeof(path), "%s/log", dir);
+	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-v", "-E", path,
+	       "testhost");
+	CHECK_EQ(r.status, 0);
+	CHECK(!r.err[0]);
+	read_file(path, text, sizeof(text));
+	has(text, "debug1: ");
+	has(text, "known_hosts:1: malformed, skipped");
+	has(text, "mlkem768x25519-sha256");
+
+	/* Programs we start do not get the log's descriptor. */
+	snprintf(text, sizeof(text),
+		 "ProxyCommand ls -l /proc/self/fd >%s/fds 2>&1", dir);
+	MACSSH(&r, "-F", "none", "-o", text, "-E", path, "testhost");
+	CHECK_EQ(r.status, 255);
+	snprintf(text, sizeof(text), "%s/fds", dir);
+	read_file(text, r.out, sizeof(r.out));
+	unlink(text);
+	has(r.out, "/fds");
+	CHECK(!strstr(r.out, path));
+
+	MACSSH(&r, "-F", "none", "-E", "/nonexistent/log", "-o", proxy,
+	       "--probe", "testhost");
+	CHECK_EQ(r.status, 255);
+	CHECK(!strstr(r.err, "mlkem768x25519-sha256"));
+	has(r.err, "cannot open /nonexistent/log for the log");
+	unlink(path);
 
 	/* Taken, but it cannot be added. */
 	put_file(known, "");

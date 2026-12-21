@@ -581,6 +581,12 @@ TEST(login)
 	has(r.err, "first line\n");
 	has(r.err, "second line\n");
 	CHECK(!strstr(r.err, "\\x0d"));
+
+	/* The log may go elsewhere; what the server says does not. */
+	snprintf(cmd, sizeof(cmd), "%s/our-log", run_dir);
+	MACSSH(&r, "-o", proxy("login-banner", extra, log), "-o", identity,
+	       "-E", cmd, HOST, "true");
+	CHECK(!strcmp(r.err, "macssh: first line\nmacssh: second line\n"));
 	CHECK_EQ(r.status, 0);
 
 	/* A key sshd does not list; one with a passphrase; one open. */

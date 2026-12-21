@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <errno.h>
 #include <stdint.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "util/log.h"
 #include "util/match.h"
 #include "util/mem.h"
+
+/* For capture(): log_show(), not a level. */
+#define SHOW	(-1)
 
 TEST(mem_wipe)
 {
@@ -34,7 +40,7 @@ TEST(array_size)
 }
 
 /* Run log_msg() with stderr redirected, and return what it printed. */
-static const char *capture(enum log_level level, const char *msg)
+static const char *capture(int level, const char *msg)
 {
 	static char out[2048];
 	FILE *tmp = tmpfile();
@@ -51,7 +57,12 @@ static const char *capture(enum log_level level, const char *msg)
 
 	fflush(stderr);
 	CHECK(dup2(fileno(tmp), STDERR_FILENO) >= 0);
-	log_msg(level, "%s", msg);
+
+	if (level == SHOW)
+		log_show(msg, strlen(msg));
+	else
+		log_msg(level, "%s", msg);
+
 	fflush(stderr);
 	CHECK(dup2(saved, STDERR_FILENO) >= 0);
 
@@ -93,6 +104,51 @@ TEST(log_levels)
 	log_set_level(LOG_ERR);
 	CHECK(!strcmp(capture(LOG_WARN, "w"), ""));
 	log_set_level(LOG_INFO);
+}
+
+/* -E: messages go to the end of a file, made 0600, and back to stderr. */
+TEST(log_file)
+{
+	char dir[TEST_DIR_MAX], path[TEST_DIR_MAX + 8];
+	char text[256] = { 0 };
+	char big[1500] = "";
+	struct stat st;
+	FILE *f;
+
+	test_tmpdir(dir, sizeof(dir), "test_util");
+	snprintf(path, sizeof(path), "%s/log", dir);
+	CHECK_EQ(log_to_file("/nonexistent/dir/log"), -ENOENT);
+	CHECK_EQ(log_to_file(path), 0);
+	CHECK(!strcmp(capture(LOG_ERR, "one"), ""));
+	CHECK_EQ(log_to_file("/nonexistent/dir/log"), -ENOENT);
+	CHECK(!strcmp(capture(LOG_INFO, "two"), ""));
+	CHECK_EQ(log_to_file(path), 0);
+	log_info("three");
+
+	/* What is for the user is shown to them all the same. */
+	CHECK(!strcmp(capture(SHOW, "a\x1b" "b"), "macssh: a\\x1bb\n"));
+	memset(big, 'x', sizeof(big) - 1);
+
+	/* Whole, and its newline. */
+	CHECK_EQ(strlen(capture(SHOW, big)),
+		 strlen("macssh: ") + strlen(big) + 1);
+	log_set_level(LOG_WARN);
+	CHECK(!strcmp(capture(SHOW, "quiet"), ""));
+	log_set_level(LOG_INFO);
+	CHECK_EQ(log_to_file(NULL), 0);
+	CHECK(!strcmp(capture(LOG_INFO, "four"), "macssh: four\n"));
+	f = fopen(path, "r");
+	CHECK(f);
+
+	if (f) {
+		CHECK(fread(text, 1, sizeof(text) - 1, f) > 0);
+		fclose(f);
+	}
+
+	CHECK(!strcmp(text, "macssh: error: one\nmacssh: two\n"
+		      "macssh: three\n"));
+	CHECK_EQ(stat(path, &st), 0);
+	CHECK_EQ(st.st_mode & 0777, 0600);
 }
 
 TEST(log_escapes)
@@ -178,6 +234,17 @@ TEST(log_utf8)
 	shows("\x1b[2J\x7f\\\n", "\\x1b[2J\\x7f\\x5c\\x0a");
 
 	/* Off: every byte past ASCII escaped. */
+
+	/* A long text for the user is not split within a character. */
+	for (size_t n = 1018; n < 1026; n++) {
+		char text[1100] = "", want[1200];
+
+		memset(text, 'x', n);
+		memcpy(text + n, "\xf0\x9f\x90\xa7yz", 6);
+		snprintf(want, sizeof(want), "macssh: %s\n", text);
+		CHECK(!strcmp(capture(SHOW, text), want));
+	}
+
 	log_set_utf8(false);
 	CHECK(!strcmp(capture(LOG_INFO, "S\xc3\xb8"), "macssh: S\\xc3\\xb8\n"));
 }
@@ -235,6 +302,7 @@ int main(void)
 	RUN(mem_wipe);
 	RUN(array_size);
 	RUN(log_levels);
+	RUN(log_file);
 	RUN(log_escapes);
 	RUN(log_utf8);
 	RUN(match_list);

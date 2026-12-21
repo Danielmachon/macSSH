@@ -5,6 +5,8 @@ macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
 .RB [ \-GqtTvx ]
+.RB [ \-E
+.IR log_file ]
 .RB [ \-F
 .IR file ]
 .RB [ \-l
@@ -68,6 +70,15 @@ to learn that it takes OpenSSH's options, and then passes ports and
 .B "\-o SendEnv=GIT_PROTOCOL"
 as it does to OpenSSH.
 .SH OPTIONS
+.TP
+.BI \-E " log_file"
+Write macssh's own messages to the end of
+.I log_file
+instead of stderr, making it with mode 0600 if it is new, as
+.B "ssh \-E"
+does.
+What the remote command writes to stderr still goes to stderr, and so
+does the banner a server shows before login.
 .TP
 .BI \-F " file"
 Read the configuration from

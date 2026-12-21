@@ -50,6 +50,7 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 - A configuration file in `ssh_config` syntax, with Host blocks
 - `-G` prints the configuration for a host, as `ssh -G` does
 - One line on stderr for each connection says what protected it
+- Debug messages, on stderr, in a file or in syslog
 - Refusals say what the server offers instead, and what that means
 
 ### Not yet

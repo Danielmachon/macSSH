@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "util/log.h"
 #include "util/mem.h"
 
+/* A log file of -E, if it is new: as OpenSSH makes it. */
+#define LOG_FILE_MODE	0600
 /* Longer messages are cut and end in LOG_CUT. */
 #define LOG_LINE_MAX	1024
 #define LOG_CUT		"..."
@@ -23,10 +28,11 @@
 #define UTF8_SURR_LAST	0xdfff
 
 /*
- * Each length from UTF8_FORM_FIRST bytes on: the mask and bits of its
- * lead byte, and the least value it may encode.
+ * Each length from UTF8_FORM_FIRST to UTF8_FORM_LAST bytes: the mask and
+ * bits of its lead byte, and the least value it may encode.
  */
 #define UTF8_FORM_FIRST	2
+#define UTF8_FORM_LAST	4
 static const struct {
 	unsigned char mask, lead;
 	uint32_t min;
@@ -57,6 +63,8 @@ static const struct {
 /* Process-wide settings, not session state. */
 static enum log_level log_level = LOG_INFO;
 static bool log_utf8;
+/* Where messages go instead of stderr; -1 for stderr. */
+static int log_fd = -1;
 
 static const char *const log_prefix[] = {
 	[LOG_ERR]	= "error: ",
@@ -85,6 +93,25 @@ enum log_level log_get_level(void)
 void log_set_utf8(bool on)
 {
 	log_utf8 = on;
+}
+
+int log_to_file(const char *path)
+{
+	int fd = -1;
+
+	if (path) {
+		fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC,
+			  LOG_FILE_MODE);
+		if (fd < 0)
+			return -errno;
+	}
+
+	if (log_fd >= 0)
+		close(log_fd);
+
+	log_fd = fd;
+
+	return 0;
 }
 
 /*
@@ -159,6 +186,34 @@ size_t log_escape(char *out, const char *in)
 	return n;
 }
 
+void log_show(const char *text, size_t len)
+{
+	char part[LOG_LINE_MAX], line[LOG_ESC_LEN * LOG_LINE_MAX + 1];
+
+	if (log_level < LOG_INFO)
+		return;
+
+	fputs(LOG_PROGRAM, stderr);
+
+	while (len) {
+		size_t n = len < sizeof(part) - 1 ? len : sizeof(part) - 1;
+
+		/* Not within a character. */
+		while (n < len && n > sizeof(part) - UTF8_FORM_LAST &&
+		       (text[n] & UTF8_CONT_MASK) == UTF8_CONT)
+			n--;
+
+		memcpy(part, text, n);
+		part[n] = '\0';
+		log_escape(line, part);
+		fputs(line, stderr);
+		text += n;
+		len -= n;
+	}
+
+	fputc('\n', stderr);
+}
+
 void log_msg(enum log_level level, const char *fmt, ...)
 {
 	/* Each byte escaped, then the cut mark, a newline and a NUL. */
@@ -191,5 +246,8 @@ void log_msg(enum log_level level, const char *fmt, ...)
 	line[n++] = '\n';
 	line[n] = '\0';
 
-	fprintf(stderr, LOG_PROGRAM "%s%s", log_prefix[level], line);
+	if (log_fd >= 0)
+		dprintf(log_fd, LOG_PROGRAM "%s%s", log_prefix[level], line);
+	else
+		fprintf(stderr, LOG_PROGRAM "%s%s", log_prefix[level], line);
 }
