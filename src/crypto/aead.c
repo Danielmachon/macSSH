@@ -18,6 +18,7 @@
 #define GCM_IV_LEN	12
 /* RFC 5647 section 7.1: the invocation counter is the IV's last 8 bytes. */
 #define GCM_COUNTER_LEN	8
+#define GCM_BYTE_BITS	8
 #define CHACHA_KEY_LEN	32
 /* K_1 and K_2. */
 #define CHACHA_KEYS	2
@@ -131,11 +132,15 @@ int crypto_gcm_open(const uint8_t *key, const uint8_t *iv,
 	return gcm(key, iv, false, aad, aad_len, in, n, out, (uint8_t *)tag);
 }
 
+/* The invocation counter up by one, with no branch on its bytes. */
 static void gcm_next_iv(uint8_t *iv)
 {
+	unsigned int carry = 1;
+
 	for (int i = GCM_IV_LEN - 1; i >= GCM_IV_LEN - GCM_COUNTER_LEN; i--) {
-		if (++iv[i])
-			break;
+		carry += iv[i];
+		iv[i] = carry;
+		carry >>= GCM_BYTE_BITS;
 	}
 }
 
