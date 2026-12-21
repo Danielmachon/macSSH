@@ -5,9 +5,6 @@
 
 #include "transport/transport.h"
 
-/* The most extra descriptors transport_wait() takes. */
-#define WAIT_EXTRA_MAX	8
-
 int transport_connect(struct transport *t)
 {
 	int err;
@@ -127,14 +124,11 @@ static int sooner(int a, int b)
 	return a < b ? a : b;
 }
 
-int transport_wait(struct transport *t, bool want_write,
-		   struct pollfd *extra, size_t nextra, int timeout_ms)
+int transport_poll(struct transport *t, bool want_write, struct pollfd *fds,
+		   size_t nextra, int timeout_ms)
 {
-	struct pollfd fds[TRANSPORT_POLLFDS_MAX + WAIT_EXTRA_MAX];
+	size_t all = TRANSPORT_POLLFDS_MAX + nextra;
 	int n, ret;
-
-	if (nextra > WAIT_EXTRA_MAX)
-		return -EINVAL;
 
 	n = transport_pollfds(t, want_write, fds, TRANSPORT_POLLFDS_MAX);
 	if (n < 0) {
@@ -142,24 +136,37 @@ int transport_wait(struct transport *t, bool want_write,
 		return n;
 	}
 
-	for (size_t i = 0; i < nextra; i++)
-		fds[n + i] = extra[i];
+	/* What the transport left unused, poll() passes over. */
+	for (size_t i = n; i < TRANSPORT_POLLFDS_MAX; i++)
+		fds[i] = (struct pollfd){ .fd = -1 };
 
-	ret = poll(fds, n + nextra, sooner(timeout_ms, transport_timeout(t)));
+	ret = poll(fds, all, sooner(timeout_ms, transport_timeout(t)));
 	if (ret < 0 && errno != EINTR)
 		return -errno;
 
-	if (ret <= 0) {
-		/* Nothing is ready; timeouts are still due. */
-		for (int i = 0; i < n; i++)
-			fds[i].revents = 0;
-
-		for (size_t i = 0; i < nextra; i++)
-			extra[i].revents = 0;
-	} else {
-		for (size_t i = 0; i < nextra; i++)
-			extra[i].revents = fds[n + i].revents;
-	}
+	/* Nothing is ready; timeouts are still due. */
+	for (size_t i = 0; ret <= 0 && i < all; i++)
+		fds[i].revents = 0;
 
 	return transport_process(t, fds, n);
+}
+
+int transport_wait(struct transport *t, bool want_write,
+		   struct pollfd *extra, size_t nextra, int timeout_ms)
+{
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX + TRANSPORT_WAIT_EXTRA_MAX];
+	int err;
+
+	if (nextra > TRANSPORT_WAIT_EXTRA_MAX)
+		return -EINVAL;
+
+	for (size_t i = 0; i < nextra; i++)
+		fds[TRANSPORT_POLLFDS_MAX + i] = extra[i];
+
+	err = transport_poll(t, want_write, fds, nextra, timeout_ms);
+
+	for (size_t i = 0; i < nextra; i++)
+		extra[i].revents = fds[TRANSPORT_POLLFDS_MAX + i].revents;
+
+	return err;
 }
