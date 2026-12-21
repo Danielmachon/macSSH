@@ -75,6 +75,36 @@ TEST(alphabet)
 	CHECK_MEM(dec, all, sizeof(all));
 }
 
+/* Every byte value, as the first character of a group, against a search. */
+TEST(every_byte)
+{
+	static const char text[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+				   "abcdefghijklmnopqrstuvwxyz0123456789+/";
+	uint8_t dec[VECTOR_MAX];
+
+	for (int c = 0; c <= UINT8_MAX; c++) {
+		const char *at = c ? memchr(text, c, strlen(text)) : NULL;
+		char group[] = { (char)c, 'A', 'A', 'A' };
+		size_t n = UNTOUCHED;
+		int err;
+
+		err = base64_decode(dec, sizeof(dec), &n, group, sizeof(group));
+		if (!at) {
+			CHECK_EQ(err, -EBADMSG);
+			CHECK_EQ(n, UNTOUCHED);
+			continue;
+		}
+		CHECK_EQ(err, 0);
+		CHECK_EQ(n, sizeof(group) - 1);
+		CHECK_EQ(dec[0], (uint8_t)((at - text) << 2));
+	}
+	/* A bad character first still beats too little room. */
+	CHECK_EQ(base64_decode(dec, 1, &(size_t){ 0 }, "!AAAAAAA", 8),
+		 -EBADMSG);
+	CHECK_EQ(base64_decode(dec, 1, &(size_t){ 0 }, "AAAAAAAA", 8),
+		 -EMSGSIZE);
+}
+
 TEST(malformed)
 {
 	static const char *const bad[] = {
@@ -152,6 +182,7 @@ int main(void)
 {
 	RUN(vectors);
 	RUN(alphabet);
+	RUN(every_byte);
 	RUN(malformed);
 	RUN(sizes);
 	RUN(round_trip);

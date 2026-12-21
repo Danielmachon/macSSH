@@ -12,6 +12,14 @@
 #define B64_PAD		'='
 #define B64_PAD_MAX	2	/* a group has at least one byte */
 #define BYTE_BITS	8
+/* Where each run of the alphabet starts, and its last two characters. */
+#define B64_LOWER	26
+#define B64_DIGITS	52
+#define B64_62		62
+#define B64_63		63
+#define B64_CHAR_62	'+'
+#define B64_CHAR_63	'/'
+#define TOP_BIT		31
 
 static const char alphabet[] =
 	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -53,17 +61,51 @@ int base64_encode(char *out, size_t size, const void *in, size_t n,
 	return 0;
 }
 
-/* The value of @c, or -1 if it is not in the alphabet. */
-static int value(char c)
+/*
+ * All ones if @lo <= @c <= @hi, else 0, without a branch on @c: both
+ * differences wrap, setting the top bit, only inside.
+ */
+static uint32_t in_range(uint32_t c, uint32_t lo, uint32_t hi)
 {
-	const char *p = c ? strchr(alphabet, c) : NULL;
-
-	return p ? p - alphabet : -1;
+	return 0U - (((lo - 1 - c) & (c - hi - 1)) >> TOP_BIT);
 }
 
+/*
+ * The value of @c, or -1 if it is not in the alphabet. Private keys are
+ * decoded too, so the time taken must not depend on @c: no search, no
+ * table, no branch.
+ */
+static int value(unsigned char c)
+{
+	uint32_t v = 0, ok = 0, m;
+
+	m = in_range(c, 'A', 'Z');
+	v |= m & (c - 'A');
+	ok |= m;
+	m = in_range(c, 'a', 'z');
+	v |= m & (c - 'a' + B64_LOWER);
+	ok |= m;
+	m = in_range(c, '0', '9');
+	v |= m & (c - '0' + B64_DIGITS);
+	ok |= m;
+	m = in_range(c, B64_CHAR_62, B64_CHAR_62);
+	v |= m & B64_62;
+	ok |= m;
+	m = in_range(c, B64_CHAR_63, B64_CHAR_63);
+	v |= m & B64_63;
+	ok |= m;
+
+	return (int)(v & ok) - (int)(~ok & 1);
+}
+
+/*
+ * In constant time but for the padding and the lengths: what is wrong
+ * is gathered in @bad and only looked at once.
+ */
 int base64_decode(uint8_t *out, size_t max, size_t *n, const char *in,
 		  size_t len)
 {
+	uint32_t bad = 0;
 	size_t o = 0;
 
 	if (len % B64_CHARS)
@@ -81,18 +123,18 @@ int base64_decode(uint8_t *out, size_t max, size_t *n, const char *in,
 		for (size_t j = 0; j < B64_CHARS; j++) {
 			int c = j <= bytes ? value(g[j]) : 0;
 
-			if (c < 0)
-				return -EBADMSG;
-			v = v << B64_BITS | c;
+			bad |= (uint32_t)c >> TOP_BIT;
+			v = v << B64_BITS | ((uint32_t)c & B64_MASK);
 		}
 		/* Canonical: the bits that make no byte are zero. */
-		if (v & ((1U << (BYTE_BITS * pads)) - 1))
-			return -EBADMSG;
+		bad |= v & ((1U << (BYTE_BITS * pads)) - 1);
 		if (max - o < bytes)
-			return -EMSGSIZE;
+			return bad ? -EBADMSG : -EMSGSIZE;
 		for (size_t j = 0; j < bytes; j++)
 			out[o++] = v >> (BYTE_BITS * (B64_GROUP - 1 - j));
 	}
+	if (bad)
+		return -EBADMSG;
 	*n = o;
 
 	return 0;
