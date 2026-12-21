@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -24,6 +25,7 @@
 #define DIR_MODE	0700
 #define DIR_SIZE	TEST_DIR_MAX
 #define PATH_SIZE	(DIR_SIZE + 64)
+#define UNSET		CONFIG_UNSET
 
 /* Parse @text for @host, expecting @want; on error, err must have @msg. */
 static void parse(struct config *c, const char *text, const char *host,
@@ -86,6 +88,22 @@ TEST(forms)
 		option(&c, forms[i], 0, NULL);
 		CHECK_EQ(c.port, TEST_PORT);
 		config_free(&c);
+	}
+}
+
+/* Sorted, so that keywords are added in their place; and each once. */
+TEST(keywords_sorted)
+{
+	const char *prev = config_keyword(0), *name;
+
+	CHECK(prev);
+
+	for (size_t i = 1; (name = config_keyword(i)); i++) {
+		if (strcasecmp(prev, name) >= 0)
+			fprintf(stderr, "%s before %s\n", prev, name);
+
+		CHECK(strcasecmp(prev, name) < 0);
+		prev = name;
 	}
 }
 
@@ -184,7 +202,8 @@ TEST(errors)
 		{ "User a b\n", "User takes one argument" },
 		{ "User \"a\n", "unterminated quote" },
 		{ "HashKnownHosts maybe\n", "takes yes or no" },
-		{ "LogLevel LOUD\n", "unknown LogLevel LOUD" },
+		{ "LogLevel LOUD\n", "LogLevel takes QUIET, FATAL, ERROR" },
+		{ "LogLevel LOUD\n", "DEBUG2 or DEBUG3, not LOUD" },
 		{ "ProxyCommand\n", "ProxyCommand needs a command" },
 		{ "UserKnownHostsFile\n", "needs a file" },
 		{ "UserKnownHostsFile a b c d e\n", "at most 4 files" },
@@ -484,23 +503,25 @@ TEST(values)
 {
 	static const struct {
 		const char *opt;
-		enum config_strict strict;
-		int hash, level;
+		int strict, hash, level;
 	} cases[] = {
-		{ "StrictHostKeyChecking ask", CONFIG_STRICT_ASK, -1, -1 },
-		{ "StrictHostKeyChecking yes", CONFIG_STRICT_YES, -1, -1 },
-		{ "StrictHostKeyChecking True", CONFIG_STRICT_YES, -1, -1 },
+		{ "StrictHostKeyChecking ask", CONFIG_STRICT_ASK, UNSET,
+		  UNSET },
+		{ "StrictHostKeyChecking yes", CONFIG_STRICT_YES, UNSET,
+		  UNSET },
+		{ "StrictHostKeyChecking True", CONFIG_STRICT_YES, UNSET,
+		  UNSET },
 		{ "StrictHostKeyChecking accept-new",
-		  CONFIG_STRICT_ACCEPT_NEW, -1, -1 },
-		{ "HashKnownHosts yes", 0, 1, -1 },
-		{ "HashKnownHosts false", 0, 0, -1 },
-		{ "HashKnownHosts true", 0, 1, -1 },
-		{ "HashKnownHosts NO", 0, 0, -1 },
-		{ "LogLevel quiet", 0, -1, LOG_ERR },
-		{ "LogLevel ERROR", 0, -1, LOG_ERR },
-		{ "LogLevel INFO", 0, -1, LOG_INFO },
-		{ "LogLevel VERBOSE", 0, -1, LOG_DEBUG },
-		{ "LogLevel DEBUG3", 0, -1, LOG_TRACE },
+		  CONFIG_STRICT_ACCEPT_NEW, UNSET, UNSET },
+		{ "HashKnownHosts yes", UNSET, 1, UNSET },
+		{ "HashKnownHosts false", UNSET, 0, UNSET },
+		{ "HashKnownHosts true", UNSET, 1, UNSET },
+		{ "HashKnownHosts NO", UNSET, 0, UNSET },
+		{ "LogLevel quiet", UNSET, UNSET, LOG_ERR },
+		{ "LogLevel ERROR", UNSET, UNSET, LOG_ERR },
+		{ "LogLevel INFO", UNSET, UNSET, LOG_INFO },
+		{ "LogLevel VERBOSE", UNSET, UNSET, LOG_DEBUG },
+		{ "LogLevel DEBUG3", UNSET, UNSET, LOG_TRACE },
 	};
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
@@ -748,6 +769,7 @@ TEST(session)
 int main(void)
 {
 	test_tmpdir(dir, sizeof(dir), "test_config");
+	RUN(keywords_sorted);
 	RUN(forms);
 	RUN(first_wins);
 	RUN(numbers);

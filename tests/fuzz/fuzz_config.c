@@ -47,7 +47,8 @@ static void check_filled(const struct config *c)
 	assert(c->identities.n >= 1 && c->identities.n <= CONFIG_LIST_MAX);
 	assert(c->send_env.n <= CONFIG_LIST_MAX);
 	assert(c->identity_agent_set);
-	assert(c->request_tty != CONFIG_TTY_UNSET);
+	assert(c->request_tty >= CONFIG_TTY_AUTO &&
+	       c->request_tty <= CONFIG_TTY_FORCE);
 	assert(c->alive_interval >= 0 && c->alive_count_max >= 0);
 }
 
