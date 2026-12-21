@@ -130,7 +130,7 @@ static int start(struct run *r)
 
 		if (ioctl(o->in, TIOCGWINSZ, &ws))
 			memset(&ws, 0, sizeof(ws));
-		if (!tcgetattr(o->in, &t))
+		if (!tty_modes(o->in, &t))
 			n = ttymodes_encode(&t, modes);
 		else
 			modes[n++] = 0;

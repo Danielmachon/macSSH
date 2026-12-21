@@ -666,6 +666,32 @@ TEST(session)
 	has(r.out, "tty-is-/dev/");
 }
 
+/*
+ * The pty starts with the modes our terminal had before macssh made it
+ * raw, as OpenSSH sends them: else ^C is no signal there, nothing is
+ * echoed and lines end without CR.
+ */
+TEST(pty_modes)
+{
+	static const char *const want[] = {
+		"mode:isig\r\n", "mode:icanon\r\n", "mode:echo\r\n",
+		"mode:opost\r\n",
+	};
+	char log[PATH_SIZE];
+	struct result r;
+
+	pty_input = "stty -a | tr ' ' '\\n' | grep -x -e -isig -e isig "
+		    "-e -icanon -e icanon -e -echo -e echo -e -opost "
+		    "-e opost | sed s/^/mode:/; exit 0\n";
+	MACSSH_PTY(&r, NULL, "-q", "-o", proxy("pty-modes", NULL, log), "-o",
+		   identity, "-t", HOST);
+	pty_input = NULL;
+	CHECK_EQ(r.status, 0);
+	for (size_t i = 0; i < ARRAY_SIZE(want); i++)
+		has(r.out, want[i]);
+	CHECK(!strstr(r.out, "mode:-"));
+}
+
 /* sha256sum's output for what @cmd writes: its first 64 characters. */
 static void digest(const char *cmd, char *out)
 {
@@ -1216,6 +1242,7 @@ int main(int argc, char **argv)
 	RUN(probe);
 	RUN(login);
 	RUN(session);
+	RUN(pty_modes);
 	RUN(bulk);
 	RUN(keepalive);
 	RUN(update_host_keys);

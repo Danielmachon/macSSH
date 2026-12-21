@@ -82,6 +82,16 @@ void tty_enter_raw(int fd)
 		saved_tio_fd = fd;
 }
 
+int tty_modes(int fd, struct termios *t)
+{
+	if (fd == saved_tio_fd) {
+		*t = saved_tio;
+		return 0;
+	}
+
+	return tcgetattr(fd, t) ? -errno : 0;
+}
+
 /* A pipe that never blocks, and is closed for programs we run. */
 static int make_pipe(int fds[PIPE_ENDS])
 {

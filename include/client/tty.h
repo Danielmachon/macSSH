@@ -10,6 +10,8 @@
  * session's: there is one session at a time.
  */
 
+#include <termios.h>
+
 /* stdin, stdout and stderr, in this order. */
 #define TTY_STD_FDS	3
 
@@ -22,6 +24,12 @@ int tty_start(const int fds[TTY_STD_FDS]);
 
 /* Put the terminal @fd in raw mode, if it is one. */
 void tty_enter_raw(int fd);
+
+/*
+ * The mode of the terminal @fd as it was before raw mode, which is what
+ * the server's pty starts with, as OpenSSH sends it: 0, or -errno.
+ */
+int tty_modes(int fd, struct termios *t);
 
 /*
  * Put back the terminal's mode and the descriptors' flags. A signal
