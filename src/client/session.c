@@ -216,11 +216,6 @@ static int other(struct run *r, const uint8_t *pl, size_t len)
 	if (rd_u8(&rd, &type))
 		return -EBADMSG;
 
-	/* The reply to our hostkeys-prove-00; any other is out of order. */
-	if (type == SSH_MSG_REQUEST_SUCCESS || type == SSH_MSG_REQUEST_FAILURE)
-		return r->c->reply_for == CONN_REPLY_PROVE ?
-		       hostkeys_proved(&r->hk, r->c, pl, len) : -EPROTO;
-
 	if (type != SSH_MSG_GLOBAL_REQUEST)
 		return -EPROTO;
 
@@ -493,6 +488,9 @@ int session_run(struct conn *c, const struct session_opts *o)
 	err = channel_open_session(&c->chans, &r.ch);
 	if (!err)
 		err = loop(&r);
+
+	/* The host key update's state goes with this frame. */
+	conn_forget(c, &r.hk);
 
 	/* The terminal back first, for what is said now. */
 	tty_restore();

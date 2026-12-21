@@ -34,11 +34,18 @@ enum conn_key {
 	CONN_KEY_REFUSED,	/* a message said why */
 };
 
-/* What a global request of ours awaits, in conn's queue. */
-enum conn_reply {
-	CONN_REPLY_NONE,	/* a reply to nothing we asked */
-	CONN_REPLY_KEEPALIVE,	/* taken by conn_take() */
-	CONN_REPLY_PROVE,	/* hostkeys-prove-00: the session's */
+/*
+ * What becomes of the reply to a global request of ours: @ok for
+ * REQUEST_SUCCESS, and the whole reply, @len bytes at @msg, type first.
+ * An error ends the connection.
+ */
+typedef int (*conn_reply_fn)(void *arg, bool ok, const uint8_t *msg,
+			     size_t len);
+
+/* A global request of ours that awaits its reply, in conn's queue. */
+struct conn_reply {
+	conn_reply_fn fn;	/* NULL: the reply only counts */
+	void *arg;
 };
 
 /* Most global requests that await their replies. */
@@ -78,10 +85,8 @@ struct conn {
 	int alive_missed;
 	bool alive_lost;		/* too many went unanswered */
 	/* Our global requests that await replies, oldest first. */
-	uint8_t replies[CONN_REPLIES_MAX];
+	struct conn_reply replies[CONN_REPLIES_MAX];
 	size_t reply_first, n_replies;
-	/* What the reply conn_take() passed on last was for. */
-	enum conn_reply reply_for;
 };
 
 /*
@@ -102,11 +107,11 @@ int conn_keyed(struct conn *c);
 /*
  * The next message for the session once keyed: 0, with it at @pl and
  * @len until the next call, or -EAGAIN when none has come. Messages of
- * the key exchange, IGNORE, DEBUG and UNIMPLEMENTED are taken here, as
- * are the replies to keepalives, and numbers macSSH does not know are
- * answered with UNIMPLEMENTED; a DISCONNECT is noted and ends with
- * -ECONNRESET. Another reply to a global request of ours comes with
- * reply_for saying what it is for; one asked by nobody comes too.
+ * the key exchange, IGNORE, DEBUG and UNIMPLEMENTED are taken here, and
+ * numbers macSSH does not know are answered with UNIMPLEMENTED; a
+ * DISCONNECT is noted and ends with -ECONNRESET. The replies to our
+ * global requests are taken here too, each given to what its request
+ * named; one to no request is -EPROTO.
  */
 int conn_take(struct conn *c, const uint8_t **pl, size_t *len);
 
@@ -114,12 +119,17 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len);
 int conn_flush(struct conn *c);
 
 /*
- * Send the global request @msg, which wants a reply of @kind: replies
- * come in the order of the requests (RFC 4254 section 4). -ENOBUFS if
- * CONN_REPLIES_MAX await theirs.
+ * Send the global request @msg. If it wants a reply, @fn gets it with
+ * @arg, which must last until then, until conn_forget(), or until the
+ * connection ends. Replies come in the order of the requests (RFC 4254
+ * section 4). -ENOBUFS if CONN_REPLIES_MAX await theirs, -EINVAL if
+ * @msg is not a global request.
  */
 int conn_global_request(struct conn *c, const uint8_t *msg, size_t len,
-			enum conn_reply kind);
+			conn_reply_fn fn, void *arg);
+
+/* @arg is going: the replies it waits for will only be counted. */
+void conn_forget(struct conn *c, void *arg);
 
 /*
  * Keepalives, as OpenSSH sends them for ServerAliveInterval: once an

@@ -595,7 +595,7 @@ static int keep_alive(struct run *r, int *passed)
 /*
  * After ServerAliveInterval with nothing heard, a keepalive; replies
  * are taken. Unanswered past ServerAliveCountMax, the connection is
- * lost, and said so. A reply nobody asked for is the session's.
+ * lost, and said so. A reply nobody asked for is an error.
  */
 TEST(keepalive)
 {
@@ -615,10 +615,10 @@ TEST(keepalive)
 		"expect 80 " KEEPALIVE_HEX "\npacket 52\npacket 52\n"
 		"sleep 100\n", opts, false);
 	CHECK_EQ(r.err, 0);
-	CHECK_EQ(keep_alive(&r, &passed), -ECONNRESET);
+	CHECK_EQ(keep_alive(&r, &passed), -EPROTO);
 
-	/* Three replies taken; the fourth, unasked for, came through. */
-	CHECK_EQ(passed, 1);
+	/* Three replies taken; the fourth, unasked for, ends it. */
+	CHECK_EQ(passed, 0);
 	CHECK(!r.c.alive_lost);
 	CHECK_EQ(r.c.n_replies, 0);
 	done(&r);
@@ -660,43 +660,125 @@ TEST(keepalive)
 	done(&r);
 }
 
+/* What a reply callback was given, and what it answers. */
+struct got_reply {
+	int calls;
+	bool ok;
+	uint8_t msg[8];
+	size_t len;
+	int ret;
+};
+
+static int got(void *arg, bool ok, const uint8_t *msg, size_t len)
+{
+	struct got_reply *g = arg;
+
+	g->calls++;
+	g->ok = ok;
+	g->len = len;
+	memcpy(g->msg, msg, len < sizeof(g->msg) ? len : sizeof(g->msg));
+
+	return g->ret;
+}
+
+/* Take what comes until @want, an error, or the end. */
+static int take_until(struct run *r, int want)
+{
+	const uint8_t *pl;
+	size_t len;
+	int err;
+
+	while ((err = conn_take(&r->c, &pl, &len)) == -EAGAIN) {
+		err = conn_wait(&r->c, NULL, 0, WAIT_MS);
+		if (err)
+			return err;
+	}
+
+	if (!err && pl[0] != want)
+		return -EBADMSG;
+
+	return err;
+}
+
 /*
- * Replies to our global requests are matched to them in order: a
- * keepalive's is taken, the next one's passed on, saying what for.
+ * Replies to our global requests go to what each request named, in
+ * order: a keepalive's only counts, the others are given the reply.
  */
 TEST(replies)
 {
 	static const uint8_t req[] = { SSH_MSG_GLOBAL_REQUEST, 0, 0, 0, 0, 1 };
-	const uint8_t *pl;
+	struct got_reply a = { 0 }, b = { 0 };
+	static const uint8_t no_reply[] = {
+		SSH_MSG_GLOBAL_REQUEST, 0, 0, 0, 0, 0,
+	};
 	struct run r;
-	size_t len;
-	int err;
 
 	put_known(line_for("testhost", pub), 0600);
 	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
 		"expect 80 00000000 01\nexpect 80 00000000 01\n"
-		"packet 52\npacket 51 0000\nsleep 100\n", NULL, false);
+		"expect 80 00000000 01\n"
+		"packet 52\npacket 51 0000\npacket 52\n"
+		"packet 50 00000001 78 00\nsleep 300\n", NULL, false);
 	CHECK_EQ(r.err, 0);
-	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
-				     CONN_REPLY_KEEPALIVE), 0);
-	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
-				     CONN_REPLY_PROVE), 0);
-	while ((err = conn_take(&r.c, &pl, &len)) == -EAGAIN)
-		CHECK_EQ(conn_wait(&r.c, NULL, 0, WAIT_MS), 0);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req), NULL, NULL), 0);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req), got, &a), 0);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req), got, &b), 0);
+	CHECK_EQ(r.c.n_replies, 3);
 
-	CHECK_EQ(err, 0);
-	CHECK_EQ(pl[0], SSH_MSG_REQUEST_SUCCESS);
-	CHECK_EQ(len, 3);
-	CHECK_EQ(r.c.reply_for, CONN_REPLY_PROVE);
+	/* The replies are taken; the request after them comes through. */
+	CHECK_EQ(take_until(&r, SSH_MSG_GLOBAL_REQUEST), 0);
 	CHECK_EQ(r.c.n_replies, 0);
+	CHECK(a.calls == 1 && a.ok && a.len == 3);
+	CHECK(a.msg[0] == SSH_MSG_REQUEST_SUCCESS);
+	CHECK(b.calls == 1 && !b.ok && b.len == 1);
+	CHECK(b.msg[0] == SSH_MSG_REQUEST_FAILURE);
 
-	/* At most CONN_REPLIES_MAX await. */
+	/* At most CONN_REPLIES_MAX await; one that wants none is not one. */
 	for (int i = 0; i < CONN_REPLIES_MAX; i++)
-		CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
-					     CONN_REPLY_KEEPALIVE), 0);
+		CHECK_EQ(conn_global_request(&r.c, req, sizeof(req), NULL,
+					     NULL), 0);
 
-	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
-				     CONN_REPLY_KEEPALIVE), -ENOBUFS);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req), NULL, NULL),
+		 -ENOBUFS);
+	CHECK_EQ(conn_global_request(&r.c, no_reply, sizeof(no_reply), got,
+				     &a), 0);
+	CHECK_EQ(r.c.n_replies, CONN_REPLIES_MAX);
+
+	/* Not a global request, or cut short. */
+	CHECK_EQ(conn_global_request(&r.c, req + 1, sizeof(req) - 1, NULL,
+				     NULL), -EINVAL);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req) - 1, NULL, NULL),
+		 -EINVAL);
+	done(&r);
+
+	/* A reply to nothing ends it; so does an error from the callback. */
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"packet 52\nsleep 300\n", NULL, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(take_until(&r, SSH_MSG_GLOBAL_REQUEST), -EPROTO);
+	done(&r);
+	a = (struct got_reply){ .ret = -ENOSPC };
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"expect 80\npacket 51\nsleep 300\n", NULL, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req), got, &a), 0);
+	CHECK_EQ(take_until(&r, SSH_MSG_GLOBAL_REQUEST), -ENOSPC);
+	CHECK_EQ(a.calls, 1);
+	done(&r);
+
+	/* What is forgotten only counts. */
+	a = (struct got_reply){ 0 };
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"expect 80\nexpect 80\npacket 51\npacket 51\n"
+		"packet 50 00000001 78 00\nsleep 300\n", NULL, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req), got, &a), 0);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req), got, &b), 0);
+	b = (struct got_reply){ 0 };
+	conn_forget(&r.c, &a);
+	CHECK_EQ(take_until(&r, SSH_MSG_GLOBAL_REQUEST), 0);
+	CHECK_EQ(a.calls, 0);
+	CHECK_EQ(b.calls, 1);
 	done(&r);
 }
 

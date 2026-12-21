@@ -508,6 +508,24 @@ int conn_keyed(struct conn *c)
 	}
 }
 
+/* A reply to the oldest of our global requests, in their order. */
+static int replied(struct conn *c, const uint8_t *msg, size_t len)
+{
+	struct conn_reply r;
+
+	if (!c->n_replies)
+		return -EPROTO;
+
+	r = c->replies[c->reply_first];
+	c->reply_first = (c->reply_first + 1) % CONN_REPLIES_MAX;
+	c->n_replies--;
+
+	if (!r.fn)
+		return 0;
+
+	return r.fn(r.arg, msg[0] == SSH_MSG_REQUEST_SUCCESS, msg, len);
+}
+
 int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 {
 	int err;
@@ -546,20 +564,11 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 			continue;
 		case SSH_MSG_REQUEST_SUCCESS:
 		case SSH_MSG_REQUEST_FAILURE:
-			/* Replies to ours, in their order. */
-			c->reply_for = CONN_REPLY_NONE;
+			err = replied(c, *pl, *len);
+			if (err)
+				return err;
 
-			if (!c->n_replies)
-				break;
-
-			c->reply_for = c->replies[c->reply_first];
-			c->reply_first = (c->reply_first + 1) %
-					 CONN_REPLIES_MAX;
-			c->n_replies--;
-
-			if (c->reply_for == CONN_REPLY_KEEPALIVE)
-				continue;
-			break;
+			continue;
 		}
 
 		if (!known((*pl)[0])) {
@@ -580,22 +589,43 @@ int conn_flush(struct conn *c)
 }
 
 int conn_global_request(struct conn *c, const uint8_t *msg, size_t len,
-			enum conn_reply kind)
+			conn_reply_fn fn, void *arg)
 {
+	const uint8_t *name;
+	bool want_reply;
+	uint8_t type;
+	struct rd r;
+	size_t n;
 	int err;
 
-	if (c->n_replies == CONN_REPLIES_MAX)
+	rd_init(&r, msg, len);
+	if (rd_u8(&r, &type) || type != SSH_MSG_GLOBAL_REQUEST ||
+	    rd_string(&r, &name, &n) || rd_bool(&r, &want_reply))
+		return -EINVAL;
+
+	if (want_reply && c->n_replies == CONN_REPLIES_MAX)
 		return -ENOBUFS;
 
 	/* During a rekey the packet layer holds it. */
 	err = packet_send(&c->p, msg, len);
-	if (err)
+	if (err || !want_reply)
 		return err;
 
 	c->replies[(c->reply_first + c->n_replies++) % CONN_REPLIES_MAX] =
-		kind;
+		(struct conn_reply){ fn, arg };
 
 	return 0;
+}
+
+void conn_forget(struct conn *c, void *arg)
+{
+	for (size_t i = 0; i < c->n_replies; i++) {
+		struct conn_reply *r =
+			&c->replies[(c->reply_first + i) % CONN_REPLIES_MAX];
+
+		if (r->arg == arg)
+			r->fn = NULL;
+	}
 }
 
 static int keepalive(struct conn *c)
@@ -616,8 +646,7 @@ static int keepalive(struct conn *c)
 		err = buf_put_bool(&b, true);
 
 	if (!err)
-		err = conn_global_request(c, b.data, b.len,
-					  CONN_REPLY_KEEPALIVE);
+		err = conn_global_request(c, b.data, b.len, NULL, NULL);
 
 	buf_free(&b);
 
