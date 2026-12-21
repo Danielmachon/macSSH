@@ -201,12 +201,16 @@ TEST(host_block)
 		"  IdentityFile /keys/one\n"
 		"  IdentityFile /keys/two\n"
 		"  ProxyCommand nc relay 22\n"
+		"  RemoteCommand cd /srv/%h && exec \"$SHELL\" # %r %p %n %%\n"
 		COMMON;
 
 	compare(text, (const char *const[]){ "a", NULL },
 		"hostname a.example.org");
 	compare(text, (const char *const[]){ "a", NULL },
 		"ignoreunknown UseKeychain,Gssapi*");
+	compare(text, (const char *const[]){ "a", NULL },
+		"remotecommand cd /srv/a.example.org && exec \"$SHELL\" "
+		"# someone 2222 a %");
 	compare(text, (const char *const[]){ "b", NULL }, "host b");
 	compare(text, (const char *const[]){ "x@a", NULL }, "user x");
 }
@@ -220,11 +224,13 @@ TEST(as_written)
 		"UserKnownHostsFile ~/user\n"
 		"IdentityAgent ~/agent\n"
 		"IdentityFile ~/.ssh/k\n"
-		"ProxyCommand nc %h %p 100%%\n";
+		"ProxyCommand nc %h %p 100%%\n"
+		"RemoteCommand echo %h 100%%\n";
 
 	compare(text, h, "proxycommand nc %h %p 100%%");
 	compare(text, h, "identityfile ~/.ssh/k");
 	compare(text, h, "globalknownhostsfile ~/global");
+	compare(text, h, "remotecommand echo h 100%");
 
 	/* No agent's line by default; the other files are as ssh's. */
 	compare("GlobalKnownHostsFile /kh/global\n", h,

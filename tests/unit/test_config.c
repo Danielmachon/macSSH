@@ -442,7 +442,7 @@ TEST(as_written)
 	static const char text[] =
 		"HostName real\nUserKnownHostsFile ~/kh\nIdentityAgent ~/a\n"
 		"GlobalKnownHostsFile ~/g\nIdentityFile ~/b\n"
-		"ProxyCommand nc %h %p 100%%\n";
+		"ProxyCommand nc %h %p 100%%\nRemoteCommand echo %h 100%%\n";
 	struct config c;
 
 	for (int written = 0; written < 2; written++) {
@@ -458,6 +458,7 @@ TEST(as_written)
 			      "~/g" : "/home/u/g"));
 		CHECK(!strcmp(c.user_known_hosts.path[0], "/home/u/kh"));
 		CHECK(!strcmp(c.identity_agent, "/home/u/a"));
+		CHECK(!strcmp(c.remote_command, "echo real 100%"));
 		config_free(&c);
 	}
 }
@@ -663,6 +664,10 @@ TEST(many_args)
 	config_init(&c);
 	command_of_words(&c, "ProxyCommand", -EINVAL);
 	config_free(&c);
+	config_init(&c);
+	command_of_words(&c, "RemoteCommand", 0);
+	CHECK_EQ(strlen(c.remote_command), 4 * CONFIG_ARGS_MAX - 1);
+	config_free(&c);
 }
 
 TEST(not_options)
@@ -796,6 +801,47 @@ TEST(off_values)
 	}
 }
 
+/* RemoteCommand: the rest of the line, expanded; none is none. */
+TEST(remote_command)
+{
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "Host other\nRemoteCommand no\nHost *\n"
+		  "RemoteCommand = cd '%h' && exec \"$SHELL\" -l "
+		  "# %r %p %n %%\nRemoteCommand second\n", "Alias", 0, NULL);
+	option(&c, "HostName real", 0, NULL);
+	CHECK_EQ(finish(&c, "Alias"), 0);
+	CHECK(!strcmp(c.remote_command,
+		      "cd 'real' && exec \"$SHELL\" -l # u 22 Alias %"));
+	config_free(&c);
+
+	/* none, in any case, from -o first, as scp gives it. */
+	config_init(&c);
+	option(&c, "RemoteCommand=None", 0, NULL);
+	parse(&c, "RemoteCommand ls\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK(!c.remote_command);
+	config_free(&c);
+
+	/* Only as the one word. */
+	config_init(&c);
+	parse(&c, "RemoteCommand none of it\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK(!strcmp(c.remote_command, "none of it"));
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "RemoteCommand\n", "h", -EINVAL,
+	      "RemoteCommand needs a command");
+	parse(&c, "RemoteCommand = =\n", "h", -EINVAL,
+	      "RemoteCommand needs a command");
+	parse(&c, "RemoteCommand echo %u\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), -EINVAL);
+	CHECK(strstr(c.err, "RemoteCommand: unknown token %u"));
+	config_free(&c);
+}
+
 /* -G's lines, in OpenSSH's order and words, for a finished config. */
 TEST(dump)
 {
@@ -820,6 +866,7 @@ TEST(dump)
 		"hostkeyalgorithms ssh-mldsa44-ed25519\n"
 		"identityagent none\n"
 		"kexalgorithms mlkem768x25519-sha256\n"
+		"remotecommand echo someone\n"
 		"loglevel DEBUG3\n"
 		"pubkeyacceptedalgorithms ssh-mldsa44-ed25519\n"
 		"identityfile /k/a\n"
@@ -845,7 +892,8 @@ TEST(dump)
 		  "IdentityFile /k/a\nIdentityFile ~/b\n"
 		  "GlobalKnownHostsFile none\nUserKnownHostsFile /kh/1 /kh/2\n"
 		  "SendEnv LANG LC_*\nConnectTimeout 10\n"
-		  "ProxyCommand nc %h %p\n", "h", 0, NULL);
+		  "ProxyCommand nc %h %p\nRemoteCommand echo %r\n", "h", 0,
+		  NULL);
 	CHECK_EQ(finish(&c, "h"), 0);
 	f = tmpfile();
 	CHECK(f);
@@ -1065,6 +1113,7 @@ int main(void)
 	RUN(log_levels);
 	RUN(ignore_unknown);
 	RUN(off_values);
+	RUN(remote_command);
 
 	return test_result();
 }
