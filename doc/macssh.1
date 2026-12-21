@@ -185,8 +185,12 @@ sign.
 for TCP.
 .TP
 .BI ConnectTimeout " seconds"
-How long to wait for the connection and its key exchange; 0, the
-default, for no limit.
+How long to wait for the connection and its key exchange;
+.BR none ,
+the default, or 0 for no limit.
+As in OpenSSH,
+.B none
+leaves the value to a later line.
 .TP
 .BI UserKnownHostsFile " file ..."
 Default

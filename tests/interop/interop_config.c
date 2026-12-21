@@ -242,6 +242,10 @@ TEST(command_line)
 		"-p", "2200", "-o", "StrictHostKeyChecking yes",
 		"-o", "ConnectTimeout=none", "-l", "cmd", "a", NULL },
 		"port 2200");
+	compare(text, (const char *const[]){ "-o", "ConnectTimeout=0", "a",
+		NULL }, "connecttimeout 0");
+	compare(text, (const char *const[]){ "-o", "ConnectTimeout none",
+		"-o", "ConnectTimeout 7", "a", NULL }, "connecttimeout 7");
 	compare(text, (const char *const[]){ "-T", "a", NULL },
 		"requesttty false");
 	compare(text, (const char *const[]){ "-t", "b", NULL },

@@ -28,7 +28,7 @@ static void check_filled(const struct config *c)
 {
 	assert(c->host_name && c->user);
 	assert(c->port >= 1 && c->port <= CONFIG_PORT_MAX);
-	assert(c->connect_timeout >= 0 &&
+	assert(c->connect_timeout >= CONFIG_UNSET &&
 	       c->connect_timeout <= CONFIG_TIMEOUT_MAX);
 	assert(c->strict == CONFIG_STRICT_ASK ||
 	       c->strict == CONFIG_STRICT_YES ||

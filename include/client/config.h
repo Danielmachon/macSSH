@@ -91,7 +91,7 @@ struct config {
 	char *proxy_command;		/* NULL for "none" or until set */
 	bool proxy_command_set;
 	/* Numbers, yes or no (1, 0) and choices: CONFIG_UNSET until set. */
-	int connect_timeout;		/* seconds, 0 for none */
+	int connect_timeout;		/* seconds; unset or 0 for none */
 	struct config_files user_known_hosts, global_known_hosts;
 	int strict;			/* an enum config_strict */
 	int hash_known_hosts;

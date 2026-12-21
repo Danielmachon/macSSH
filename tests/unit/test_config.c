@@ -147,7 +147,14 @@ TEST(numbers)
 	CHECK_EQ(c.connect_timeout, CONFIG_TIMEOUT_MAX);
 	config_free(&c);
 	config_init(&c);
+
+	/* As OpenSSH: none leaves it to a later line; 0 is a value. */
 	option(&c, "ConnectTimeout none", 0, NULL);
+	option(&c, "ConnectTimeout 5", 0, NULL);
+	CHECK_EQ(c.connect_timeout, 5);
+	config_free(&c);
+	config_init(&c);
+	option(&c, "ConnectTimeout 0", 0, NULL);
 	option(&c, "ConnectTimeout 5", 0, NULL);
 	CHECK_EQ(c.connect_timeout, 0);
 	config_free(&c);
@@ -544,7 +551,7 @@ TEST(defaults)
 	CHECK_EQ(c.port, CONFIG_DEFAULT_PORT);
 	CHECK(!strcmp(c.user, "u"));
 	CHECK(!c.proxy_command);
-	CHECK_EQ(c.connect_timeout, 0);
+	CHECK_EQ(c.connect_timeout, CONFIG_UNSET);
 	CHECK_EQ(c.strict, CONFIG_STRICT_ASK);
 	CHECK_EQ(c.hash_known_hosts, 0);
 	CHECK_EQ(c.log_level, CONFIG_LOG_INFO);
