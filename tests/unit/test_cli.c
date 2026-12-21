@@ -201,7 +201,7 @@ TEST(usage)
 
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
-	has(r.err, "usage: macssh [-GqtTvx]");
+	has(r.err, "usage: macssh [-GnqtTvx]");
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
@@ -299,6 +299,9 @@ TEST(dump)
 	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=ls", "h", "pwd");
 	CHECK_EQ(r.status, 255);
 	has(r.err, "there is a command, and RemoteCommand ls: only one");
+	MACSSH(&r, "-F", "none", "-G", "-nnnnnnnnxxxxxxxx", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nstdinnull yes\n");
 	MACSSH(&r, "-F", "none", "-G", "-oForwardAgent=yes", "h");
 	CHECK_EQ(r.status, 255);
 	has(r.err, "not in macSSH yet: ForwardAgent takes no");

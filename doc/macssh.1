@@ -4,7 +4,7 @@
 macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
-.RB [ \-GqtTvx ]
+.RB [ \-GnqtTvx ]
 .RB [ \-F
 .IR file ]
 .RB [ \-l
@@ -91,6 +91,10 @@ Print a short usage message.
 .BI \-l " user"
 Log in as
 .IR user .
+.TP
+.B \-n
+The same as
+.BR "\-o 'StdinNull yes'" .
 .TP
 .BI \-o " option"
 A configuration line, as in the file, such as
@@ -208,6 +212,14 @@ for none.
 .BI GlobalKnownHostsFile " file ..."
 Default
 .IR "/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2" .
+.TP
+.BR StdinNull " yes | no"
+Read nothing from stdin, which then need not be there, as OpenSSH's
+.B \-n
+does: the remote command sees the end of its input at once, and no
+pseudo-terminal is asked for unless with
+.BR "RequestTTY force" .
+Default no.
 .TP
 .BR StrictHostKeyChecking " ask | yes | accept-new"
 What to do with a host whose key is not known:

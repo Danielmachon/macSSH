@@ -239,6 +239,7 @@ static const struct keyword keywords[] = {
 	NUMBER("ServerAliveCountMax", alive_count_max, 0, CONFIG_TIMEOUT_MAX,
 	       CONFIG_ALIVE_COUNT_DEFAULT),
 	NUMBER("ServerAliveInterval", alive_interval, 0, CONFIG_TIMEOUT_MAX, 0),
+	FLAG("StdinNull", stdin_null, 0),
 	CHOICE("StrictHostKeyChecking", strict, strictness, CONFIG_STRICT_ASK),
 	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
 	SPECIAL("User", S_USER),

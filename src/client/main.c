@@ -36,7 +36,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:Ghl:o:p:qtTvVx"
+#define SHORT_OPTS	"+:F:Ghl:no:p:qtTvVx"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -45,8 +45,11 @@
 #define CONFIG_HOME	".config"
 #define CONFIG_FILE	"macssh/config"
 #define SSH_DIR		".ssh"
-/* What -x stands for. */
+/* What -x and -n stand for, each added once. */
 #define NO_X11_OPT	"ForwardX11 no"
+#define STDIN_NULL_OPT	"StdinNull yes"
+/* The most -o lines the options that stand for one add. */
+#define ONCE_OPTS_MAX	2
 /* "Port " and a port number. */
 #define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
 
@@ -71,7 +74,8 @@ struct opt {
 
 /* What the command line asks for. */
 struct args {
-	bool help, version, selftest, probe, dump, no_x11;
+	bool help, version, selftest, probe, dump;
+	bool no_x11, stdin_null;	/* -x, -n: their -o line is there */
 	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
 	const char *user;	/* -l or user@, whichever came first */
@@ -85,7 +89,7 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-GqtTvx] [-F file] [-l user] [-o option] "
+	fprintf(f, "usage: macssh [-GnqtTvx] [-F file] [-l user] [-o option] "
 		"[-p port] [--probe] [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
@@ -204,6 +208,15 @@ static int add_port(struct args *a, const char *s)
 	return 0;
 }
 
+/* Keep @text as an -o line, once however often its option is given. */
+static void add_once(struct args *a, bool *added, const char *text)
+{
+	if (!*added)
+		a->opts[a->n_opts++].text = text;
+
+	*added = true;
+}
+
 /* Take the options from @argv[1] on: the index of the first other. */
 static int parse_opts(int argc, char **argv, struct args *a)
 {
@@ -227,6 +240,9 @@ static int parse_opts(int argc, char **argv, struct args *a)
 		case 'l':
 			if (!a->user)
 				a->user = optarg;
+			break;
+		case 'n':
+			add_once(a, &a->stdin_null, STDIN_NULL_OPT);
 			break;
 		case 'o':
 			a->opts[a->n_opts++].text = optarg;
@@ -256,12 +272,8 @@ static int parse_opts(int argc, char **argv, struct args *a)
 		case 'V':
 			a->version = true;
 			break;
-		/* Once: an argument may group many, and opts has argc. */
 		case 'x':
-			if (!a->no_x11)
-				a->opts[a->n_opts++].text = NO_X11_OPT;
-
-			a->no_x11 = true;
+			add_once(a, &a->no_x11, NO_X11_OPT);
 			break;
 		case OPT_SELFTEST:
 			a->selftest = true;
@@ -512,9 +524,9 @@ static int print_line(const struct conn *c)
 }
 
 /* Whether to ask for a pty, as OpenSSH decides. */
-static bool want_tty(enum config_tty mode, bool command)
+static bool want_tty(enum config_tty mode, bool command, bool stdin_null)
 {
-	bool tty = isatty(STDIN_FILENO);
+	bool tty = isatty(STDIN_FILENO) && !stdin_null;
 
 	if (mode == CONFIG_TTY_YES && !tty)
 		log_warn("no pty is asked for, as stdin is not a terminal");
@@ -585,8 +597,22 @@ static int session(struct conn *c, const struct args *a)
 	}
 
 	o.command = command ? command : c->cfg->remote_command;
-	o.tty = want_tty(mode, o.command);
+	o.tty = want_tty(mode, o.command, c->cfg->stdin_null);
+
+	/* As OpenSSH's -n: the session's input ends at once. */
+	if (c->cfg->stdin_null) {
+		o.in = open(DEV_NULL, O_RDONLY | O_CLOEXEC);
+		if (o.in < 0) {
+			log_err("%s: %s", DEV_NULL, strerror(errno));
+			free(command);
+			return EXIT_ERROR;
+		}
+	}
+
 	ret = session_run(c, &o);
+	if (o.in != STDIN_FILENO)
+		close(o.in);
+
 	free(command);
 
 	return ret;
@@ -698,8 +724,8 @@ int main(int argc, char **argv)
 	 */
 	signal(SIGPIPE, SIG_IGN);
 
-	/* No more options than arguments. */
-	a.opts = calloc(argc, sizeof(*a.opts));
+	/* No more options than arguments, but the ones added once. */
+	a.opts = calloc(argc + ONCE_OPTS_MAX, sizeof(*a.opts));
 	if (!a.opts) {
 		log_err("%s", strerror(ENOMEM));
 		return EXIT_ERROR;

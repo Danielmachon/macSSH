@@ -697,9 +697,18 @@ TEST(session)
 	stdin_path = path;
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
 	       "cat; echo done");
-	stdin_path = NULL;
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "hello\nthere\ndone\n"));
+
+	/* -n: none of it, and StdinNull the same. */
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-n",
+	       HOST, "cat; echo done");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "done\n"));
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-o",
+	       "StdinNull yes", HOST, "cat; echo done");
+	CHECK(!strcmp(r.out, "done\n"));
+	stdin_path = NULL;
 
 	/* A variable SendEnv names, which sshd takes. */
 	envp[2] = var;
@@ -764,6 +773,12 @@ TEST(session)
 	pty_input = NULL;
 	CHECK_EQ(r.status, 7);
 	has(r.out, "tty-is-/dev/");
+
+	/* -n on a terminal: no pty, as OpenSSH, even with -t. */
+	MACSSH_PTY(&r, NULL, "-o", proxy("session-pty", NULL, log), "-o",
+		   identity, "-n", "-t", HOST, "tty");
+	CHECK_EQ(r.status, 1);
+	has(r.out, "not a tty");
 }
 
 /*
