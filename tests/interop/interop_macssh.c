@@ -97,6 +97,8 @@ static void make_argv(char **argv, const char *const *args)
 
 /* What a run reads as its stdin; NULL for /dev/null. */
 static const char *stdin_path;
+/* Run with stderr closed, and stdin too. */
+static bool closed_err, closed_in;
 /* What is typed on a run's terminal at once. */
 static const char *pty_input;
 
@@ -132,9 +134,15 @@ static void run(struct result *res, const char *const *args)
 		int in = open(stdin_path ? stdin_path : "/dev/null", O_RDONLY);
 
 		setsid();
+		/* As a shell starts it, whatever we ignore here. */
+		signal(SIGPIPE, SIG_DFL);
 		dup2(in, STDIN_FILENO);
 		dup2(fileno(out), STDOUT_FILENO);
 		dup2(fileno(err), STDERR_FILENO);
+		if (closed_in)
+			close(STDIN_FILENO);
+		if (closed_err)
+			close(STDERR_FILENO);
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
@@ -164,6 +172,7 @@ static void run_pty(struct result *res, const char *const *args,
 	if (pid < 0)
 		return;
 	if (!pid) {
+		signal(SIGPIPE, SIG_DFL);
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
@@ -715,6 +724,7 @@ TEST(terminal)
 			close(master);
 			if (login_tty(dup(slave)))
 				_exit(EXIT_FAILURE);
+			signal(SIGPIPE, SIG_DFL);
 			execve(macssh_path, argv, envp);
 			_exit(EXIT_FAILURE);
 		}
@@ -763,6 +773,7 @@ TEST(descriptors)
 	pid = fork();
 	CHECK(pid >= 0);
 	if (!pid) {
+		signal(SIGPIPE, SIG_DFL);
 		dup2(in, STDIN_FILENO);
 		dup2(out, STDOUT_FILENO);
 		execve(macssh_path, argv, envp);
@@ -776,6 +787,27 @@ TEST(descriptors)
 	CHECK(!strcmp(text, "ok\n"));
 	close(in);
 	close(out);
+}
+
+/*
+ * stderr closed, and stdin too: what macssh opens must not take their
+ * place, or its messages would go into the connection.
+ */
+TEST(closed_fds)
+{
+	char log[PATH_SIZE];
+	struct result r;
+
+	closed_err = true;
+	for (int i = 0; i < 2; i++) {
+		closed_in = i;
+		MACSSH(&r, "-v", "-o", proxy("closed-fds", NULL, log), "-o",
+		       identity, HOST, "echo ok");
+		CHECK_EQ(r.status, 0);
+		CHECK(!strcmp(r.out, "ok\n"));
+	}
+	closed_err = false;
+	closed_in = false;
 }
 
 /* Its reader gone, the command is ended, and nothing is said of it. */
@@ -797,6 +829,7 @@ TEST(reader_gone)
 	if (!pid) {
 		int in = open("/dev/null", O_RDONLY);
 
+		signal(SIGPIPE, SIG_DFL);
 		dup2(in, STDIN_FILENO);
 		dup2(fds[1], STDOUT_FILENO);
 		dup2(fileno(err), STDERR_FILENO);
@@ -892,6 +925,7 @@ int main(int argc, char **argv)
 	RUN(terminal);
 	RUN(descriptors);
 	RUN(reader_gone);
+	RUN(closed_fds);
 
 	return test_result();
 }

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <limits.h>
 #include <pwd.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,6 +27,8 @@
 #define EXIT_REACHED	0
 #define EXIT_REFUSED	1
 #define EXIT_ERROR	255
+/* What a closed stdin, stdout or stderr is opened on. */
+#define DEV_NULL	"/dev/null"
 /*
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
@@ -533,11 +537,36 @@ out:
 	return ret;
 }
 
+/*
+ * As OpenSSH: stdin, stdout and stderr open, on /dev/null where they
+ * were closed, so that nothing we open takes their place, which would
+ * send our messages into the connection or a file.
+ */
+static int open_std_fds(void)
+{
+	for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+		if (fcntl(fd, F_GETFD) >= 0 || errno != EBADF)
+			continue;
+		/* The lowest free descriptor: this one. */
+		if (open(DEV_NULL, O_RDWR) < 0)
+			return -errno;
+	}
+
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	struct args a = { .level = -1 };
 	int ret = EXIT_ERROR;
 
+	if (open_std_fds())
+		return EXIT_ERROR;
+	/*
+	 * A pipe whose reader is gone, the ProxyCommand's or stdout's,
+	 * is an error to handle, not a reason to die without a word.
+	 */
+	signal(SIGPIPE, SIG_IGN);
 	/* No more options than arguments. */
 	a.opts = calloc(argc, sizeof(*a.opts));
 	if (!a.opts) {
