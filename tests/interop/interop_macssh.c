@@ -755,6 +755,62 @@ TEST(terminal)
 }
 
 /*
+ * The terminal resized all the time while sshd renews keys every 32
+ * KiB: window-change, sent during an exchange, must wait for its end
+ * (RFC 4253 section 7.1), or sshd ends the connection.
+ */
+TEST(resize_rekey)
+{
+	struct winsize ws = { .ws_row = 24, .ws_col = 80 };
+	char log[PATH_SIZE], buf[OUT_MAX];
+	const char *p = proxy("resize", "RekeyLimit 32K\n", log);
+	int master, slave, status = 0, resizes = 0;
+	char *argv[ARGS_MAX];
+	bool ended = false;
+	pid_t pid;
+
+	make_argv(argv, (const char *const[]){ "-q", "-o", p, "-o", identity,
+		  "-tt", HOST, "yes | head -c 3000000", NULL });
+	CHECK_EQ(openpty(&master, &slave, NULL, NULL, &ws), 0);
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+	if (!pid) {
+		close(master);
+		if (login_tty(slave))
+			_exit(EXIT_FAILURE);
+		signal(SIGPIPE, SIG_DFL);
+		execve(macssh_path, argv, envp);
+		_exit(EXIT_FAILURE);
+	}
+	close(slave);
+	for (int waited = 0; !ended && waited < 2 * WAIT_MS;) {
+		struct pollfd pf = { .fd = master, .events = POLLIN };
+
+		ws.ws_col = ws.ws_col == 80 ? 81 : 80;
+		if (!ioctl(master, TIOCSWINSZ, &ws))
+			resizes++;
+		if (poll(&pf, 1, 1) == 1)
+			CHECK(read(master, buf, sizeof(buf)) >= 0 ||
+			      errno == EIO);
+		else
+			waited++;
+		ended = waitpid(pid, &status, WNOHANG) == pid;
+	}
+	if (!ended) {
+		kill(pid, SIGKILL);
+		waitpid(pid, &status, 0);
+	}
+	close(master);
+	CHECK(ended && WIFEXITED(status) && !WEXITSTATUS(status));
+	CHECK_EQ(grep_count(log, "non-transport message"), 0);
+	/* It did happen: many exchanges, many resizes taken. */
+	CHECK(grep_count(log, "SSH2_MSG_KEXINIT received") > 10);
+	CHECK(grep_count(log, "window-change") > 10);
+	CHECK(resizes > 100);
+}
+
+/*
  * Descriptors that are not terminals, which we share with macssh: one
  * that was blocking is blocking again after, one that was not stays so.
  */
@@ -989,6 +1045,7 @@ int main(int argc, char **argv)
 	RUN(session);
 	RUN(bulk);
 	RUN(terminal);
+	RUN(resize_rekey);
 	RUN(descriptors);
 	RUN(reader_gone);
 	RUN(closed_fds);
