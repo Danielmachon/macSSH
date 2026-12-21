@@ -75,7 +75,7 @@ struct args {
 	const char *user;	/* -l or user@, whichever came first */
 	char *host;
 	char **command;		/* NULL-terminated, maybe empty */
-	enum config_tty tty;	/* -t, -tt, -T; unset if none */
+	int tty;		/* -t, -tt, -T; CONFIG_UNSET if none */
 	/* -o and -p, in their order, the first value of each counting. */
 	struct opt *opts;
 	size_t n_opts;
@@ -509,7 +509,8 @@ static char *join(char **words)
 /* Log in and run the session: the exit status. */
 static int session(struct conn *c, const struct args *a)
 {
-	enum config_tty mode = a->tty ? a->tty : c->cfg->request_tty;
+	enum config_tty mode = a->tty != CONFIG_UNSET ? a->tty :
+						       c->cfg->request_tty;
 	int err = login_run(c), ret;
 	struct session_opts o = {
 		.in = STDIN_FILENO, .out = STDOUT_FILENO, .err = STDERR_FILENO,
@@ -630,7 +631,7 @@ static int open_std_fds(void)
 
 int main(int argc, char **argv)
 {
-	struct args a = { .level = -1 };
+	struct args a = { .level = -1, .tty = CONFIG_UNSET };
 	int ret = EXIT_ERROR;
 
 	if (open_std_fds())

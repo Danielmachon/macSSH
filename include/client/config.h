@@ -38,9 +38,10 @@
 /* IdentityAgent's value for the agent $SSH_AUTH_SOCK names. */
 #define CONFIG_AGENT_FROM_ENV	"SSH_AUTH_SOCK"
 #define CONFIG_ALIVE_COUNT_DEFAULT	3
+/* A number, a yes or no, or a choice that no line has given yet. */
+#define CONFIG_UNSET		(-1)
 
 enum config_strict {
-	CONFIG_STRICT_UNSET,
 	CONFIG_STRICT_ASK,		/* about a new host key */
 	CONFIG_STRICT_YES,		/* refuse a new host key */
 	CONFIG_STRICT_ACCEPT_NEW,	/* add a new host key */
@@ -48,7 +49,6 @@ enum config_strict {
 
 /* RequestTTY. */
 enum config_tty {
-	CONFIG_TTY_UNSET,
 	CONFIG_TTY_AUTO,	/* for a shell on a terminal */
 	CONFIG_TTY_YES,
 	CONFIG_TTY_NO,
@@ -75,26 +75,30 @@ struct config {
 	bool user_from_option;		/* -o, not a file: it is checked */
 	char *proxy_command;		/* NULL for "none" or until set */
 	bool proxy_command_set;
-	int connect_timeout;		/* seconds, 0 for none; -1 until set */
+	/* Numbers, yes or no (1, 0) and choices: CONFIG_UNSET until set. */
+	int connect_timeout;		/* seconds, 0 for none */
 	struct config_files user_known_hosts, global_known_hosts;
-	enum config_strict strict;
-	int hash_known_hosts;		/* 0 or 1; -1 until set */
-	int log_level;			/* an enum log_level; -1 until set */
+	int strict;			/* an enum config_strict */
+	int hash_known_hosts;
+	int log_level;			/* an enum log_level */
 	struct config_list identities;	/* IdentityFile */
 	struct config_list send_env;	/* SendEnv patterns */
 	/* IdentityAgent: a socket, CONFIG_AGENT_FROM_ENV, NULL for none. */
 	char *identity_agent;
 	bool identity_agent_set;
-	enum config_tty request_tty;
-	int alive_interval;		/* seconds, 0 for none; -1 until set */
-	int alive_count_max;		/* -1 until set */
-	int update_host_keys;		/* 0 or 1; -1 until set */
+	int request_tty;		/* an enum config_tty */
+	int alive_interval;		/* seconds, 0 for none */
+	int alive_count_max;
+	int update_host_keys;
 	/* What is wrong, and where, after -EINVAL. */
 	char err[CONFIG_ERR_MAX];
 };
 
 void config_init(struct config *c);
 void config_free(struct config *c);
+
+/* The name of keyword @i, in the order they are kept; NULL past them. */
+const char *config_keyword(size_t i);
 
 /* One option, as given to -o. Host lines are not taken here. */
 int config_option(struct config *c, const char *opt);

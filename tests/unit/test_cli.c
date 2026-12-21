@@ -705,6 +705,25 @@ TEST(no_input)
 	in_kind = IN_OURS;
 }
 
+/* -T beats RequestTTY: the command is what is asked for first, and alone. */
+TEST(no_pty)
+{
+	const char *identity = set_up_login();
+	struct result r;
+
+	in_kind = IN_WRITE_ONLY;
+	MACSSH(&r, "-F", "none", "-o", proxy_command, "-o", identity, "-o",
+	       "RequestTTY force", "-T", "testhost", "cmd");
+	CHECK_EQ(r.status, COMMAND_STATUS);
+	CHECK(!strcmp(r.out, "out"));
+
+	/* Without it a pty is asked for, which this server does not expect. */
+	MACSSH(&r, "-F", "none", "-o", proxy_command, "-o", identity, "-o",
+	       "RequestTTY force", "testhost", "cmd");
+	CHECK_EQ(r.status, 255);
+	in_kind = IN_OURS;
+}
+
 /*
  * Output that could not be written makes the status 255, whatever the
  * command's is and also if that came first. A reader that leaves has all
@@ -1004,6 +1023,7 @@ int main(int argc, char **argv)
 	RUN(user);
 	RUN(levels);
 	RUN(no_input);
+	RUN(no_pty);
 	RUN(nohup_proxy);
 	RUN(home);
 	crypto_exit();
