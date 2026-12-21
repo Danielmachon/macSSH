@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,7 @@
 #include <unistd.h>
 
 #include "client/config.h"
+#include "core/kex.h"
 #include "util/log.h"
 #include "util/match.h"
 #include "util/mem.h"
@@ -22,63 +24,173 @@
 #define EXPAND_GROWTH	2
 /* Who besides us may write to the file. */
 #define WRITABLE_BY_OTHERS	0022
+/* The most names a keyword takes; a NULL name ends a shorter list. */
+#define CHOICES_MAX	12
+/* The value of a name that macSSH refuses, saying why. */
+#define REFUSED		INT_MIN
+/* What a SendEnv pattern may hold: a variable's name, * and ?. */
+#define ENV_PATTERN_CHARS \
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_*?"
 
-enum kind {
-	K_HOST,
-	K_HOST_NAME,
-	K_PORT,
-	K_USER,
-	K_PROXY_COMMAND,
-	K_CONNECT_TIMEOUT,
-	K_USER_KNOWN_HOSTS,
-	K_GLOBAL_KNOWN_HOSTS,
-	K_STRICT,
-	K_HASH_KNOWN_HOSTS,
-	K_LOG_LEVEL,
-	K_IDENTITY_FILE,
-	K_IDENTITY_AGENT,
-	K_SEND_ENV,
-	K_REQUEST_TTY,
-	K_ALIVE_INTERVAL,
-	K_ALIVE_COUNT,
-	K_UPDATE_HOST_KEYS,
-	K_FIXED,	/* refused: macSSH's algorithms are fixed */
+/* How a keyword's values are taken. */
+enum type {
+	T_CHOICE,	/* one of the names of its choices, in an int */
+	T_FIXED,	/* refused: macSSH's algorithms are fixed */
+	T_FLAG,		/* yes or no, 1 or 0 in an int */
+	T_NUMBER,	/* a decimal number from min to max, in an int */
+	T_SECONDS,	/* seconds up to CONFIG_TIMEOUT_MAX, none for 0 */
+	T_SPECIAL,	/* a case of its own in special() */
+	T_STRING,	/* one word, in a char * */
 };
 
-static const struct {
+/* The keywords with a case of their own. */
+enum special {
+	S_NONE,
+	S_GLOBAL_KNOWN_HOSTS,
+	S_HOST,
+	S_IDENTITY_AGENT,
+	S_IDENTITY_FILE,
+	S_PORT,
+	S_PROXY_COMMAND,
+	S_SEND_ENV,
+	S_USER,
+	S_USER_KNOWN_HOSTS,
+};
+
+/*
+ * The names a keyword takes and what each stands for. -G shows the
+ * first name of a value, so each list is in the order of OpenSSH's
+ * multistate tables in readconf.c.
+ */
+struct choices {
+	const char *takes;	/* the names, for messages */
+	const char *refused;	/* why a REFUSED name is refused */
+	struct {
+		const char *name;
+		int value;
+	} list[CHOICES_MAX];
+};
+
+static const struct choices flags = {
+	"yes or no", NULL, {
+		{ "true", 1 },
+		{ "false", 0 },
+		{ "yes", 1 },
+		{ "no", 0 },
+	},
+};
+
+static const struct choices log_levels = {
+	"QUIET, FATAL, ERROR, INFO, VERBOSE, DEBUG, DEBUG1, DEBUG2 or DEBUG3",
+	NULL, {
+		{ "QUIET", LOG_ERR },
+		{ "FATAL", LOG_ERR },
+		{ "ERROR", LOG_ERR },
+		{ "INFO", LOG_INFO },
+		{ "DEBUG1", LOG_DEBUG },
+		{ "VERBOSE", LOG_DEBUG },
+		{ "DEBUG", LOG_DEBUG },
+		{ "DEBUG2", LOG_TRACE },
+		{ "DEBUG3", LOG_TRACE },
+	},
+};
+
+static const struct choices strictness = {
+	"ask, yes or accept-new", "macSSH always checks host keys", {
+		{ "true", CONFIG_STRICT_YES },
+		{ "false", REFUSED },
+		{ "yes", CONFIG_STRICT_YES },
+		{ "no", REFUSED },
+		{ "ask", CONFIG_STRICT_ASK },
+		{ "off", REFUSED },
+		{ "accept-new", CONFIG_STRICT_ACCEPT_NEW },
+	},
+};
+
+static const struct choices tty_modes = {
+	"auto, yes, no or force", NULL, {
+		{ "true", CONFIG_TTY_YES },
+		{ "yes", CONFIG_TTY_YES },
+		{ "false", CONFIG_TTY_NO },
+		{ "no", CONFIG_TTY_NO },
+		{ "force", CONFIG_TTY_FORCE },
+		{ "auto", CONFIG_TTY_AUTO },
+	},
+};
+
+static const struct choices update_modes = {
+	"yes or no",
+	"macSSH does not ask, but takes keys the server proves it has", {
+		{ "true", 1 },
+		{ "false", 0 },
+		{ "yes", 1 },
+		{ "no", 0 },
+		{ "ask", REFUSED },
+	},
+};
+
+struct keyword {
 	const char *name;
-	enum kind kind;
-} keywords[] = {
-	{ "Host", K_HOST },
-	{ "HostName", K_HOST_NAME },
-	{ "Port", K_PORT },
-	{ "User", K_USER },
-	{ "ProxyCommand", K_PROXY_COMMAND },
-	{ "ConnectTimeout", K_CONNECT_TIMEOUT },
-	{ "UserKnownHostsFile", K_USER_KNOWN_HOSTS },
-	{ "GlobalKnownHostsFile", K_GLOBAL_KNOWN_HOSTS },
-	{ "StrictHostKeyChecking", K_STRICT },
-	{ "HashKnownHosts", K_HASH_KNOWN_HOSTS },
-	{ "LogLevel", K_LOG_LEVEL },
-	{ "IdentityFile", K_IDENTITY_FILE },
-	{ "IdentityAgent", K_IDENTITY_AGENT },
-	{ "SendEnv", K_SEND_ENV },
-	{ "RequestTTY", K_REQUEST_TTY },
-	{ "ServerAliveInterval", K_ALIVE_INTERVAL },
-	{ "ServerAliveCountMax", K_ALIVE_COUNT },
-	{ "UpdateHostKeys", K_UPDATE_HOST_KEYS },
-	{ "KexAlgorithms", K_FIXED },
-	{ "HostKeyAlgorithms", K_FIXED },
-	{ "Ciphers", K_FIXED },
-	{ "MACs", K_FIXED },
-	{ "PubkeyAcceptedAlgorithms", K_FIXED },
-	{ "PubkeyAcceptedKeyTypes", K_FIXED },
-	{ "CASignatureAlgorithms", K_FIXED },
-	{ "HostbasedAcceptedAlgorithms", K_FIXED },
-	{ "HostbasedKeyTypes", K_FIXED },
-	{ "RequiredRSASize", K_FIXED },
-	{ "Compression", K_FIXED },
-	{ "FingerprintHash", K_FIXED },
+	enum type type;
+	size_t field;			/* in struct config */
+	int def;			/* the default, or CONFIG_UNSET */
+	const struct choices *choices;	/* T_CHOICE's names */
+	int min, max;			/* T_NUMBER's range */
+	enum special kind;		/* T_SPECIAL's case */
+	const char *value;		/* T_FIXED's, for -G; NULL for none */
+};
+
+/* Where field @f of struct config is: no build if it is not a @ctype. */
+#define FIELD(f, ctype) \
+	((size_t)(1 ? (&(*(struct config *)0).f) : (typeof(ctype) *)NULL))
+#define KEYWORD(n, t, f, ctype)	.name = n, .type = t, .field = FIELD(f, ctype)
+#define CHOICE(n, f, c, d) \
+	{ KEYWORD(n, T_CHOICE, f, int), .def = d, .choices = &(c) }
+#define FIXED(n, v)		{ .name = n, .type = T_FIXED, .value = v }
+#define FLAG(n, f, d)		{ KEYWORD(n, T_FLAG, f, int), .def = d }
+#define NUMBER(n, f, lo, hi, d) \
+	{ KEYWORD(n, T_NUMBER, f, int), .def = d, .min = lo, .max = hi }
+#define SECONDS(n, f, d)	{ KEYWORD(n, T_SECONDS, f, int), .def = d }
+#define SPECIAL(n, k)		{ .name = n, .type = T_SPECIAL, .kind = k }
+#define STRING(n, f)		{ KEYWORD(n, T_STRING, f, char *) }
+
+/*
+ * Every keyword, one a line, sorted by name ignoring case: add one in
+ * its place. A typed one needs only its field in struct config; the
+ * rest follows from its type. A SPECIAL one has its case in special().
+ */
+static const struct keyword keywords[] = {
+	FIXED("CASignatureAlgorithms", NULL),
+	FIXED("Ciphers", KEX_AES256_GCM "," KEX_CHACHA20),
+	FIXED("Compression", "no"),
+	SECONDS("ConnectTimeout", connect_timeout, 0),
+	FIXED("FingerprintHash", "SHA256"),
+	SPECIAL("GlobalKnownHostsFile", S_GLOBAL_KNOWN_HOSTS),
+	FLAG("HashKnownHosts", hash_known_hosts, 0),
+	SPECIAL("Host", S_HOST),
+	FIXED("HostbasedAcceptedAlgorithms", NULL),
+	FIXED("HostbasedKeyTypes", NULL),
+	FIXED("HostKeyAlgorithms", KEX_HOST_KEY_ALG),
+	STRING("HostName", host_name),
+	SPECIAL("IdentityAgent", S_IDENTITY_AGENT),
+	SPECIAL("IdentityFile", S_IDENTITY_FILE),
+	FIXED("KexAlgorithms", KEX_METHOD),
+	CHOICE("LogLevel", log_level, log_levels, LOG_INFO),
+	FIXED("MACs", NULL),
+	SPECIAL("Port", S_PORT),
+	SPECIAL("ProxyCommand", S_PROXY_COMMAND),
+	FIXED("PubkeyAcceptedAlgorithms", KEX_HOST_KEY_ALG),
+	FIXED("PubkeyAcceptedKeyTypes", NULL),
+	CHOICE("RequestTTY", request_tty, tty_modes, CONFIG_TTY_AUTO),
+	FIXED("RequiredRSASize", NULL),
+	SPECIAL("SendEnv", S_SEND_ENV),
+	NUMBER("ServerAliveCountMax", alive_count_max, 0, CONFIG_TIMEOUT_MAX,
+	       CONFIG_ALIVE_COUNT_DEFAULT),
+	NUMBER("ServerAliveInterval", alive_interval, 0, CONFIG_TIMEOUT_MAX, 0),
+	CHOICE("StrictHostKeyChecking", strict, strictness, CONFIG_STRICT_ASK),
+	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
+	SPECIAL("User", S_USER),
+	SPECIAL("UserKnownHostsFile", S_USER_KNOWN_HOSTS),
 };
 
 /* The known_hosts files OpenSSH reads. */
@@ -92,41 +204,20 @@ static const char *const global_files[] = {
 	"/etc/ssh/ssh_known_hosts2",
 };
 
-static const struct {
-	const char *name;
-	int level;
-} log_levels[] = {
-	{ "QUIET", LOG_ERR },
-	{ "FATAL", LOG_ERR },
-	{ "ERROR", LOG_ERR },
-	{ "INFO", LOG_INFO },
-	{ "VERBOSE", LOG_DEBUG },
-	{ "DEBUG", LOG_DEBUG },
-	{ "DEBUG1", LOG_DEBUG },
-	{ "DEBUG2", LOG_TRACE },
-	{ "DEBUG3", LOG_TRACE },
-};
-
-static const struct {
-	const char *name;
-	enum config_tty mode;
-} tty_modes[] = {
-	{ "auto", CONFIG_TTY_AUTO },
-	{ "yes", CONFIG_TTY_YES },
-	{ "true", CONFIG_TTY_YES },
-	{ "no", CONFIG_TTY_NO },
-	{ "false", CONFIG_TTY_NO },
-	{ "force", CONFIG_TTY_FORCE },
-};
-
-/* What a SendEnv pattern may hold: a variable's name, * and ?. */
-#define ENV_PATTERN_CHARS \
-	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_*?"
-
 /* Where a line comes from, for messages. */
 struct where {
 	const char *file;
 	unsigned long line;
+};
+
+/* A line being taken: the words after its keyword, and its context. */
+struct line {
+	const struct where *w;
+	const char *raw;	/* the line as it was, for commands */
+	const char *host;	/* the host it is read for; NULL for -o */
+	bool *active;		/* whether the line applies; Host sets it */
+	char **arg;
+	int argc;
 };
 
 static int fail(struct config *c, const struct where *w, const char *fmt,
@@ -156,15 +247,36 @@ static int fail(struct config *c, const struct where *w, const char *fmt,
 	return -EINVAL;
 }
 
+/* Whether keyword @k keeps its value in an int. */
+static bool in_int(const struct keyword *k)
+{
+	return k->type == T_CHOICE || k->type == T_FLAG ||
+	       k->type == T_NUMBER || k->type == T_SECONDS;
+}
+
+static int *int_field(struct config *c, const struct keyword *k)
+{
+	return (int *)((char *)c + k->field);
+}
+
+static char **string_field(struct config *c, const struct keyword *k)
+{
+	return (char **)((char *)c + k->field);
+}
+
 void config_init(struct config *c)
 {
 	memset(c, 0, sizeof(*c));
-	c->connect_timeout = -1;
-	c->hash_known_hosts = -1;
-	c->log_level = -1;
-	c->alive_interval = -1;
-	c->alive_count_max = -1;
-	c->update_host_keys = -1;
+
+	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
+		if (in_int(&keywords[i]))
+			*int_field(c, &keywords[i]) = CONFIG_UNSET;
+	}
+}
+
+const char *config_keyword(size_t i)
+{
+	return i < ARRAY_SIZE(keywords) ? keywords[i].name : NULL;
 }
 
 static void free_list(struct config_list *l)
@@ -185,7 +297,18 @@ static void free_files(struct config_files *f)
 
 void config_free(struct config *c)
 {
-	free(c->host_name);
+	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
+		char **s;
+
+		if (keywords[i].type != T_STRING)
+			continue;
+
+		/* NULL at once: two names may share a field. */
+		s = string_field(c, &keywords[i]);
+		free(*s);
+		*s = NULL;
+	}
+
 	free(c->user);
 	free(c->proxy_command);
 	free_files(&c->user_known_hosts);
@@ -303,65 +426,52 @@ static bool host_matches(char **argv, int argc, const char *host)
 	return any;
 }
 
-static int find_keyword(const char *name)
+static const struct keyword *find_keyword(const char *name)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
 		if (!strcasecmp(name, keywords[i].name))
-			return i;
+			return &keywords[i];
 	}
 
-	return -1;
+	return NULL;
 }
 
 /* A decimal number from @min to @max, nothing else. */
 static int get_number(struct config *c, const struct where *w,
-		      const char *what, const char *s, long min, long max,
-		      long *v)
+		      const char *what, const char *s, int min, int max,
+		      int *v)
 {
 	char *end;
+	long n;
 
 	errno = 0;
-	*v = s[0] >= '0' && s[0] <= '9' ? strtol(s, &end, DECIMAL) : 0;
-	if (s[0] < '0' || s[0] > '9' || *end || errno || *v < min || *v > max)
-		return fail(c, w, "%s must be a number from %ld to %ld", what,
+	n = s[0] >= '0' && s[0] <= '9' ? strtol(s, &end, DECIMAL) : 0;
+	if (s[0] < '0' || s[0] > '9' || *end || errno || n < min || n > max)
+		return fail(c, w, "%s must be a number from %d to %d", what,
 			    min, max);
 
-	return 0;
-}
-
-/* yes or true is 1, no or false is 0. */
-static int yes_no(struct config *c, const struct where *w, const char *what,
-		  const char *s, int *v)
-{
-	if (!strcasecmp(s, "yes") || !strcasecmp(s, "true"))
-		*v = 1;
-	else if (!strcasecmp(s, "no") || !strcasecmp(s, "false"))
-		*v = 0;
-	else
-		return fail(c, w, "%s takes yes or no", what);
+	*v = n;
 
 	return 0;
 }
 
-static int strict_mode(struct config *c, const struct where *w,
-		       const char *s, enum config_strict *v)
+/* The value @s names among @ch, for @what; a REFUSED one is refused. */
+static int choose(struct config *c, const struct where *w, const char *what,
+		  const struct choices *ch, const char *s, int *v)
 {
-	if (!strcasecmp(s, "ask"))
-		*v = CONFIG_STRICT_ASK;
-	else if (!strcasecmp(s, "yes") || !strcasecmp(s, "true"))
-		*v = CONFIG_STRICT_YES;
-	else if (!strcasecmp(s, "accept-new"))
-		*v = CONFIG_STRICT_ACCEPT_NEW;
-	else if (!strcasecmp(s, "no") || !strcasecmp(s, "off") ||
-		 !strcasecmp(s, "false"))
-		return fail(c, w, "macSSH always checks host keys: "
-			    "StrictHostKeyChecking takes ask, yes or "
-			    "accept-new");
-	else
-		return fail(c, w, "StrictHostKeyChecking takes ask, yes or "
-			    "accept-new");
+	for (size_t i = 0; i < CHOICES_MAX && ch->list[i].name; i++) {
+		if (strcasecmp(s, ch->list[i].name))
+			continue;
 
-	return 0;
+		if (ch->list[i].value == REFUSED)
+			return fail(c, w, "%s: %s takes %s", ch->refused,
+				    what, ch->takes);
+
+		*v = ch->list[i].value;
+		return 0;
+	}
+
+	return fail(c, w, "%s takes %s, not %s", what, ch->takes, s);
 }
 
 static int set_string(char **field, const char *s)
@@ -428,7 +538,6 @@ static void trim(char *s)
 		s[--n] = '\0';
 }
 
-/* One argument, the only one, or a message naming @name. */
 /* Add @s to @l, which @name fills, if it is not there already. */
 static int add_item(struct config *c, const struct where *w,
 		    struct config_list *l, const char *name, const char *s)
@@ -451,26 +560,27 @@ static int add_item(struct config *c, const struct where *w,
 	return 0;
 }
 
-static int send_env(struct config *c, const struct where *w, char **argv,
-		    int argc, bool active)
+static int send_env(struct config *c, const struct line *l)
 {
 	int err = 0;
 
-	if (!argc)
-		return fail(c, w, "SendEnv needs a pattern");
+	if (!l->argc)
+		return fail(c, l->w, "SendEnv needs a pattern");
 
-	for (int i = 0; !err && i < argc; i++) {
-		if (strspn(argv[i], ENV_PATTERN_CHARS) != strlen(argv[i]))
-			err = fail(c, w, "SendEnv: %s is not a variable's name "
-				   "or pattern", argv[i]);
-		else if (active)
-			err = add_item(c, w, &c->send_env, "SendEnv",
-				       argv[i]);
+	for (int i = 0; !err && i < l->argc; i++) {
+		const char *pat = l->arg[i];
+
+		if (strspn(pat, ENV_PATTERN_CHARS) != strlen(pat))
+			err = fail(c, l->w, "SendEnv: %s is not a variable's "
+				   "name or pattern", pat);
+		else if (*l->active)
+			err = add_item(c, l->w, &c->send_env, "SendEnv", pat);
 	}
 
 	return err;
 }
 
+/* One argument, the only one, or a message naming @name. */
 static int one_arg(struct config *c, const struct where *w, const char *name,
 		   int argc)
 {
@@ -483,19 +593,150 @@ static int one_arg(struct config *c, const struct where *w, const char *name,
 	return fail(c, w, "%s needs an argument", name);
 }
 
+/* A keyword of a type: its value, kept if it is the first. */
+static int typed(struct config *c, const struct keyword *k,
+		 const struct line *l)
+{
+	int err = one_arg(c, l->w, k->name, l->argc), v = 0;
+	const char *s;
+
+	if (err)
+		return err;
+
+	s = l->arg[0];
+
+	switch (k->type) {
+	case T_CHOICE:
+		err = choose(c, l->w, k->name, k->choices, s, &v);
+		break;
+	case T_FLAG:
+		err = choose(c, l->w, k->name, &flags, s, &v);
+		break;
+	case T_NUMBER:
+		err = get_number(c, l->w, k->name, s, k->min, k->max, &v);
+		break;
+	case T_SECONDS:
+		if (strcasecmp(s, "none"))
+			err = get_number(c, l->w, k->name, s, 0,
+					 CONFIG_TIMEOUT_MAX, &v);
+		break;
+	case T_STRING:
+		return *l->active ? set_string(string_field(c, k), s) : 0;
+	default:
+		return -EINVAL;
+	}
+
+	if (!err && *l->active && *int_field(c, k) == CONFIG_UNSET)
+		*int_field(c, k) = v;
+
+	return err;
+}
+
+/* A keyword with a case of its own. */
+static int special(struct config *c, const struct keyword *k,
+		   const struct line *l)
+{
+	int argc = l->argc, err = 0, v;
+	const struct where *w = l->w;
+	char **arg = l->arg;
+
+	switch (k->kind) {
+	case S_GLOBAL_KNOWN_HOSTS:
+	case S_USER_KNOWN_HOSTS:
+		if (!argc)
+			return fail(c, w, "%s needs a file", k->name);
+
+		return set_files(c, w, k->kind == S_USER_KNOWN_HOSTS ?
+				 &c->user_known_hosts : &c->global_known_hosts,
+				 arg, argc, *l->active);
+	case S_HOST:
+		if (!l->host)
+			return fail(c, w, "Host is not an option");
+
+		if (!argc)
+			return fail(c, w, "Host needs a pattern");
+
+		if (!empty_free(arg, argc))
+			return fail(c, w, "Host: an empty pattern");
+
+		*l->active = host_matches(arg, argc, l->host);
+		return 0;
+	case S_IDENTITY_AGENT:
+		err = one_arg(c, w, k->name, argc);
+		if (err || !*l->active || c->identity_agent_set)
+			return err;
+
+		c->identity_agent_set = true;
+
+		if (!strcmp(arg[0], "none"))
+			return 0;
+
+		return set_string(&c->identity_agent, arg[0]);
+	case S_IDENTITY_FILE:
+		err = one_arg(c, w, k->name, argc);
+		if (!err && *l->active)
+			err = add_item(c, w, &c->identities, k->name, arg[0]);
+
+		return err;
+	case S_PORT:
+		err = one_arg(c, w, k->name, argc);
+		if (!err)
+			err = get_number(c, w, k->name, arg[0], 1,
+					 CONFIG_PORT_MAX, &v);
+
+		if (!err && *l->active && !c->port)
+			c->port = v;
+
+		return err;
+	case S_PROXY_COMMAND:
+		if (!argc)
+			return fail(c, w, "ProxyCommand needs a command");
+
+		if (!*l->active || c->proxy_command_set)
+			return 0;
+
+		c->proxy_command_set = true;
+
+		if (argc == 1 && !strcmp(arg[0], "none"))
+			return 0;
+
+		return set_string(&c->proxy_command, rest(l->raw));
+	case S_SEND_ENV:
+		return send_env(c, l);
+	case S_USER:
+		err = one_arg(c, w, k->name, argc);
+
+		/* One from -o is checked as the command line's is. */
+		if (!err && *l->active && !c->user)
+			c->user_from_option = !l->host;
+
+		if (!err && *l->active)
+			err = set_string(&c->user, arg[0]);
+
+		return err;
+	case S_NONE:
+		break;
+	}
+
+	return -EINVAL;
+}
+
 /*
  * One line, which may be changed. *@active says whether the lines apply
  * to the host, and a Host line changes it; @host is NULL for -o.
  */
-static int line(struct config *c, const struct where *w, char *s,
-		const char *host, bool *active)
+static int take_line(struct config *c, const struct where *w, char *s,
+		     const char *host, bool *active)
 {
-	char *argv[CONFIG_ARGS_MAX + 1], **arg, *kw, *raw = strdup(s);
-	int argc, k, err;
-	long v = 0;
+	struct line l = { .w = w, .host = host, .active = active };
+	char *argv[CONFIG_ARGS_MAX + 1], *kw, *raw = strdup(s);
+	const struct keyword *k;
+	int argc, err;
 
 	if (!raw)
 		return -ENOMEM;
+
+	l.raw = raw;
 
 	/* "Keyword=value" and "Keyword = value": the = is a blank. */
 	kw = s + strspn(s, " \t");
@@ -509,194 +750,23 @@ static int line(struct config *c, const struct where *w, char *s,
 		goto out;
 
 	k = find_keyword(argv[0]);
-	if (k < 0) {
+	if (!k) {
 		err = fail(c, w, "unknown keyword %s", argv[0]);
 		goto out;
 	}
 
-	kw = argv[0];
-	arg = argv + 1;
-	argc--;
+	l.arg = argv + 1;
+	l.argc = argc - 1;
 
-	switch (keywords[k].kind) {
-	case K_HOST:
-		if (!host)
-			err = fail(c, w, "Host is not an option");
-		else if (!argc)
-			err = fail(c, w, "Host needs a pattern");
-		else if (!empty_free(arg, argc))
-			err = fail(c, w, "Host: an empty pattern");
-		else
-			*active = host_matches(arg, argc, host);
-		break;
-	case K_HOST_NAME:
-		err = one_arg(c, w, kw, argc);
-		if (!err && *active)
-			err = set_string(&c->host_name, arg[0]);
-		break;
-	case K_USER:
-		err = one_arg(c, w, kw, argc);
-
-		/* One from -o is checked as the command line's is. */
-		if (!err && *active && !c->user)
-			c->user_from_option = !host;
-
-		if (!err && *active)
-			err = set_string(&c->user, arg[0]);
-		break;
-	case K_PORT:
-		err = one_arg(c, w, kw, argc);
-		if (!err)
-			err = get_number(c, w, "Port", arg[0], 1,
-					 CONFIG_PORT_MAX, &v);
-
-		if (!err && *active && !c->port)
-			c->port = v;
-		break;
-	case K_PROXY_COMMAND:
-		if (!argc) {
-			err = fail(c, w, "ProxyCommand needs a command");
-			break;
-		}
-
-		if (!*active || c->proxy_command_set)
-			break;
-
-		c->proxy_command_set = true;
-
-		if (argc == 1 && !strcmp(arg[0], "none"))
-			break;
-
-		err = set_string(&c->proxy_command, rest(raw));
-		break;
-	case K_CONNECT_TIMEOUT:
-		err = one_arg(c, w, kw, argc);
-		if (!err && strcasecmp(arg[0], "none"))
-			err = get_number(c, w, "ConnectTimeout", arg[0], 0,
-					 CONFIG_TIMEOUT_MAX, &v);
-
-		if (!err && *active && c->connect_timeout < 0)
-			c->connect_timeout = v;
-		break;
-	case K_USER_KNOWN_HOSTS:
-	case K_GLOBAL_KNOWN_HOSTS:
-		if (!argc) {
-			err = fail(c, w, "%s needs a file", kw);
-			break;
-		}
-
-		err = set_files(c, w, keywords[k].kind == K_USER_KNOWN_HOSTS ?
-				&c->user_known_hosts : &c->global_known_hosts,
-				arg, argc, *active);
-		break;
-	case K_STRICT: {
-		enum config_strict mode;
-
-		err = one_arg(c, w, kw, argc);
-		if (!err)
-			err = strict_mode(c, w, arg[0], &mode);
-
-		if (!err && *active && !c->strict)
-			c->strict = mode;
-		break;
-	}
-	case K_HASH_KNOWN_HOSTS: {
-		int yes;
-
-		err = one_arg(c, w, kw, argc);
-		if (!err)
-			err = yes_no(c, w, kw, arg[0], &yes);
-
-		if (!err && *active && c->hash_known_hosts < 0)
-			c->hash_known_hosts = yes;
-		break;
-	}
-	case K_UPDATE_HOST_KEYS: {
-		int yes;
-
-		err = one_arg(c, w, kw, argc);
-		if (!err && !strcasecmp(arg[0], "ask"))
-			err = fail(c, w, "UpdateHostKeys ask: macSSH does not "
-				   "ask, but takes keys the server proves it "
-				   "has: yes or no");
-
-		if (!err)
-			err = yes_no(c, w, kw, arg[0], &yes);
-
-		if (!err && *active && c->update_host_keys < 0)
-			c->update_host_keys = yes;
-		break;
-	}
-	case K_LOG_LEVEL: {
-		size_t i = 0;
-
-		err = one_arg(c, w, kw, argc);
-		while (!err && i < ARRAY_SIZE(log_levels) &&
-		       strcasecmp(arg[0], log_levels[i].name))
-			i++;
-
-		if (!err && i == ARRAY_SIZE(log_levels))
-			err = fail(c, w, "unknown LogLevel %s", arg[0]);
-
-		if (!err && *active && c->log_level < 0)
-			c->log_level = log_levels[i].level;
-		break;
-	}
-	case K_IDENTITY_FILE:
-		err = one_arg(c, w, kw, argc);
-		if (!err && *active)
-			err = add_item(c, w, &c->identities, kw, arg[0]);
-		break;
-	case K_IDENTITY_AGENT:
-		err = one_arg(c, w, kw, argc);
-		if (err || !*active || c->identity_agent_set)
-			break;
-
-		c->identity_agent_set = true;
-
-		if (strcmp(arg[0], "none"))
-			err = set_string(&c->identity_agent, arg[0]);
-		break;
-	case K_SEND_ENV:
-		err = send_env(c, w, arg, argc, *active);
-		break;
-	case K_REQUEST_TTY: {
-		size_t i = 0;
-
-		err = one_arg(c, w, kw, argc);
-		while (!err && i < ARRAY_SIZE(tty_modes) &&
-		       strcasecmp(arg[0], tty_modes[i].name))
-			i++;
-
-		if (!err && i == ARRAY_SIZE(tty_modes))
-			err = fail(c, w, "RequestTTY: %s is not auto, yes, no "
-				   "or force", arg[0]);
-
-		if (!err && *active && !c->request_tty)
-			c->request_tty = tty_modes[i].mode;
-		break;
-	}
-	case K_ALIVE_INTERVAL:
-	case K_ALIVE_COUNT: {
-		int *field = keywords[k].kind == K_ALIVE_INTERVAL ?
-			     &c->alive_interval : &c->alive_count_max;
-
-		err = one_arg(c, w, kw, argc);
-		if (!err)
-			err = get_number(c, w, kw, arg[0], 0,
-					 CONFIG_TIMEOUT_MAX, &v);
-
-		if (!err && *active && *field < 0)
-			*field = v;
-		break;
-	}
-	case K_FIXED:
+	if (k->type == T_FIXED)
 		err = fail(c, w, "%s: macSSH's algorithms are fixed "
 			   "(mlkem768x25519-sha256, ssh-mldsa44-ed25519, "
 			   "AES-256-GCM or ChaCha20-Poly1305), there is no "
-			   "choice to make", keywords[k].name);
-		break;
-	}
+			   "choice to make", k->name);
+	else if (k->type == T_SPECIAL)
+		err = special(c, k, &l);
+	else
+		err = typed(c, k, &l);
 
 out:
 	free(raw);
@@ -719,7 +789,7 @@ int config_option(struct config *c, const char *opt)
 		return -ENOMEM;
 
 	trim(s);
-	err = line(c, &w, s, NULL, &active);
+	err = take_line(c, &w, s, NULL, &active);
 	free(s);
 
 	return err;
@@ -751,7 +821,7 @@ int config_parse(struct config *c, const char *text, size_t len,
 		memcpy(buf, text + off, n);
 		buf[n] = '\0';
 		trim(buf);
-		err = line(c, &w, buf, host, &active);
+		err = take_line(c, &w, buf, host, &active);
 		off += n + 1;
 	}
 
@@ -1024,18 +1094,6 @@ int config_finish(struct config *c, const char *host, const char *user,
 	for (size_t i = 0; !err && i < c->global_known_hosts.n; i++)
 		err = tilde(c, &c->global_known_hosts.path[i], home);
 
-	if (!c->strict)
-		c->strict = CONFIG_STRICT_ASK;
-
-	if (c->connect_timeout < 0)
-		c->connect_timeout = 0;
-
-	if (c->hash_known_hosts < 0)
-		c->hash_known_hosts = 0;
-
-	if (c->log_level < 0)
-		c->log_level = LOG_INFO;
-
 	if (!err && !c->identities.n)
 		err = add_item(c, &w, &c->identities, "IdentityFile",
 			       CONFIG_DEFAULT_IDENTITY);
@@ -1051,14 +1109,12 @@ int config_finish(struct config *c, const char *host, const char *user,
 	if (!err && c->identity_agent)
 		err = tilde(c, &c->identity_agent, home);
 
-	if (!c->request_tty)
-		c->request_tty = CONFIG_TTY_AUTO;
+	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
+		const struct keyword *k = &keywords[i];
 
-	if (c->alive_interval < 0)
-		c->alive_interval = 0;
-
-	if (c->alive_count_max < 0)
-		c->alive_count_max = CONFIG_ALIVE_COUNT_DEFAULT;
+		if (in_int(k) && *int_field(c, k) == CONFIG_UNSET)
+			*int_field(c, k) = k->def;
+	}
 
 	return err;
 }
