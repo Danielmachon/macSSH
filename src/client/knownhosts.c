@@ -14,6 +14,7 @@
 #include "util/base64.h"
 #include "util/log.h"
 #include "util/match.h"
+#include "util/mem.h"
 
 #define KH_HASH_MAGIC	"|1|"
 #define KH_HASH_DELIM	'|'
@@ -24,6 +25,10 @@
 #define KH_DIR_MODE	0700
 /* OpenSSH matches no list with a longer pattern in it (match.c). */
 #define KH_PATTERN_MAX	1022
+/* A rewrite goes through file.XXXXXX, and keeps file.old, as OpenSSH. */
+#define KH_TEMP_SUFFIX	".XXXXXX"
+#define KH_OLD_SUFFIX	".old"
+#define KH_MODE_BITS	0777
 
 static bool is_blank(char c)
 {
@@ -434,6 +439,289 @@ int kh_add(const char *file, const char *name,
 		err = write_all(fd, start, strlen(start));
 	if (close(fd) && !err)
 		err = -errno;
+
+	return err;
+}
+
+/* A line that lists the host by one name or hash, with no marker. */
+static bool alone(const struct kh_line *l)
+{
+	return l->marker == KH_PLAIN && !memchr(l->hosts, ',', l->hosts_len);
+}
+
+/* Whether @l holds an ML-DSA key, which is then in @pub. */
+static bool mldsa_key(const struct kh_line *l, uint8_t pub[CRYPTO_SIG_PUB_LEN])
+{
+	return equals(l->type, l->type_len, KEX_HOST_KEY_ALG) &&
+	       !hostkey_from_base64(l->key, l->key_len, pub);
+}
+
+/* Where @pub is among the @n @keys, or -1. */
+static int key_index(const uint8_t *keys, size_t n,
+		     const uint8_t pub[CRYPTO_SIG_PUB_LEN])
+{
+	for (size_t i = 0; i < n; i++) {
+		if (!memcmp(keys + i * CRYPTO_SIG_PUB_LEN, pub,
+			    CRYPTO_SIG_PUB_LEN))
+			return i;
+	}
+
+	return -1;
+}
+
+struct scan_arg {
+	const char *name;
+	const uint8_t *keys;
+	size_t n_keys;
+	struct kh_scan *s;
+	bool second;
+};
+
+/* The first pass takes the host's lines, the second looks for its old keys. */
+static void scan_line(const struct kh_line *l, struct scan_arg *a)
+{
+	enum kh_match m = kh_match_hosts(l->hosts, l->hosts_len, a->name);
+	uint8_t pub[CRYPTO_SIG_PUB_LEN];
+	struct kh_scan *s = a->s;
+	bool ml = mldsa_key(l, pub);
+	int i;
+
+	if (a->second) {
+		if (!m && ml && key_index(s->old[0], s->n_old, pub) >= 0)
+			s->complex = true;
+		return;
+	}
+	if (!m) {
+		if (ml && key_index(a->keys, a->n_keys, pub) >= 0)
+			s->complex = true;
+		return;
+	}
+	if (m == KH_PATTERN || !alone(l)) {
+		s->complex = true;
+		return;
+	}
+	if (!ml)
+		return;
+	i = key_index(a->keys, a->n_keys, pub);
+	if (i >= 0) {
+		s->listed[i] = true;
+		return;
+	}
+	if (key_index(s->old[0], s->n_old, pub) >= 0)
+		return;
+	if (s->n_old < ARRAY_SIZE(s->old))
+		memcpy(s->old[s->n_old++], pub, CRYPTO_SIG_PUB_LEN);
+	else
+		s->complex = true;
+}
+
+static int scan_file(const char *file, struct scan_arg *a)
+{
+	struct kh_line l;
+	size_t len;
+	bool skip;
+	char *buf;
+	FILE *f;
+	int ret;
+
+	f = fopen(file, "re");
+	if (!f)
+		return errno == ENOENT ? 0 : -errno;
+	buf = malloc(KH_LINE_MAX);
+	if (!buf) {
+		fclose(f);
+		return -ENOMEM;
+	}
+	while ((ret = read_line(f, buf, KH_LINE_MAX, &len, &skip)) > 0) {
+		if (!skip && kh_parse_line(buf, len, &l) > 0)
+			scan_line(&l, a);
+	}
+	fclose(f);
+	free(buf);
+
+	return ret;
+}
+
+int kh_scan(const char *const *files, size_t n, const char *name,
+	    const uint8_t *keys, size_t n_keys, struct kh_scan *s)
+{
+	struct scan_arg a = {
+		.name = name, .keys = keys, .n_keys = n_keys, .s = s,
+	};
+	int err = 0;
+
+	memset(s, 0, sizeof(*s));
+	if (n_keys > ARRAY_SIZE(s->listed))
+		return -E2BIG;
+	for (size_t i = 0; i < n && !err; i++)
+		err = scan_file(files[i], &a);
+	/* Then the old keys, now known, under other names. */
+	a.second = true;
+	for (size_t i = 0; i < n && !err; i++)
+		err = scan_file(files[i], &a);
+
+	return err;
+}
+
+/*
+ * Whether the line of @len bytes at @s goes: one of @name's alone, with
+ * an ML-DSA key not among @keys. Kept ones among them are marked.
+ */
+static bool drops(const char *s, size_t len, const char *name,
+		  const uint8_t *keys, size_t n_keys, bool *present,
+		  uint8_t pub[CRYPTO_SIG_PUB_LEN])
+{
+	struct kh_line l;
+	int i;
+
+	if (len > KH_LINE_MAX || kh_parse_line(s, len, &l) <= 0 ||
+	    !alone(&l) || kh_match_hosts(l.hosts, l.hosts_len, name) !=
+	    KH_LITERAL || !mldsa_key(&l, pub))
+		return false;
+	i = key_index(keys, n_keys, pub);
+	if (i >= 0)
+		present[i] = true;
+
+	return i < 0;
+}
+
+/* @n bytes at @s to @f, and a newline. */
+static int put_line(FILE *f, const char *s, size_t n)
+{
+	if (fwrite(s, 1, n, f) != n || putc('\n', f) == EOF)
+		return -EIO;
+
+	return 0;
+}
+
+/* Copy @in to @out, as kh_replace() says. */
+static int copy_replacing(FILE *in, FILE *out, const char *file,
+			  const char *name, const uint8_t *keys, size_t n_keys,
+			  bool add, bool hash, bool *changed)
+{
+	bool present[KH_UPDATE_KEYS_MAX] = { false };
+	char fp[HOSTKEY_FP_SIZE], entry[KH_ENTRY_MAX];
+	uint8_t pub[CRYPTO_SIG_PUB_LEN];
+	unsigned long at = 0;
+	size_t size = 0;
+	char *line = NULL;
+	ssize_t n;
+	int err = 0;
+
+	while (!err && (n = getline(&line, &size, in)) >= 0) {
+		at++;
+		if (n && line[n - 1] == '\n')
+			n--;
+		if (!drops(line, n, name, keys, n_keys, present, pub)) {
+			err = put_line(out, line, n);
+			continue;
+		}
+		*changed = true;
+		if (!hostkey_fingerprint(pub, fp))
+			log_info("%s:%lu: removed %s, which %s no longer has",
+				 file, at, fp, name);
+	}
+	if (!err && ferror(in))
+		err = -EIO;
+	free(line);
+	for (size_t i = 0; add && i < n_keys && !err; i++) {
+		const uint8_t *key = keys + i * CRYPTO_SIG_PUB_LEN;
+
+		if (present[i])
+			continue;
+		err = kh_entry(entry, name, key, hash);
+		if (!err)
+			err = put_line(out, entry, strlen(entry));
+		*changed = true;
+		if (!err && !hostkey_fingerprint(key, fp))
+			log_info("%s: added %s, which %s proved it has", file,
+				 fp, name);
+	}
+
+	return err;
+}
+
+/* @file with @suffix, in a new string. */
+static char *with_suffix(const char *file, const char *suffix)
+{
+	char *s = malloc(strlen(file) + strlen(suffix) + 1);
+
+	if (s)
+		strcat(strcpy(s, file), suffix);
+
+	return s;
+}
+
+/* @file.old as a link to @file, then @temp renamed over @file. */
+static int swap_in(const char *file, const char *temp)
+{
+	char *old = with_suffix(file, KH_OLD_SUFFIX);
+	int err = 0;
+
+	if (!old)
+		return -ENOMEM;
+	if (unlink(old) && errno != ENOENT)
+		err = -errno;
+	if (!err && link(file, old))
+		err = -errno;
+	if (!err && rename(temp, file))
+		err = -errno;
+	free(old);
+
+	return err;
+}
+
+int kh_replace(const char *file, const char *name, const uint8_t *keys,
+	       size_t n_keys, bool add, bool hash, bool *changed)
+{
+	char *temp = NULL;
+	FILE *in, *out = NULL;
+	struct stat st;
+	int err = 0, fd;
+
+	*changed = false;
+	if (n_keys > KH_UPDATE_KEYS_MAX)
+		return -E2BIG;
+	in = fopen(file, "re");
+	if (!in)
+		return errno == ENOENT ? 0 : -errno;
+	if (fstat(fileno(in), &st))
+		err = -errno;
+	if (!err)
+		temp = with_suffix(file, KH_TEMP_SUFFIX);
+	if (!err && !temp)
+		err = -ENOMEM;
+	fd = err ? -1 : mkstemp(temp);
+	if (!err && fd < 0)
+		err = -errno;
+	if (!err && fchmod(fd, st.st_mode & KH_MODE_BITS))
+		err = -errno;
+	if (!err) {
+		out = fdopen(fd, "w");
+		if (!out)
+			err = -errno;
+	}
+	if (!err)
+		err = copy_replacing(in, out, file, name, keys, n_keys, add,
+				     hash, changed);
+	if (!err && fflush(out))
+		err = -errno;
+	if (!err && fsync(fileno(out)))
+		err = -errno;
+	if (out) {
+		if (fclose(out) && !err)
+			err = -errno;
+	} else if (fd >= 0) {
+		close(fd);
+	}
+	fclose(in);
+	if (!err && *changed)
+		err = swap_in(file, temp);
+	if (temp && (err || !*changed))
+		unlink(temp);
+	free(temp);
+	if (err)
+		*changed = false;
 
 	return err;
 }

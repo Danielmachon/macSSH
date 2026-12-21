@@ -230,7 +230,9 @@ TEST(long_pattern)
 /* Made by mkdtemp() in main(). */
 static char dir[DIR_SIZE];
 static uint8_t key_a[CRYPTO_SIG_PUB_LEN], key_b[CRYPTO_SIG_PUB_LEN];
+static uint8_t key_c[CRYPTO_SIG_PUB_LEN];
 static char b64_a[HOSTKEY_BASE64_SIZE], b64_b[HOSTKEY_BASE64_SIZE];
+static char b64_c[HOSTKEY_BASE64_SIZE];
 
 /* Write @text to the file @name in the test directory; its path. */
 static const char *put_file(const char *name, const char *text, size_t len)
@@ -636,6 +638,155 @@ TEST(add)
 	CHECK_EQ(kh_add(path, want, key_a, false, NULL), -EINVAL);
 }
 
+/* Scan @file for "example.com" with the @n keys at @keys. */
+static struct kh_scan scan(const char *file, const uint8_t *const *keys,
+			   size_t n)
+{
+	uint8_t k[KH_UPDATE_KEYS_MAX][CRYPTO_SIG_PUB_LEN];
+	struct kh_scan sc;
+
+	for (size_t i = 0; i < n; i++)
+		memcpy(k[i], keys[i], CRYPTO_SIG_PUB_LEN);
+	CHECK_EQ(kh_scan(&file, 1, "example.com", k[0], n, &sc), 0);
+
+	return sc;
+}
+
+/*
+ * What a host key update finds: offered keys listed for the host
+ * alone, the host's ML-DSA keys not offered, and what forbids it.
+ */
+TEST(scan)
+{
+	static const char *const complex[] = {
+		"example.* " T KA "\n",
+		"example.com,example.org " T KA "\n",
+		"@revoked example.com " T KB "\n",
+		"@cert-authority example.com " T KB "\n",
+		/* An offered key under another name. */
+		"example.org " T KA "\n",
+		/* A key to be removed, which another name has too. */
+		"example.com " T KA "\nexample.org " T KA "\n",
+	};
+	const uint8_t *ab[] = { key_a, key_b }, *b[] = { key_b };
+	uint8_t many[KH_UPDATE_KEYS_MAX + 1][CRYPTO_SIG_PUB_LEN];
+	const char *f, *none = "/nonexistent";
+	struct kh_scan sc;
+
+	f = put_keys("scan", "# x\nexample.com " T KA "\n"
+		     "example.com ssh-ed25519 AAAA\n" HASHED " " T KB "\n");
+	sc = scan(f, ab, 2);
+	CHECK(sc.listed[0] && sc.listed[1] && !sc.n_old && !sc.complex);
+	sc = scan(f, b, 1);
+	CHECK(sc.listed[0] && !sc.complex);
+	CHECK_EQ(sc.n_old, 1);
+	CHECK_MEM(sc.old[0], key_a, sizeof(key_a));
+	/* An old key twice is one. */
+	f = put_keys("scan", "example.com " T KA "\nexample.com " T KA "\n");
+	sc = scan(f, b, 1);
+	CHECK_EQ(sc.n_old, 1);
+	for (size_t i = 0; i < ARRAY_SIZE(complex); i++) {
+		f = put_keys("scan", complex[i]);
+		sc = scan(f, ab + (i == ARRAY_SIZE(complex) - 1), 1);
+		CHECK(sc.complex);
+	}
+
+	/* No file, and too many keys. */
+	CHECK_EQ(kh_scan(&none, 1, "example.com", many[0], 1, &sc), 0);
+	CHECK(!sc.listed[0] && !sc.complex);
+	CHECK_EQ(kh_scan(&none, 1, "example.com", many[0], ARRAY_SIZE(many),
+			 &sc), -E2BIG);
+}
+
+/* Replace "example.com"'s ML-DSA keys in @file with the @n at @keys. */
+static bool replace(const char *file, const uint8_t *const *keys, size_t n,
+		    bool add, bool hash)
+{
+	uint8_t k[KH_UPDATE_KEYS_MAX][CRYPTO_SIG_PUB_LEN];
+	bool changed;
+
+	for (size_t i = 0; i < n; i++)
+		memcpy(k[i], keys[i], CRYPTO_SIG_PUB_LEN);
+	CHECK_EQ(kh_replace(file, "example.com", k[0], n, add, hash,
+			    &changed), 0);
+
+	return changed;
+}
+
+/*
+ * The host's old ML-DSA lines go, the new keys are added; all else
+ * stays as it was, byte for byte, and the file keeps its mode, with
+ * the old one kept as file.old.
+ */
+TEST(replace)
+{
+	const uint8_t *a[] = { key_a }, *bc[] = { key_b, key_c };
+	char want[FILE_MAX], old[PATH_SIZE + sizeof(".old")];
+	static char before[FILE_MAX], longline[KH_LINE_MAX + 2];
+	struct kh_result r;
+	const char *f;
+	size_t n;
+
+	f = put_keys("replace", "# kept\r\nexample.com " T KA "\n"
+		     "example.org " T KA "\nexample.* " T KA "\n"
+		     "example.com ssh-ed25519 AAAA\ngarbage\n"
+		     "example.com " T KB "\n");
+	CHECK_EQ(chmod(f, SHARED_MODE), 0);
+	strcpy(before, slurp(f));
+	snprintf(old, sizeof(old), "%s.old", f);
+	unlink(old);
+
+	/* Nothing to change: the file is left alone. */
+	f = put_keys("replace", "example.com " T KA "\n");
+	CHECK(!replace(f, a, 1, true, false));
+	CHECK_EQ(access(old, F_OK), -1);
+
+	f = put_file("replace", before, strlen(before));
+	CHECK_EQ(chmod(f, SHARED_MODE), 0);
+	CHECK(replace(f, bc, 2, true, false));
+	snprintf(want, sizeof(want), "# kept\r\nexample.org %s%s\n"
+		 "example.* %s%s\nexample.com ssh-ed25519 AAAA\ngarbage\n"
+		 "example.com %s%s\nexample.com %s%s\n", T, b64_a, T, b64_a,
+		 T, b64_b, T, b64_c);
+	CHECK(!strcmp(slurp(f), want));
+	CHECK_EQ(mode_of(f), SHARED_MODE);
+	CHECK(!strcmp(slurp(old), before));
+	r = check(f, "example.com", key_c);
+	CHECK(r.status == KH_KNOWN && r.literal);
+
+	/* Hashed: the hashed old line goes, the new one is hashed. */
+	f = put_keys("replace", HASHED " " T KA "\n");
+	CHECK(replace(f, bc + 1, 1, true, true));
+	CHECK(!strncmp(slurp(f), HASH_MAGIC, strlen(HASH_MAGIC)));
+	CHECK(!strstr(slurp(f), b64_a));
+	r = check(f, "example.com", key_c);
+	CHECK(r.status == KH_KNOWN && r.literal);
+
+	/*
+	 * Lines a scan does not take stay: another name with it, a marker,
+	 * an entry too long to read, whose comment makes it so.
+	 */
+	f = put_keys("replace", "example.com,example.org " T KA "\n"
+		     "@revoked example.com " T KA "\n");
+	strcpy(before, slurp(f));
+	CHECK(!replace(f, bc, 2, false, false));
+	CHECK(!strcmp(slurp(f), before));
+	n = snprintf(longline, sizeof(longline), "example.com %s%s ", T, b64_a);
+	memset(longline + n, 'x', sizeof(longline) - n - 1);
+	longline[sizeof(longline) - 1] = '\n';
+	f = put_file("replace", longline, sizeof(longline));
+	CHECK(!replace(f, bc, 2, false, false));
+
+	/* Without adding, only removing. */
+	f = put_keys("replace", "example.com " T KA "\n");
+	n = strlen(slurp(f));
+	CHECK(replace(f, bc, 2, false, false));
+	CHECK(n && !slurp(f)[0]);
+
+	/* No file: nothing to do. */
+	CHECK(!replace("/nonexistent/known_hosts", bc, 2, true, false));
+}
+
 static void make_key(uint8_t *pub, char *b64)
 {
 	uint8_t priv[CRYPTO_SIG_PRIV_LEN];
@@ -659,6 +810,7 @@ int main(void)
 	}
 	make_key(key_a, b64_a);
 	make_key(key_b, b64_b);
+	make_key(key_c, b64_c);
 	RUN(parse_line);
 	RUN(name);
 	RUN(match_hosts);
@@ -670,6 +822,8 @@ int main(void)
 	RUN(entry);
 	RUN(add);
 	RUN(bad_names);
+	RUN(scan);
+	RUN(replace);
 	crypto_exit();
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
 	CHECK_EQ(system(cmd), 0);

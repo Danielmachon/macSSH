@@ -133,4 +133,43 @@ int kh_add(const char *file, const char *name,
 	   const uint8_t pub[CRYPTO_SIG_PUB_LEN], bool hash,
 	   const char *make_dir);
 
+/* Most ML-DSA keys a host key update takes, offered or deprecated. */
+#define KH_UPDATE_KEYS_MAX	16
+
+/*
+ * What the user's files say of a host whose server offered @keys, for
+ * a host key update (draft-ietf-sshm-hostkey-update, as OpenSSH does).
+ */
+struct kh_scan {
+	/* Each offered key: on a line for the host alone. */
+	bool listed[KH_UPDATE_KEYS_MAX];
+	/* The host's ML-DSA keys that were not offered: to be removed. */
+	uint8_t old[KH_UPDATE_KEYS_MAX][CRYPTO_SIG_PUB_LEN];
+	size_t n_old;
+	/*
+	 * Not to be updated: a line for the host by a pattern, with other
+	 * names or a marker; an offered or old key under another name;
+	 * more old keys than are kept.
+	 */
+	bool complex;
+};
+
+/*
+ * Scan the @n files for @name and the @n_keys offered keys at @keys,
+ * CRYPTO_SIG_PUB_LEN bytes each. A missing file is not an error.
+ */
+int kh_scan(const char *const *files, size_t n, const char *name,
+	    const uint8_t *keys, size_t n_keys, struct kh_scan *s);
+
+/*
+ * Rewrite @file with @name's ML-DSA lines for keys not among @keys, as
+ * for kh_scan(), removed, and, if @add, a line added for each that has
+ * none, hashed if @hash. Only lines for the host alone are touched; the
+ * rest, other key types included, stay as they are. As OpenSSH, through
+ * a new file renamed over it, the old one kept as @file.old. Sets
+ * @changed.
+ */
+int kh_replace(const char *file, const char *name, const uint8_t *keys,
+	       size_t n_keys, bool add, bool hash, bool *changed);
+
 #endif
