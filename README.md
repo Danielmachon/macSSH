@@ -112,8 +112,11 @@ You need a C compiler, make and OpenSSL 3.5 or newer with its headers.
 builds OpenSSH 10.6p2 and Dropbear 2026.95 from their signed sources
 under `tests/ext/build` and runs macSSH against their servers. `make
 ct` checks under valgrind that no secret decides a branch or a memory
-access in macSSH's own code. See `doc/design.md` for the design and
-the rules for contributions.
+access in macSSH's own code. `make cross TRIPLET=arm-linux-gnueabihf`
+(or `aarch64-linux-gnu`, or `s390x-linux-gnu` for a big-endian host)
+builds macSSH and OpenSSL for that architecture and runs every test
+there under QEMU. See `doc/design.md` for the design and the rules for
+contributions.
 
 ## Use
 

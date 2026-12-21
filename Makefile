@@ -8,6 +8,8 @@
 #                      test against them
 # make ct              check under valgrind that no secret decides a branch
 #                      or a memory access in macSSH's glue
+# make cross TRIPLET=t build for another architecture and run every test
+#                      there under QEMU (tests/ext/cross.sh)
 # make checkpatch      run the kernel's checkpatch.pl on master..HEAD
 # make V=1             show the full commands
 
@@ -93,7 +95,7 @@ PEER		:= $(O)/tests/macssh-peer
 LIB := $(O)/libmacssh.a
 CLIENT_LIB := $(O)/libclient.a
 
-.PHONY: all check fuzz interop ct ct-run checkpatch clean
+.PHONY: all check fuzz interop ct ct-run cross checkpatch clean
 .DELETE_ON_ERROR:
 .SECONDARY:
 
@@ -190,6 +192,12 @@ ct-run: $(CT_BIN)
 		$(CT_BIN) $(EXT)/keys/user_mldsa; then \
 		printf '  %-7s %s\n' PASS $(CT_BIN); \
 	else printf '  %-7s %s\n' FAIL $(CT_BIN); exit 1; fi
+
+cross:
+	$(call quiet,EXT,$(EXT))
+	$(Q)tests/ext/openssh.sh $(EXT)
+	$(Q)tests/ext/dropbear.sh $(EXT)
+	$(Q)tests/ext/cross.sh $(EXT) $(TRIPLET)
 
 # Kernel-only rules (strscpy is the kernel's), wire bytes written as
 # split strings in tests, and OpenSSL's own CamelCase names.
