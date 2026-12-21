@@ -43,7 +43,7 @@ int prompt_say(int fd, const char *fmt, ...)
 	/* Each byte of text but its NUL shown, then a newline and a NUL. */
 	char text[PROMPT_LINE_MAX], line[LOG_ESC_LEN * PROMPT_LINE_MAX];
 	va_list ap;
-	size_t n = 0;
+	size_t n;
 	int len;
 
 	va_start(ap, fmt);
@@ -51,8 +51,7 @@ int prompt_say(int fd, const char *fmt, ...)
 	va_end(ap);
 	if (len < 0)
 		return -EINVAL;
-	for (const char *p = text; *p; p++)
-		n += log_escape_char(line + n, *p);
+	n = log_escape(line, text);
 	line[n++] = '\n';
 
 	return write_all(fd, line, n);

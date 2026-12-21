@@ -2,6 +2,7 @@
 #ifndef MACSSH_UTIL_LOG_H
 #define MACSSH_UTIL_LOG_H
 
+#include <stdbool.h>
 #include <stddef.h>
 
 /* A byte that is not shown as itself is \xNN. */
@@ -20,17 +21,26 @@ void log_set_level(enum log_level level);
 enum log_level log_get_level(void);
 
 /*
- * Print one line to stderr; a trailing newline is added. Bytes that are
- * not printable ASCII, and the backslash, are printed as \xNN.
+ * Whether well-formed UTF-8 is shown as itself, for a locale whose
+ * codeset is UTF-8. Off by default.
+ */
+void log_set_utf8(bool on);
+
+/*
+ * Print one line to stderr; a trailing newline is added. Text is shown
+ * as log_escape() puts it.
  */
 void log_msg(enum log_level level, const char *fmt, ...)
 	__attribute__((format(printf, 2, 3)));
 
 /*
- * Put @c at @out as messages show it, with a NUL after it: itself if it
- * is printable ASCII but the backslash, else \xNN. Returns its length.
+ * Put @in at @out as messages show it, with a NUL after it: printable
+ * ASCII but the backslash as itself; with UTF-8 on, a well-formed
+ * character that is not a control or a bidirectional mark or override
+ * as itself; any other byte as \xNN. @out has room for LOG_ESC_LEN
+ * bytes for each byte of @in, and the NUL. Returns the length put.
  */
-size_t log_escape_char(char out[LOG_ESC_LEN + 1], unsigned char c);
+size_t log_escape(char *out, const char *in);
 
 #define log_err(...)	log_msg(LOG_ERR, __VA_ARGS__)
 #define log_warn(...)	log_msg(LOG_WARN, __VA_ARGS__)

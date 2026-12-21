@@ -54,7 +54,9 @@ macSSH is in early development: 0.1 is being prepared.
 - Public key only, with ssh-mldsa44-ed25519 keys: from ssh-agent
   first, then from unencrypted OpenSSH key files (`IdentityFile`).
   A key with a passphrase is used through ssh-agent (`ssh-add`).
-- The server's banner is shown, with control characters escaped.
+- The server's banner is shown, with control characters escaped. In
+  a UTF-8 locale its UTF-8 text is shown as it is, but for characters
+  that could reorder or break the line.
 
 ### Sessions
 

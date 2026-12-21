@@ -3,7 +3,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
+#include <langinfo.h>
 #include <limits.h>
+#include <locale.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -36,6 +38,8 @@
 #define SHORT_OPTS	"+:F:hl:o:p:qtTvV"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
+/* The codeset of a locale whose text is shown as it is. */
+#define UTF8_CODESET	"UTF-8"
 /* The configuration, under $XDG_CONFIG_HOME or else ~/.config. */
 #define CONFIG_HOME	".config"
 #define CONFIG_FILE	"macssh/config"
@@ -538,6 +542,22 @@ out:
 }
 
 /*
+ * Whether the locale's codeset is UTF-8, so that text from servers in
+ * it can be shown as it is, as OpenSSH shows it. The locale is put back
+ * to "C" after, so that nothing else depends on it.
+ */
+static bool utf8_locale(void)
+{
+	bool utf8 = false;
+
+	if (setlocale(LC_CTYPE, ""))
+		utf8 = !strcmp(nl_langinfo(CODESET), UTF8_CODESET);
+	setlocale(LC_CTYPE, "C");
+
+	return utf8;
+}
+
+/*
  * As OpenSSH: stdin, stdout and stderr open, on /dev/null where they
  * were closed, so that nothing we open takes their place, which would
  * send our messages into the connection or a file.
@@ -562,6 +582,7 @@ int main(int argc, char **argv)
 
 	if (open_std_fds())
 		return EXIT_ERROR;
+	log_set_utf8(utf8_locale());
 	/*
 	 * A pipe whose reader is gone, the ProxyCommand's or stdout's,
 	 * is an error to handle, not a reason to die without a word.

@@ -35,12 +35,14 @@
 static char macssh_path[4096], peer_path[4096];
 static char dir[64], known[PATH_SIZE], xdg[PATH_SIZE];
 static char proxy[8192], proxy_no_strict[8192], proxy_closes[8192];
-static char proxy_sig_flip[8192], proxy_user[8192];
+static char proxy_sig_flip[8192], proxy_user[8192], proxy_utf8[8192];
 static uint8_t pub[CRYPTO_SIG_PUB_LEN];
 static char fp[HOSTKEY_FP_SIZE];
 
 /* XDG_CONFIG_HOME for the next runs, or NULL. */
 static const char *xdg_env;
+/* LC_ALL for the run, if any. */
+static const char *locale_env;
 /* Run without HOME, or with this one; with stdout on /dev/full. */
 static bool no_home, full_stdout;
 static const char *home_env;
@@ -63,8 +65,8 @@ static void slurp(FILE *f, char *out)
 /* Run macssh with @args, in a session of its own: no terminal. */
 static void run(struct result *res, const char *const *args)
 {
-	char home[PATH_SIZE], xdg_var[2 * PATH_SIZE];
-	char *argv[ARGS_MAX], *envp[4];
+	char home[PATH_SIZE], xdg_var[2 * PATH_SIZE], locale_var[PATH_SIZE];
+	char *argv[ARGS_MAX], *envp[5];
 	FILE *out = tmpfile(), *err = tmpfile();
 	int n = 0, e = 0, status;
 	pid_t pid;
@@ -85,6 +87,11 @@ static void run(struct result *res, const char *const *args)
 		snprintf(xdg_var, sizeof(xdg_var), "XDG_CONFIG_HOME=%s",
 			 xdg_env);
 		envp[e++] = xdg_var;
+	}
+	if (locale_env) {
+		snprintf(locale_var, sizeof(locale_var), "LC_ALL=%s",
+			 locale_env);
+		envp[e++] = locale_var;
 	}
 	envp[e] = NULL;
 	fflush(stderr);
@@ -387,6 +394,24 @@ TEST(outcomes)
 	has(r.err, "added");
 }
 
+/*
+ * The server's words as text in a UTF-8 locale, but for what could
+ * reorder or end the line; in any other, escaped.
+ */
+TEST(utf8)
+{
+	struct result r;
+
+	locale_env = "C.UTF-8";
+	MACSSH(&r, "-F", "none", "-o", proxy_utf8, "--probe", "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, ": \"Hej S\xc3\xb8ren \\xe2\\x80\\xae!\"\n");
+	locale_env = "C";
+	MACSSH(&r, "-F", "none", "-o", proxy_utf8, "--probe", "testhost");
+	has(r.err, ": \"Hej S\\xc3\\xb8ren \\xe2\\x80\\xae!\"\n");
+	locale_env = NULL;
+}
+
 TEST(changed)
 {
 	uint8_t other[CRYPTO_SIG_PUB_LEN], priv[CRYPTO_SIG_PRIV_LEN];
@@ -552,6 +577,11 @@ int main(int argc, char **argv)
 	make_proxy(proxy_no_strict, sizeof(proxy_no_strict), "no-strict",
 		   NO_STRICT);
 	make_proxy(proxy_closes, sizeof(proxy_closes), "closes", "close\n");
+	/* "Hej Søren", U+202E RIGHT-TO-LEFT OVERRIDE, "!" */
+	make_proxy(proxy_utf8, sizeof(proxy_utf8), "utf8",
+		   "version\nexpect-version\npacket 01 0000000b 0000000f "
+		   "48656a20 53 c3b8 72656e20 e280ae 21 00000000\n"
+		   "sleep 1000\n");
 	make_proxy(proxy_sig_flip, sizeof(proxy_sig_flip), "sig-flip",
 		   SIG_FLIP);
 	snprintf(proxy_user, sizeof(proxy_user),
@@ -562,6 +592,7 @@ int main(int argc, char **argv)
 	RUN(config_errors);
 	RUN(probe);
 	RUN(outcomes);
+	RUN(utf8);
 	RUN(changed);
 	RUN(user);
 	RUN(levels);
