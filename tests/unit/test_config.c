@@ -218,7 +218,8 @@ TEST(errors)
 		{ "MACs hmac-sha2-256\n", "MACs: macSSH's" },
 		{ "HostKeyAlgorithms ssh-ed25519\n", "HostKeyAlgorithms:" },
 		{ "PubkeyAcceptedAlgorithms x\n", "PubkeyAcceptedAlgorithms:" },
-		{ "Compression yes\n", "Compression:" },
+		{ "Compression yes\n",
+		  "macSSH does not compress: Compression takes no" },
 		/* Also where the line does not apply. */
 		{ "Host nothing\nBogus 1\n", "cfg:2: unknown keyword" },
 		{ "Host nothing\nPort 0\n", "cfg:2: Port must be a number" },
@@ -674,6 +675,60 @@ TEST(ignore_unknown)
 	}
 }
 
+/*
+ * The values that OpenSSH's scp and sftp pass to turn off what macSSH
+ * does not do yet are taken; any other is refused, saying so.
+ */
+TEST(off_values)
+{
+	static const char *const off[] = {
+		"ForwardX11 no", "PermitLocalCommand no",
+		"ClearAllForwardings yes", "ControlMaster no",
+		"ForwardAgent no", "forwardagent=false", "ControlMaster=false",
+		"Compression no",
+	};
+	static const struct {
+		const char *opt, *msg;
+	} refused[] = {
+		{ "ForwardAgent yes",
+		  "not in macSSH yet: ForwardAgent takes no" },
+		{ "ForwardAgent /tmp/agent", "ForwardAgent takes no, not" },
+		{ "ForwardX11 true", "not in macSSH yet: ForwardX11 takes no" },
+		{ "PermitLocalCommand yes", "PermitLocalCommand takes no" },
+		{ "ControlMaster auto",
+		  "macSSH does not share connections yet" },
+		{ "ControlMaster yes", "ControlMaster takes no" },
+		{ "ControlMaster true", "ControlMaster takes no" },
+		{ "ControlMaster ask", "ControlMaster takes no" },
+		{ "ControlMaster autoask", "ControlMaster takes no" },
+		{ "ClearAllForwardings maybe", "takes yes or no" },
+	};
+	struct config c;
+
+	config_init(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(off); i++)
+		option(&c, off[i], 0, NULL);
+
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.forward_x11, 0);
+	CHECK_EQ(c.permit_local_command, 0);
+	CHECK_EQ(c.clear_forwardings, 1);
+	CHECK_EQ(c.control_master, 0);
+	CHECK_EQ(c.forward_agent, 0);
+	config_free(&c);
+	config_init(&c);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.clear_forwardings, 0);
+	config_free(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(refused); i++) {
+		config_init(&c);
+		option(&c, refused[i].opt, -EINVAL, refused[i].msg);
+		config_free(&c);
+	}
+}
+
 /* -G's lines, in OpenSSH's order and words, for a finished config. */
 TEST(dump)
 {
@@ -683,8 +738,12 @@ TEST(dump)
 		"hostname real\n"
 		"port 2222\n"
 		"compression no\n"
+		"controlmaster false\n"
+		"clearallforwardings no\n"
 		"fingerprinthash SHA256\n"
+		"forwardx11 no\n"
 		"hashknownhosts yes\n"
+		"permitlocalcommand no\n"
 		"requesttty false\n"
 		"stricthostkeychecking true\n"
 		"updatehostkeys false\n"
@@ -702,6 +761,7 @@ TEST(dump)
 		"userknownhostsfile /kh/1 /kh/2\n"
 		"sendenv LANG\n"
 		"sendenv LC_*\n"
+		"forwardagent no\n"
 		"connecttimeout 10\n"
 		"proxycommand nc real 2222\n";
 	struct config c;
@@ -936,6 +996,7 @@ int main(void)
 	RUN(dump);
 	RUN(log_levels);
 	RUN(ignore_unknown);
+	RUN(off_values);
 
 	return test_result();
 }

@@ -4,7 +4,7 @@
 macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
-.RB [ \-GqtTv ]
+.RB [ \-GqtTvx ]
 .RB [ \-F
 .IR file ]
 .RB [ \-l
@@ -115,6 +115,10 @@ Say more: debug messages; twice, more still.
 .TP
 .B \-V
 Print the version.
+.TP
+.B \-x
+The same as
+.BR "\-o 'ForwardX11 no'" .
 .TP
 .B \-\-probe
 Connect, check the host key and stop, asking nothing and writing
@@ -269,14 +273,32 @@ that wants a reply. Default 0, none.
 How many keepalives may go unanswered before the connection is taken
 as lost. Default 3.
 .PP
+For what macssh does not do yet, the values that turn it off, as
+OpenSSH's
+.BR scp (1)
+and
+.BR sftp (1)
+pass them, are taken, and any other is refused:
+.BR "ForwardAgent no" ,
+.BR "ForwardX11 no" ,
+.B "PermitLocalCommand no"
+and
+.BR "ControlMaster no" ;
+and
+.BR "Compression no" ,
+which is what macssh does.
+.B ClearAllForwardings
+takes yes or no, as there are no forwardings.
+.PP
 Keywords that choose algorithms, such as
 .BR Ciphers ,
 .BR KexAlgorithms ,
-.BR HostKeyAlgorithms ,
-.B MACs
+.B HostKeyAlgorithms
 or
-.BR Compression ,
+.BR MACs ,
 are refused: macssh's algorithms are fixed.
+.B Compression
+takes only no.
 .SH EXIT STATUS
 The remote command's exit status, or:
 .TP

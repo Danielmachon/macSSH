@@ -183,7 +183,7 @@ static const char *line_for(const char *name)
 TEST(usage)
 {
 	static const char *const bad[][4] = {
-		{ "-x", "h" },
+		{ "-j", "h" },
 		{ "@h" },
 		{ "u@" },
 		{ "-l" },
@@ -194,14 +194,14 @@ TEST(usage)
 		{ "-p", "+22", "h" },
 		{ "-p", "", "h" },
 		{ "--probe", "h", "ls" },
-		{ "h", "-x" },
+		{ "h", "-j" },
 		{ "ssh://h" },
 	};
 	struct result r;
 
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
-	has(r.err, "usage: macssh [-GqtTv]");
+	has(r.err, "usage: macssh [-GqtTvx]");
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
@@ -216,16 +216,16 @@ TEST(usage)
 	has(r.err, "--probe runs no command");
 
 	/* getopt's messages, with our prefix. */
-	MACSSH(&r, "-qx", "h");
-	has(r.err, "macssh: error: unknown option -x\n");
+	MACSSH(&r, "-qj", "h");
+	has(r.err, "macssh: error: unknown option -j\n");
 	CHECK(!strstr(r.err, "invalid option"));
 	MACSSH(&r, "--nope", "h");
 	has(r.err, "macssh: error: unknown option --nope\n");
 	CHECK(!strstr(r.err, "unrecognized option"));
 
 	/* Not the last of its group, and after a long one. */
-	MACSSH(&r, "--probe", "-xq", "h");
-	has(r.err, "macssh: error: unknown option -x\n");
+	MACSSH(&r, "--probe", "-jq", "h");
+	has(r.err, "macssh: error: unknown option -j\n");
 
 	/* A byte that is not ASCII, named as log messages escape it. */
 	MACSSH(&r, "-q", "-\xc3\xa9", "h");
@@ -272,6 +272,22 @@ TEST(dump)
 	CHECK_EQ(r.status, 0);
 	has(r.out, "\nrequesttty force\n");
 	has(r.out, "\nloglevel DEBUG\n");
+
+	/* What OpenSSH's scp passes, -x many times in one argument too. */
+	MACSSH(&r, "-F", "none", "-G", "-xxxxxxxxxxxxxxxx",
+	       "-oPermitLocalCommand=no", "-oClearAllForwardings=yes",
+	       "-oRequestTTY=no", "-oControlMaster=no", "-oForwardAgent=no",
+	       "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\ncontrolmaster false\n");
+	has(r.out, "\nclearallforwardings yes\n");
+	has(r.out, "\nforwardx11 no\n");
+	has(r.out, "\npermitlocalcommand no\n");
+	has(r.out, "\nrequesttty false\n");
+	has(r.out, "\nforwardagent no\n");
+	MACSSH(&r, "-F", "none", "-G", "-oForwardAgent=yes", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "not in macSSH yet: ForwardAgent takes no");
 
 	/* The file, and its mistakes. */
 	snprintf(path, sizeof(path), "%s/dump.cfg", dir);

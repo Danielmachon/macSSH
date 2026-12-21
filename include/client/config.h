@@ -106,6 +106,12 @@ struct config {
 	int alive_count_max;
 	int update_host_keys;
 	char *ignore_unknown;		/* IgnoreUnknown's patterns */
+	/*
+	 * What tools such as scp turn off, which macSSH does not do yet:
+	 * 0, as the only value taken but for ClearAllForwardings.
+	 */
+	int clear_forwardings, compression, control_master, forward_agent;
+	int forward_x11, permit_local_command;
 	/* What is wrong, and where, after -EINVAL. */
 	char err[CONFIG_ERR_MAX];
 };

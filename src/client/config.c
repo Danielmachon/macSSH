@@ -82,6 +82,37 @@ static const struct choices flags = {
 	},
 };
 
+/* What macSSH does not do yet: only its "no" is taken. */
+static const struct choices only_no = {
+	"no", "not in macSSH yet", {
+		{ "no", 0 },
+		{ "false", 0 },
+		{ "yes", REFUSED },
+		{ "true", REFUSED },
+	},
+};
+
+/* Compression: only no, which is what macSSH does. */
+static const struct choices compressions = {
+	"no", "macSSH does not compress", {
+		{ "yes", REFUSED },
+		{ "no", 0 },
+	},
+};
+
+/* ControlMaster: only no, until macSSH shares connections. */
+static const struct choices control_masters = {
+	"no", "macSSH does not share connections yet", {
+		{ "true", REFUSED },
+		{ "yes", REFUSED },
+		{ "false", 0 },
+		{ "no", 0 },
+		{ "auto", REFUSED },
+		{ "ask", REFUSED },
+		{ "autoask", REFUSED },
+	},
+};
+
 static const struct choices log_levels = {
 	"QUIET, FATAL, ERROR, INFO, VERBOSE, DEBUG, DEBUG1, DEBUG2 or DEBUG3",
 	NULL, {
@@ -165,9 +196,13 @@ struct keyword {
 static const struct keyword keywords[] = {
 	FIXED("CASignatureAlgorithms", NULL),
 	FIXED("Ciphers", KEX_AES256_GCM "," KEX_CHACHA20),
-	FIXED("Compression", "no"),
+	FLAG("ClearAllForwardings", clear_forwardings, 0),
+	CHOICE("Compression", compression, compressions, 0),
 	SECONDS("ConnectTimeout", connect_timeout, 0),
+	CHOICE("ControlMaster", control_master, control_masters, 0),
 	FIXED("FingerprintHash", "SHA256"),
+	CHOICE("ForwardAgent", forward_agent, only_no, 0),
+	CHOICE("ForwardX11", forward_x11, only_no, 0),
 	SPECIAL("GlobalKnownHostsFile", S_GLOBAL_KNOWN_HOSTS),
 	FLAG("HashKnownHosts", hash_known_hosts, 0),
 	SPECIAL("Host", S_HOST),
@@ -181,6 +216,7 @@ static const struct keyword keywords[] = {
 	FIXED("KexAlgorithms", KEX_METHOD),
 	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
 	FIXED("MACs", NULL),
+	CHOICE("PermitLocalCommand", permit_local_command, only_no, 0),
 	SPECIAL("Port", S_PORT),
 	SPECIAL("ProxyCommand", S_PROXY_COMMAND),
 	FIXED("PubkeyAcceptedAlgorithms", KEX_HOST_KEY_ALG),

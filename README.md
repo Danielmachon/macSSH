@@ -122,7 +122,7 @@ contributions.
 
 ## Use
 
-    macssh [-GqtTv] [-F file] [-l user] [-o option] [-p port] [--probe]
+    macssh [-GqtTvx] [-F file] [-l user] [-o option] [-p port] [--probe]
            [user@]host [command]
 
 As with `ssh`: a command is run, or a shell on a pseudo-terminal;
@@ -146,8 +146,11 @@ The configuration is `~/.config/macssh/config` (or `-F file`), in
 ProxyCommand, ConnectTimeout, UserKnownHostsFile, GlobalKnownHostsFile,
 StrictHostKeyChecking (ask, yes, accept-new), HashKnownHosts,
 UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent, SendEnv,
-RequestTTY, ServerAliveInterval, ServerAliveCountMax and IgnoreUnknown.
-Keywords that choose algorithms are refused.
+RequestTTY, ServerAliveInterval, ServerAliveCountMax and IgnoreUnknown,
+and the values that OpenSSH's scp and sftp pass to turn off what
+macssh does not do yet (ForwardAgent, ForwardX11 and -x,
+PermitLocalCommand, ControlMaster no; ClearAllForwardings). Keywords
+that choose algorithms are refused.
 
 The exit status is the remote command's; otherwise 1 when a server is
 refused before login, by what it offers or by its host key, and 255

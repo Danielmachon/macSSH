@@ -242,6 +242,17 @@ TEST(command_line)
 		"loglevel QUIET");
 	compare(text, (const char *const[]){ "b", NULL },
 		"stricthostkeychecking ask");
+
+	/* What OpenSSH's scp and sftp pass. */
+	compare(text, (const char *const[]){
+		"-x", "-oPermitLocalCommand=no", "-oClearAllForwardings=yes",
+		"-oRequestTTY=no", "-oControlMaster=no", "-oForwardAgent=no",
+		"b", NULL }, "clearallforwardings yes");
+	compare(text, (const char *const[]){
+		"-oForwardX11 no", "-oPermitLocalCommand no",
+		"-oClearAllForwardings yes", "-oControlMaster no",
+		"-oForwardAgent no", "-oCompression no", "b", NULL },
+		"forwardx11 no");
 }
 
 TEST(values)
