@@ -12,6 +12,7 @@
 #include "core/kex.h"
 #include "util/base64.h"
 #include "util/buf.h"
+#include "util/ct.h"
 #include "util/mem.h"
 
 #define KEYFILE_BEGIN	"-----BEGIN OPENSSH PRIVATE KEY-----"
@@ -140,6 +141,7 @@ static int check_pair(const struct keyfile *k)
 		return err == -ENOMEM ? err : -EBADMSG;
 	err = crypto_sig_key_public(key, pub, sizeof(pub));
 	crypto_sig_key_free(key);
+	CT_PUBLIC(pub, sizeof(pub));
 	if (!err && memcmp(pub, k->pub, sizeof(pub)))
 		err = -EBADMSG;
 

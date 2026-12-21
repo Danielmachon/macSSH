@@ -110,8 +110,10 @@ You need a C compiler, make and OpenSSL 3.5 or newer with its headers.
 `make SAN=1 check` runs the tests with AddressSanitizer and UBSan, and
 `make fuzz` runs a libFuzzer harness for each parser. `make interop`
 builds OpenSSH 10.6p2 and Dropbear 2026.95 from their signed sources
-under `tests/ext/build` and runs macSSH against their servers. See
-`doc/design.md` for the design and the rules for contributions.
+under `tests/ext/build` and runs macSSH against their servers. `make
+ct` checks under valgrind that no secret decides a branch or a memory
+access in macSSH's own code. See `doc/design.md` for the design and
+the rules for contributions.
 
 ## Use
 

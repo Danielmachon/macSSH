@@ -1,0 +1,60 @@
+# Reports of make ct that are accepted, each with its reason. Anything
+# else is a branch or memory access that a secret decides. What our own
+# code reveals on purpose is marked with CT_PUBLIC() (util/ct.h), not
+# here: only what lies inside OpenSSL, or in the C library, is.
+
+# Whether a packet's tag matched is public: the connection goes on or
+# ends. OpenSSL's GCM decryption acts on it as it finishes.
+{
+   gcm-tag-result
+   Memcheck:Cond
+   obj:*libcrypto.so*
+   ...
+   fun:EVP_DecryptFinal_ex
+   fun:gcm
+}
+
+# OpenSSL's ML-DSA-44, not our glue: FIPS 204 lets its key expansion
+# and its signing loop reject candidates, which shows only what was
+# rejected. Ed25519 is not covered, so a leak there is reported.
+{
+   openssl-mldsa-key
+   Memcheck:Cond
+   obj:*libcrypto.so*
+   ...
+   fun:EVP_PKEY_generate
+   fun:mldsa_key
+}
+{
+   openssl-mldsa-key-index
+   Memcheck:Value8
+   obj:*libcrypto.so*
+   ...
+   fun:EVP_PKEY_generate
+   fun:mldsa_key
+}
+{
+   openssl-mldsa-sign
+   Memcheck:Cond
+   obj:*libcrypto.so*
+   ...
+   fun:sign_one
+   fun:sign_mldsa
+}
+{
+   openssl-mldsa-sign-index
+   Memcheck:Value8
+   obj:*libcrypto.so*
+   ...
+   fun:sign_one
+   fun:sign_mldsa
+}
+
+# Where the lines of a key file end is public: the search for each
+# newline looks at every character it passes.
+{
+   keyfile-newline
+   Memcheck:Cond
+   fun:memchr
+   fun:line_len
+}

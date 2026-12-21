@@ -12,6 +12,7 @@
 #include "crypto/crypto.h"
 #include "internal.h"
 #include "util/buf.h"
+#include "util/ct.h"
 
 #define TAG_LEN		CRYPTO_AEAD_TAG_LEN
 #define GCM_KEY_LEN	32
@@ -337,8 +338,14 @@ int crypto_aead_open(struct crypto_aead *a, uint32_t seq,
 	} else {
 		/* The tag is checked before anything is decrypted. */
 		err = chacha_tag(a, seq, in, n, want);
-		if (!err && !crypto_memeq(tag, want, TAG_LEN))
-			err = -EBADMSG;
+		if (!err) {
+			bool ok = crypto_memeq(tag, want, TAG_LEN);
+
+			/* Whether it matched is public. */
+			CT_PUBLIC(&ok, sizeof(ok));
+			if (!ok)
+				err = -EBADMSG;
+		}
 		if (!err)
 			err = chacha_xor(a->header, seq, 0, in, LENGTH_LEN,
 					 out);

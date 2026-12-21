@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "util/base64.h"
+#include "util/ct.h"
 
 #define B64_GROUP	3	/* bytes in a group */
 #define B64_CHARS	4	/* characters for a group */
@@ -128,11 +129,15 @@ int base64_decode(uint8_t *out, size_t max, size_t *n, const char *in,
 		}
 		/* Canonical: the bits that make no byte are zero. */
 		bad |= v & ((1U << (BYTE_BITS * pads)) - 1);
-		if (max - o < bytes)
+		if (max - o < bytes) {
+			CT_PUBLIC(&bad, sizeof(bad));
 			return bad ? -EBADMSG : -EMSGSIZE;
+		}
 		for (size_t j = 0; j < bytes; j++)
 			out[o++] = v >> (BYTE_BITS * (B64_GROUP - 1 - j));
 	}
+	/* Whether it is well formed is public. */
+	CT_PUBLIC(&bad, sizeof(bad));
 	if (bad)
 		return -EBADMSG;
 	*n = o;

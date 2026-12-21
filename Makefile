@@ -6,6 +6,8 @@
 # make fuzz            build the fuzzers with clang and run each for FUZZ_TIME s
 # make interop         build OpenSSH and Dropbear under tests/ext/build and
 #                      test against them
+# make ct              check under valgrind that no secret decides a branch
+#                      or a memory access in macSSH's glue
 # make checkpatch      run the kernel's checkpatch.pl on master..HEAD
 # make V=1             show the full commands
 
@@ -13,7 +15,10 @@ VERSION := 0.0-dev
 
 SAN	?= 0
 WERROR	?= 1
-O	?= $(if $(filter 1,$(SAN)),build-san,build)
+# make ct's build, apart, with the marks of util/ct.h.
+CT_MARKS ?= 0
+O_SAN	:= $(if $(filter 1,$(SAN)),build-san,build)
+O	?= $(if $(filter 1,$(CT_MARKS)),build-ct,$(O_SAN))
 
 FUZZ_CC		?= clang
 FUZZ_TIME	?= 60
@@ -37,6 +42,10 @@ override LDLIBS += -lcrypto
 
 ifeq ($(WERROR),1)
 override CFLAGS += -Werror
+endif
+
+ifeq ($(CT_MARKS),1)
+override CPPFLAGS += -DMACSSH_CT
 endif
 
 ifeq ($(SAN),1)
@@ -65,6 +74,7 @@ PEER_SRCS	:= $(wildcard tests/peer/*.c)
 TLIB_SRCS	:= $(wildcard tests/lib/*.c)
 INTEROP_SRCS	:= $(wildcard tests/interop/interop_*.c)
 FUZZ_SRCS	:= $(wildcard tests/fuzz/fuzz_*.c)
+CT_SRCS		:= tests/ct/ct_glue.c
 HEADERS		:= $(wildcard include/*/*.h src/*/*.h)
 
 LIB_OBJS	:= $(LIB_SRCS:%.c=$(O)/%.o)
@@ -83,7 +93,7 @@ PEER		:= $(O)/tests/macssh-peer
 LIB := $(O)/libmacssh.a
 CLIENT_LIB := $(O)/libclient.a
 
-.PHONY: all check fuzz interop checkpatch clean
+.PHONY: all check fuzz interop ct ct-run checkpatch clean
 .DELETE_ON_ERROR:
 .SECONDARY:
 
@@ -161,6 +171,26 @@ interop: $(INTEROPS) $(PEER) $(O)/macssh
 		else printf '  %-7s %s\n' FAIL $$t; fail=1; fi; \
 	done; exit $$fail
 
+# The accepted reports, each with its reason, are in ct.supp.
+VALGRIND	?= valgrind
+CT_BIN		:= $(O)/ct/ct_glue
+
+$(CT_BIN): $(CT_SRCS:%.c=$(O)/%.o) $(CLIENT_LIB) $(LIB)
+	$(call quiet,LD,$@)
+	@mkdir -p $(@D)
+	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+ct:
+	$(Q)$(MAKE) --no-print-directory CT_MARKS=1 ct-run
+
+ct-run: $(CT_BIN)
+	$(call quiet,EXT,$(EXT))
+	$(Q)tests/ext/openssh.sh $(EXT)
+	@if $(VALGRIND) -q --error-exitcode=1 --suppressions=tests/ct/ct.supp \
+		$(CT_BIN) $(EXT)/keys/user_mldsa; then \
+		printf '  %-7s %s\n' PASS $(CT_BIN); \
+	else printf '  %-7s %s\n' FAIL $(CT_BIN); exit 1; fi
+
 # Kernel-only rules (strscpy is the kernel's), wire bytes written as
 # split strings in tests, and OpenSSL's own CamelCase names.
 CHECKPATCH_IGNORE := FILE_PATH_CHANGES SPDX_LICENSE_TAG PREFER_KERNEL_TYPES \
@@ -179,8 +209,9 @@ checkpatch:
 	done; exit $$fail
 
 clean:
-	$(Q)rm -rf build build-san
+	$(Q)rm -rf build build-san build-ct
 
 -include $(LIB_OBJS:.o=.d) $(CLIENT_OBJS:.o=.d) $(PEER_OBJS:.o=.d) \
 	 $(TLIB_OBJS:.o=.d) $(INTEROP_SRCS:%.c=$(O)/%.d) \
+	 $(CT_SRCS:%.c=$(O)/%.d) \
 	 $(TEST_SRCS:tests/unit/%.c=$(O)/tests/unit/%.d)

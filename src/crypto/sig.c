@@ -11,6 +11,7 @@
 #include "crypto/crypto.h"
 #include "crypto/kat.h"
 #include "internal.h"
+#include "util/ct.h"
 
 #define MLDSA_PK_LEN	1312
 #define MLDSA_SIG_LEN	2420
@@ -232,6 +233,26 @@ static int sign_one(EVP_PKEY *pk, const OSSL_PARAM *params,
 	return err;
 }
 
+/* Apart, so that make ct can tell the two algorithms' reports apart. */
+static int sign_mldsa(const struct crypto_sig_key *k, int *deterministic,
+		      const uint8_t *mp, uint8_t *sig)
+{
+	OSSL_PARAM params[MLDSA_PARAMS];
+
+	/* ML-DSA takes the Label as its context string. */
+	mldsa_params(params, (const uint8_t *)label, LABEL_LEN, deterministic,
+		     NULL);
+
+	return sign_one(k->mldsa, params, mp, MPRIME_LEN, sig, MLDSA_SIG_LEN);
+}
+
+static int sign_ed25519(const struct crypto_sig_key *k, const uint8_t *mp,
+			uint8_t *sig)
+{
+	return sign_one(k->ed25519, NULL, mp, MPRIME_LEN, sig,
+			ED25519_SIG_LEN);
+}
+
 static int verify_one(EVP_PKEY *pk, bool mldsa, const uint8_t *mp,
 		      const uint8_t *sig, size_t len)
 {
@@ -273,30 +294,28 @@ static int sign(const struct crypto_sig_key *k, int deterministic,
 		const void *msg, size_t n, uint8_t *sig, size_t len)
 {
 	uint8_t mp[MPRIME_LEN];
-	OSSL_PARAM params[MLDSA_PARAMS];
 	int err;
 
 	if (len != CRYPTO_SIG_LEN)
 		return -EINVAL;
 
-	/* ML-DSA takes the Label as its context string. */
-	mldsa_params(params, (const uint8_t *)label, LABEL_LEN, &deterministic,
-		     NULL);
 	err = message_rep(msg, n, mp);
 	if (err)
 		goto out;
-	err = sign_one(k->mldsa, params, mp, MPRIME_LEN, sig, MLDSA_SIG_LEN);
+	err = sign_mldsa(k, &deterministic, mp, sig);
 	if (err)
 		goto out;
-	err = sign_one(k->ed25519, NULL, mp, MPRIME_LEN, sig + MLDSA_SIG_LEN,
-		       ED25519_SIG_LEN);
+	err = sign_ed25519(k, mp, sig + MLDSA_SIG_LEN);
 	if (err)
 		goto out;
 
 	/*
 	 * A faulty signature must not leave the process: it is checked as
-	 * the server will, against the public key we send.
+	 * the server will, against the public key we send. Both are about
+	 * to be sent, so checking them shows nothing.
 	 */
+	CT_PUBLIC(sig, len);
+	CT_PUBLIC(k->pub, sizeof(k->pub));
 	if (crypto_sig_verify(k->pub, sizeof(k->pub), msg, n, sig, len))
 		err = -EIO;
 out:
