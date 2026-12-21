@@ -482,11 +482,16 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 			continue;
 		case SSH_MSG_REQUEST_SUCCESS:
 		case SSH_MSG_REQUEST_FAILURE:
-			/* Replies to our keepalives, in their order. */
-			if (c->alive_replies) {
-				c->alive_replies--;
+			/* Replies to ours, in their order. */
+			c->reply_for = CONN_REPLY_NONE;
+			if (!c->n_replies)
+				break;
+			c->reply_for = c->replies[c->reply_first];
+			c->reply_first = (c->reply_first + 1) %
+					 CONN_REPLIES_MAX;
+			c->n_replies--;
+			if (c->reply_for == CONN_REPLY_KEEPALIVE)
 				continue;
-			}
 			break;
 		}
 		if (!known((*pl)[0])) {
@@ -504,11 +509,31 @@ int conn_flush(struct conn *c)
 	return write_out(c);
 }
 
+int conn_global_request(struct conn *c, const uint8_t *msg, size_t len,
+			enum conn_reply kind)
+{
+	int err;
+
+	if (c->n_replies == CONN_REPLIES_MAX)
+		return -ENOBUFS;
+	/* During a rekey the packet layer holds it. */
+	err = packet_send(&c->p, msg, len);
+	if (err)
+		return err;
+	c->replies[(c->reply_first + c->n_replies++) % CONN_REPLIES_MAX] =
+		kind;
+
+	return 0;
+}
+
 static int keepalive(struct conn *c)
 {
 	struct buf b;
 	int err;
 
+	/* No more owed than are kept: this one counts as missed. */
+	if (c->n_replies == CONN_REPLIES_MAX)
+		return 0;
 	buf_init(&b, CONN_KEEPALIVE_MAX);
 	err = buf_put_u8(&b, SSH_MSG_GLOBAL_REQUEST);
 	if (!err)
@@ -516,7 +541,8 @@ static int keepalive(struct conn *c)
 	if (!err)
 		err = buf_put_bool(&b, true);
 	if (!err)
-		err = packet_send(&c->p, b.data, b.len);
+		err = conn_global_request(c, b.data, b.len,
+					  CONN_REPLY_KEEPALIVE);
 	buf_free(&b);
 
 	return err;
@@ -539,11 +565,9 @@ int conn_alive(struct conn *c, int *timeout_ms)
 			c->alive_lost = true;
 			return -ETIMEDOUT;
 		}
-		/* During a rekey the packet layer holds it. */
 		err = keepalive(c);
 		if (err)
 			return err;
-		c->alive_replies++;
 		c->alive_at = now + interval;
 	}
 	*timeout_ms = c->alive_at - now;

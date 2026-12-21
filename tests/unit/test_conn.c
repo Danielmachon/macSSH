@@ -571,7 +571,7 @@ TEST(keepalive)
 	/* Three replies taken; the fourth, unasked for, came through. */
 	CHECK_EQ(passed, 1);
 	CHECK(!r.c.alive_lost);
-	CHECK_EQ(r.c.alive_replies, 0);
+	CHECK_EQ(r.c.n_replies, 0);
 	done(&r);
 
 	/* A server that keeps talking is not asked. */
@@ -582,7 +582,7 @@ TEST(keepalive)
 		"packet 02 00000000\nsleep 300\n", opts, false);
 	CHECK_EQ(r.err, 0);
 	CHECK_EQ(keep_alive(&r, &passed), -ECONNRESET);
-	CHECK_EQ(r.c.alive_replies, 0);
+	CHECK_EQ(r.c.n_replies, 0);
 	done(&r);
 
 	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
@@ -608,6 +608,44 @@ TEST(keepalive)
 	fclose(tmp);
 	check_said("testhost did not answer for 3 s: the connection is taken "
 		   "as lost (ServerAliveInterval 1, ServerAliveCountMax 2)");
+	done(&r);
+}
+
+/*
+ * Replies to our global requests are matched to them in order: a
+ * keepalive's is taken, the next one's passed on, saying what for.
+ */
+TEST(replies)
+{
+	static const uint8_t req[] = { SSH_MSG_GLOBAL_REQUEST, 0, 0, 0, 0, 1 };
+	const uint8_t *pl;
+	struct run r;
+	size_t len;
+	int err;
+
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"expect 80 00000000 01\nexpect 80 00000000 01\n"
+		"packet 52\npacket 51 0000\nsleep 100\n", NULL, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
+				     CONN_REPLY_KEEPALIVE), 0);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
+				     CONN_REPLY_PROVE), 0);
+	while ((err = conn_take(&r.c, &pl, &len)) == -EAGAIN)
+		CHECK_EQ(conn_wait(&r.c, NULL, 0, WAIT_MS), 0);
+	CHECK_EQ(err, 0);
+	CHECK_EQ(pl[0], SSH_MSG_REQUEST_SUCCESS);
+	CHECK_EQ(len, 3);
+	CHECK_EQ(r.c.reply_for, CONN_REPLY_PROVE);
+	CHECK_EQ(r.c.n_replies, 0);
+
+	/* At most CONN_REPLIES_MAX await. */
+	for (int i = 0; i < CONN_REPLIES_MAX; i++)
+		CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
+					     CONN_REPLY_KEEPALIVE), 0);
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
+				     CONN_REPLY_KEEPALIVE), -ENOBUFS);
 	done(&r);
 }
 
@@ -973,6 +1011,7 @@ int main(int argc, char **argv)
 	RUN(goodbye);
 	RUN(unimplemented);
 	RUN(keepalive);
+	RUN(replies);
 	RUN(early_message);
 	RUN(timeout);
 	RUN(bad_name);

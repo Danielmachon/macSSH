@@ -33,6 +33,16 @@ enum conn_key {
 	CONN_KEY_REFUSED,	/* a message said why */
 };
 
+/* What a global request of ours awaits, in conn's queue. */
+enum conn_reply {
+	CONN_REPLY_NONE,	/* a reply to nothing we asked */
+	CONN_REPLY_KEEPALIVE,	/* taken by conn_take() */
+	CONN_REPLY_PROVE,	/* hostkeys-prove-00: the session's */
+};
+
+/* Most global requests that await their replies. */
+#define CONN_REPLIES_MAX	64
+
 struct conn_opts {
 	/* Look, but never ask about a host key or write one. */
 	bool probe;
@@ -63,8 +73,12 @@ struct conn {
 	/* ServerAliveInterval: when the next keepalive is due, in ms. */
 	uint64_t alive_at;
 	int alive_missed;
-	unsigned int alive_replies;	/* replies still to come */
 	bool alive_lost;		/* too many went unanswered */
+	/* Our global requests that await replies, oldest first. */
+	uint8_t replies[CONN_REPLIES_MAX];
+	size_t reply_first, n_replies;
+	/* What the reply conn_take() passed on last was for. */
+	enum conn_reply reply_for;
 };
 
 /*
@@ -85,14 +99,24 @@ int conn_keyed(struct conn *c);
 /*
  * The next message for the session once keyed: 0, with it at @pl and
  * @len until the next call, or -EAGAIN when none has come. Messages of
- * the key exchange, IGNORE, DEBUG and UNIMPLEMENTED are taken here, and
- * numbers macSSH does not know are answered with UNIMPLEMENTED; a
- * DISCONNECT is noted and ends with -ECONNRESET.
+ * the key exchange, IGNORE, DEBUG and UNIMPLEMENTED are taken here, as
+ * are the replies to keepalives, and numbers macSSH does not know are
+ * answered with UNIMPLEMENTED; a DISCONNECT is noted and ends with
+ * -ECONNRESET. Another reply to a global request of ours comes with
+ * reply_for saying what it is for; one asked by nobody comes too.
  */
 int conn_take(struct conn *c, const uint8_t **pl, size_t *len);
 
 /* Send what waits, as much as the transport takes now. */
 int conn_flush(struct conn *c);
+
+/*
+ * Send the global request @msg, which wants a reply of @kind: replies
+ * come in the order of the requests (RFC 4254 section 4). -ENOBUFS if
+ * CONN_REPLIES_MAX await theirs.
+ */
+int conn_global_request(struct conn *c, const uint8_t *msg, size_t len,
+			enum conn_reply kind);
 
 /*
  * Keepalives, as OpenSSH sends them for ServerAliveInterval: once an
