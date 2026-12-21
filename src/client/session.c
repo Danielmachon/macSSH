@@ -74,20 +74,28 @@ struct login {
 	size_t n;
 };
 
-static int sign(void *arg, const uint8_t *pub, const uint8_t *data,
-		size_t len, uint8_t sig[CRYPTO_SIG_LEN])
+static int sign_request(void *arg, const uint8_t *pub, const uint8_t *data,
+			size_t len, uint8_t sig[CRYPTO_SIG_LEN])
 {
 	struct login *l = arg;
 
 	for (size_t i = 0; i < l->n; i++) {
 		const struct key *k = &l->keys[i];
+		char fp[HOSTKEY_FP_SIZE];
+		int err;
 
 		if (memcmp(k->pub, pub, sizeof(k->pub)))
 			continue;
 		if (k->priv)
-			return crypto_sig_sign(k->priv, data, len, sig,
-					       CRYPTO_SIG_LEN);
-		return agent_sign(&l->agent, pub, data, len, sig);
+			err = crypto_sig_sign(k->priv, data, len, sig,
+					      CRYPTO_SIG_LEN);
+		else
+			err = agent_sign(&l->agent, pub, data, len, sig);
+		/* The next key is tried. */
+		if (err && !hostkey_fingerprint(pub, fp))
+			log_warn("%s did not sign with %s: %s", k->from, fp,
+				 err == -EPERM ? "refused" : strerror(-err));
+		return err;
 	}
 
 	return -ENOKEY;
@@ -301,7 +309,8 @@ int session_login(struct conn *c)
 		free_keys(&l);
 		return -ENOKEY;
 	}
-	err = userauth_setup(&ua, &c->p, &c->k, c->cfg->user, sign, &l);
+	err = userauth_setup(&ua, &c->p, &c->k, c->cfg->user, sign_request,
+			     &l);
 	if (err)
 		log_err("%s: not a user name macSSH can send", c->cfg->user);
 	if (!err)

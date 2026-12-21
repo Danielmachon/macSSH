@@ -525,6 +525,9 @@ TEST(login)
 		if (!freopen("/dev/null", "w", stdout) ||
 		    !freopen("/dev/null", "w", stderr))
 			_exit(EXIT_FAILURE);
+		/* Keys added with -c are then never confirmed. */
+		setenv("SSH_ASKPASS", "/bin/false", 1);
+		setenv("SSH_ASKPASS_REQUIRE", "force", 1);
 		execl(agent_bin, "ssh-agent", "-D", "-a", sock, (char *)NULL);
 		_exit(EXIT_FAILURE);
 	}
@@ -537,8 +540,21 @@ TEST(login)
 	envp[2] = sock_env;
 	MACSSH(&r, "-o", proxy("login-agent", NULL, log), "-o",
 	       "IdentityFile /nonexistent", HOST, "true");
-	envp[2] = NULL;
 	CHECK_EQ(r.status, 0);
+
+	/* The same key, which the agent now refuses to sign with. */
+	snprintf(cmd, sizeof(cmd), "SSH_AUTH_SOCK=%s %s/" OPENSSH
+		 "/ssh-add -q -D 2>/dev/null && SSH_AUTH_SOCK=%s %s/" OPENSSH
+		 "/ssh-add -q -c %s/keys/user_mldsa 2>/dev/null", sock, dir,
+		 sock, dir, dir);
+	CHECK_EQ(system(cmd), 0);
+	MACSSH(&r, "-o", proxy("login-agent-refuses", NULL, log), "-o",
+	       "IdentityFile /nonexistent", HOST, "true");
+	envp[2] = NULL;
+	CHECK_EQ(r.status, 255);
+	has(r.err, "the agent did not sign with SHA256:");
+	has(r.err, ": refused\n");
+	has(r.err, "permission denied for");
 	kill(pid, SIGTERM);
 	CHECK_EQ(waitpid(pid, NULL, 0), pid);
 
