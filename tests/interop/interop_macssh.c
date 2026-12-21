@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -32,6 +33,8 @@
 #define WAIT_MS		10000
 #define ARGS_MAX	32
 #define POLL_MS		100
+/* The ends of a pipe(2). */
+enum { PIPE_READ, PIPE_WRITE, PIPE_ENDS };
 
 static const char *dir;
 static char macssh_path[4096], run_dir[4096], home[2 * PATH_SIZE];
@@ -790,6 +793,69 @@ TEST(descriptors)
 }
 
 /*
+ * Ended by a signal mid-session, without a pty: the pipe it reads,
+ * which we share, is blocking again, and the signal is what ended it.
+ */
+TEST(fatal_signal)
+{
+	char *argv[ARGS_MAX], buf[OUT_MAX], log[PATH_SIZE];
+	const char *p = proxy("fatal-signal", NULL, log);
+	int in[PIPE_ENDS], out[PIPE_ENDS], status = 0, flags;
+	ssize_t n;
+	pid_t pid;
+
+	make_argv(argv, (const char *const[]){ "-q", "-o", p, "-o", identity,
+		  HOST, "echo started; sleep 10", NULL });
+	CHECK(!pipe(in) && !pipe(out));
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+	if (!pid) {
+		signal(SIGPIPE, SIG_DFL);
+		dup2(in[PIPE_READ], STDIN_FILENO);
+		dup2(out[PIPE_WRITE], STDOUT_FILENO);
+		close(out[PIPE_READ]);
+		execve(macssh_path, argv, envp);
+		_exit(EXIT_FAILURE);
+	}
+	close(out[PIPE_WRITE]);
+	CHECK(read(out[PIPE_READ], buf, sizeof(buf)) > 0);
+	CHECK_EQ(kill(pid, SIGTERM), 0);
+	CHECK_EQ(waitpid(pid, &status, 0), pid);
+	CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+	flags = fcntl(in[PIPE_READ], F_GETFL);
+	CHECK(flags >= 0 && !(flags & O_NONBLOCK));
+	close(in[PIPE_READ]);
+	close(in[PIPE_WRITE]);
+	close(out[PIPE_READ]);
+
+	/* One our caller ignores, as nohup ignores SIGHUP, stays so. */
+	make_argv(argv, (const char *const[]){ "-q", "-o", p, "-o", identity,
+		  HOST, "echo started; sleep 1; echo done", NULL });
+	CHECK(!pipe(out));
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+	if (!pid) {
+		signal(SIGPIPE, SIG_DFL);
+		signal(SIGHUP, SIG_IGN);
+		dup2(out[PIPE_WRITE], STDOUT_FILENO);
+		close(out[PIPE_READ]);
+		execve(macssh_path, argv, envp);
+		_exit(EXIT_FAILURE);
+	}
+	close(out[PIPE_WRITE]);
+	CHECK(read(out[PIPE_READ], buf, sizeof(buf)) > 0);
+	CHECK_EQ(kill(pid, SIGHUP), 0);
+	CHECK_EQ(waitpid(pid, &status, 0), pid);
+	CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
+	n = read(out[PIPE_READ], buf, sizeof(buf) - 1);
+	buf[n > 0 ? n : 0] = '\0';
+	CHECK(strstr(buf, "done"));
+	close(out[PIPE_READ]);
+}
+
+/*
  * stderr closed, and stdin too: what macssh opens must not take their
  * place, or its messages would go into the connection.
  */
@@ -926,6 +992,7 @@ int main(int argc, char **argv)
 	RUN(descriptors);
 	RUN(reader_gone);
 	RUN(closed_fds);
+	RUN(fatal_signal);
 
 	return test_result();
 }
