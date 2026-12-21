@@ -28,6 +28,8 @@
 #define CHOICES_MAX	12
 /* The value of a name that macSSH refuses, saying why. */
 #define REFUSED		INT_MIN
+/* What -G says of a value with no name. */
+#define UNKNOWN		"UNKNOWN"
 /* What a SendEnv pattern may hold: a variable's name, * and ?. */
 #define ENV_PATTERN_CHARS \
 	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_*?"
@@ -82,15 +84,15 @@ static const struct choices flags = {
 static const struct choices log_levels = {
 	"QUIET, FATAL, ERROR, INFO, VERBOSE, DEBUG, DEBUG1, DEBUG2 or DEBUG3",
 	NULL, {
-		{ "QUIET", LOG_ERR },
-		{ "FATAL", LOG_ERR },
-		{ "ERROR", LOG_ERR },
-		{ "INFO", LOG_INFO },
-		{ "DEBUG1", LOG_DEBUG },
-		{ "VERBOSE", LOG_DEBUG },
-		{ "DEBUG", LOG_DEBUG },
-		{ "DEBUG2", LOG_TRACE },
-		{ "DEBUG3", LOG_TRACE },
+		{ "QUIET", CONFIG_LOG_QUIET },
+		{ "FATAL", CONFIG_LOG_FATAL },
+		{ "ERROR", CONFIG_LOG_ERROR },
+		{ "INFO", CONFIG_LOG_INFO },
+		{ "VERBOSE", CONFIG_LOG_VERBOSE },
+		{ "DEBUG", CONFIG_LOG_DEBUG1 },
+		{ "DEBUG1", CONFIG_LOG_DEBUG1 },
+		{ "DEBUG2", CONFIG_LOG_DEBUG2 },
+		{ "DEBUG3", CONFIG_LOG_DEBUG3 },
 	},
 };
 
@@ -156,7 +158,8 @@ struct keyword {
 /*
  * Every keyword, one a line, sorted by name ignoring case: add one in
  * its place. A typed one needs only its field in struct config; the
- * rest follows from its type. A SPECIAL one has its case in special().
+ * rest follows from its type. A SPECIAL one has its case in special()
+ * and in dump_special().
  */
 static const struct keyword keywords[] = {
 	FIXED("CASignatureAlgorithms", NULL),
@@ -174,7 +177,7 @@ static const struct keyword keywords[] = {
 	SPECIAL("IdentityAgent", S_IDENTITY_AGENT),
 	SPECIAL("IdentityFile", S_IDENTITY_FILE),
 	FIXED("KexAlgorithms", KEX_METHOD),
-	CHOICE("LogLevel", log_level, log_levels, LOG_INFO),
+	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
 	FIXED("MACs", NULL),
 	SPECIAL("Port", S_PORT),
 	SPECIAL("ProxyCommand", S_PROXY_COMMAND),
@@ -190,6 +193,54 @@ static const struct keyword keywords[] = {
 	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
 	SPECIAL("User", S_USER),
 	SPECIAL("UserKnownHostsFile", S_USER_KNOWN_HOSTS),
+};
+
+/*
+ * The keywords in the order in which -G prints them, lowercase; macSSH's
+ * own are added at the end. Names that macSSH does not take yet are passed
+ * over, so that most new keywords need nothing here.
+ */
+static const char *const dump_order[] = {
+	"user", "hostname", "port",
+	/* yes or no, and choices */
+	"addressfamily", "batchmode", "canonicalizefallbacklocal",
+	"canonicalizehostname", "checkhostip", "compression", "controlmaster",
+	"enablesshkeysign", "clearallforwardings", "exitonforwardfailure",
+	"fingerprinthash", "forwardx11", "forwardx11trusted", "gatewayports",
+	"gssapiauthentication", "gssapidelegatecredentials", "hashknownhosts",
+	"hostbasedauthentication", "identitiesonly",
+	"kbdinteractiveauthentication", "nohostauthenticationforlocalhost",
+	"passwordauthentication", "permitlocalcommand", "proxyusefdpass",
+	"pubkeyauthentication", "requesttty", "sessiontype", "stdinnull",
+	"forkafterauthentication", "streamlocalbindunlink",
+	"stricthostkeychecking", "tcpkeepalive", "tunnel", "verifyhostkeydns",
+	"visualhostkey", "updatehostkeys", "enableescapecommandline",
+	"warnweakcrypto",
+	/* numbers */
+	"canonicalizemaxdots", "connectionattempts", "forwardx11timeout",
+	"numberofpasswordprompts", "serveralivecountmax", "serveraliveinterval",
+	"requiredrsasize", "obscurekeystroketiming",
+	/* strings */
+	"bindaddress", "bindinterface", "ciphers", "controlpath",
+	"hostkeyalgorithms", "hostkeyalias", "hostbasedacceptedalgorithms",
+	"identityagent", "ignoreunknown", "kbdinteractivedevices",
+	"kexalgorithms", "casignaturealgorithms", "localcommand",
+	"remotecommand", "loglevel", "macs", "pkcs11provider",
+	"securitykeyprovider", "preferredauthentications",
+	"pubkeyacceptedalgorithms", "xauthlocation", "knownhostscommand", "tag",
+	"versionaddendum",
+	/* forwards */
+	"dynamicforward", "localforward", "remoteforward",
+	/* lists */
+	"identityfile", "canonicaldomains", "certificatefile",
+	"globalknownhostsfile", "userknownhostsfile", "revokedhostkeys",
+	"sendenv", "setenv", "logverbose", "channeltimeout",
+	/* the rest */
+	"permitremoteopen", "addkeystoagent", "forwardagent", "connecttimeout",
+	"tunneldevice", "canonicalizepermittedcnames", "controlpersist",
+	"escapechar", "ipqos", "rekeylimit", "streamlocalbindmask",
+	"syslogfacility", "proxycommand", "proxyjump",
+	/* macSSH's own */
 };
 
 /* The known_hosts files OpenSSH reads. */
@@ -270,6 +321,24 @@ void config_init(struct config *c)
 	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
 		if (in_int(&keywords[i]))
 			*int_field(c, &keywords[i]) = CONFIG_UNSET;
+	}
+}
+
+enum log_level config_log_level(int level)
+{
+	switch (level) {
+	case CONFIG_LOG_QUIET:
+	case CONFIG_LOG_FATAL:
+	case CONFIG_LOG_ERROR:
+		return LOG_ERR;
+	case CONFIG_LOG_VERBOSE:
+	case CONFIG_LOG_DEBUG1:
+		return LOG_DEBUG;
+	case CONFIG_LOG_DEBUG2:
+	case CONFIG_LOG_DEBUG3:
+		return LOG_TRACE;
+	default:
+		return LOG_INFO;
 	}
 }
 
@@ -1009,6 +1078,24 @@ static int default_files(struct config_files *f, const char *const *paths,
 	return 0;
 }
 
+/* What -G prints as it is written, and so is expanded only to connect. */
+static int expand_rest(struct config *c, const struct tokens *t,
+		       const char *home)
+{
+	int err = 0;
+
+	if (c->proxy_command)
+		err = expand(c, "ProxyCommand", &c->proxy_command, t);
+
+	for (size_t i = 0; !err && i < c->global_known_hosts.n; i++)
+		err = tilde(c, &c->global_known_hosts.path[i], home);
+
+	for (size_t i = 0; !err && i < c->identities.n; i++)
+		err = tilde(c, &c->identities.item[i], home);
+
+	return err;
+}
+
 /*
  * A host or user name from the command line, which a shell may see in
  * ProxyCommand: none of its special characters, no blank, control or
@@ -1065,12 +1152,9 @@ int config_finish(struct config *c, const char *host, const char *user,
 	if (!err)
 		err = set_string(&c->user, login);
 
-	if (!err && c->proxy_command) {
-		snprintf(port, sizeof(port), "%u", c->port);
-		t = (struct tokens){ .h = c->host_name, .n = host, .p = port,
-				     .r = c->user, .allowed = "hnpr" };
-		err = expand(c, "ProxyCommand", &c->proxy_command, &t);
-	}
+	snprintf(port, sizeof(port), "%u", c->port);
+	t = (struct tokens){ .h = c->host_name, .n = host, .p = port,
+			     .r = c->user, .allowed = "hnpr" };
 
 	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
 	if (c->update_host_keys < 0)
@@ -1090,23 +1174,18 @@ int config_finish(struct config *c, const char *host, const char *user,
 	for (size_t i = 0; !err && i < c->user_known_hosts.n; i++)
 		err = tilde(c, &c->user_known_hosts.path[i], home);
 
-	for (size_t i = 0; !err && i < c->global_known_hosts.n; i++)
-		err = tilde(c, &c->global_known_hosts.path[i], home);
-
 	if (!err && !c->identities.n)
 		err = add_item(c, &w, &c->identities, "IdentityFile",
 			       CONFIG_DEFAULT_IDENTITY);
 
-	for (size_t i = 0; !err && i < c->identities.n; i++)
-		err = tilde(c, &c->identities.item[i], home);
-
-	if (!err && !c->identity_agent_set) {
-		c->identity_agent_set = true;
+	if (!err && !c->identity_agent_set)
 		err = set_string(&c->identity_agent, CONFIG_AGENT_FROM_ENV);
-	}
 
 	if (!err && c->identity_agent)
 		err = tilde(c, &c->identity_agent, home);
+
+	if (!err && !c->as_written)
+		err = expand_rest(c, &t, home);
 
 	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
 		const struct keyword *k = &keywords[i];
@@ -1116,4 +1195,131 @@ int config_finish(struct config *c, const char *host, const char *user,
 	}
 
 	return err;
+}
+
+static int int_value(const struct config *c, const struct keyword *k)
+{
+	return *(const int *)((const char *)c + k->field);
+}
+
+static const char *string_value(const struct config *c,
+				const struct keyword *k)
+{
+	return *(char *const *)((const char *)c + k->field);
+}
+
+/* The name of value @v among @ch, as -G shows it. */
+static const char *choice_name(const struct choices *ch, int v)
+{
+	for (size_t i = 0; i < CHOICES_MAX && ch->list[i].name; i++) {
+		if (ch->list[i].value == v)
+			return ch->list[i].name;
+	}
+
+	return UNKNOWN;
+}
+
+static void dump_files(FILE *f, const char *name,
+		       const struct config_files *files)
+{
+	fputs(name, f);
+
+	if (!files->n)
+		fputs(" none", f);
+
+	for (size_t i = 0; i < files->n; i++)
+		fprintf(f, " %s", files->path[i]);
+
+	fputc('\n', f);
+}
+
+static void dump_list(FILE *f, const char *name, const struct config_list *l)
+{
+	for (size_t i = 0; i < l->n; i++)
+		fprintf(f, "%s %s\n", name, l->item[i]);
+}
+
+static void dump_special(FILE *f, const char *name, const struct config *c,
+			 const struct keyword *k)
+{
+	switch (k->kind) {
+	case S_GLOBAL_KNOWN_HOSTS:
+		dump_files(f, name, &c->global_known_hosts);
+		break;
+	case S_IDENTITY_AGENT:
+		if (c->identity_agent_set)
+			fprintf(f, "%s %s\n", name, c->identity_agent ?
+				c->identity_agent : "none");
+		break;
+	case S_IDENTITY_FILE:
+		dump_list(f, name, &c->identities);
+		break;
+	case S_PORT:
+		fprintf(f, "%s %u\n", name, c->port);
+		break;
+	case S_PROXY_COMMAND:
+		if (c->proxy_command)
+			fprintf(f, "%s %s\n", name, c->proxy_command);
+		break;
+	case S_SEND_ENV:
+		dump_list(f, name, &c->send_env);
+		break;
+	case S_USER:
+		fprintf(f, "%s %s\n", name, c->user);
+		break;
+	case S_USER_KNOWN_HOSTS:
+		dump_files(f, name, &c->user_known_hosts);
+		break;
+	case S_HOST:
+	case S_NONE:
+		break;
+	}
+}
+
+static void dump_keyword(FILE *f, const char *name, const struct config *c,
+			 const struct keyword *k)
+{
+	switch (k->type) {
+	case T_CHOICE:
+		fprintf(f, "%s %s\n", name,
+			choice_name(k->choices, int_value(c, k)));
+		break;
+	case T_FIXED:
+		if (k->value)
+			fprintf(f, "%s %s\n", name, k->value);
+		break;
+	case T_FLAG:
+		fprintf(f, "%s %s\n", name, int_value(c, k) ? "yes" : "no");
+		break;
+	case T_NUMBER:
+		fprintf(f, "%s %d\n", name, int_value(c, k));
+		break;
+	case T_SECONDS:
+		if (int_value(c, k))
+			fprintf(f, "%s %d\n", name, int_value(c, k));
+		else
+			fprintf(f, "%s none\n", name);
+		break;
+	case T_SPECIAL:
+		dump_special(f, name, c, k);
+		break;
+	case T_STRING:
+		if (string_value(c, k))
+			fprintf(f, "%s %s\n", name, string_value(c, k));
+		break;
+	}
+}
+
+int config_dump(const struct config *c, const char *host, FILE *f)
+{
+	fprintf(f, "host %s\n", host);
+
+	for (size_t i = 0; i < ARRAY_SIZE(dump_order); i++) {
+		const struct keyword *k = find_keyword(dump_order[i]);
+
+		if (k)
+			dump_keyword(f, dump_order[i], c, k);
+	}
+
+	return fflush(f) || ferror(f) ? -EIO : 0;
 }

@@ -18,6 +18,9 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
+
+#include "util/log.h"
 
 #define CONFIG_FILES_MAX	4
 #define CONFIG_LINE_MAX		8192
@@ -45,6 +48,18 @@ enum config_strict {
 	CONFIG_STRICT_ASK,		/* about a new host key */
 	CONFIG_STRICT_YES,		/* refuse a new host key */
 	CONFIG_STRICT_ACCEPT_NEW,	/* add a new host key */
+};
+
+/* LogLevel, with the levels that -G names. */
+enum config_log {
+	CONFIG_LOG_QUIET,
+	CONFIG_LOG_FATAL,
+	CONFIG_LOG_ERROR,
+	CONFIG_LOG_INFO,
+	CONFIG_LOG_VERBOSE,
+	CONFIG_LOG_DEBUG1,
+	CONFIG_LOG_DEBUG2,
+	CONFIG_LOG_DEBUG3,
 };
 
 /* RequestTTY. */
@@ -75,17 +90,19 @@ struct config {
 	bool user_from_option;		/* -o, not a file: it is checked */
 	char *proxy_command;		/* NULL for "none" or until set */
 	bool proxy_command_set;
+	/* For -G: config_finish() leaves as written what -G prints so. */
+	bool as_written;
 	/* Numbers, yes or no (1, 0) and choices: CONFIG_UNSET until set. */
 	int connect_timeout;		/* seconds, 0 for none */
 	struct config_files user_known_hosts, global_known_hosts;
 	int strict;			/* an enum config_strict */
 	int hash_known_hosts;
-	int log_level;			/* an enum log_level */
+	int log_level;			/* an enum config_log */
 	struct config_list identities;	/* IdentityFile */
 	struct config_list send_env;	/* SendEnv patterns */
 	/* IdentityAgent: a socket, CONFIG_AGENT_FROM_ENV, NULL for none. */
 	char *identity_agent;
-	bool identity_agent_set;
+	bool identity_agent_set;	/* by a line, not by default */
 	int request_tty;		/* an enum config_tty */
 	int alive_interval;		/* seconds, 0 for none */
 	int alive_count_max;
@@ -96,6 +113,9 @@ struct config {
 
 void config_init(struct config *c);
 void config_free(struct config *c);
+
+/* What log.c shows at LogLevel @level, an enum config_log. */
+enum log_level config_log_level(int level);
 
 /* The name of keyword @i, in the order they are kept; NULL past them. */
 const char *config_keyword(size_t i);
@@ -126,12 +146,21 @@ int config_read(struct config *c, const char *path, const char *host,
  * IdentityFile CONFIG_DEFAULT_IDENTITY, IdentityAgent from the
  * environment, RequestTTY auto, no ServerAliveInterval, UpdateHostKeys
  * yes unless UserKnownHostsFile names other files than the user's
- * known_hosts, as OpenSSH decides. Expand %h and
- * %% in HostName, %h %n %p %r and %% in ProxyCommand, and a leading ~/
- * in file names. @host and @user are refused if they have
- * characters a shell treats apart, before they go into ProxyCommand.
+ * known_hosts. Expand %h and %% in HostName, %h %n %p %r and %% in
+ * ProxyCommand, and a leading ~/ in file names; but with as_written leave
+ * ProxyCommand, IdentityFile and GlobalKnownHostsFile as they are. @host,
+ * @user and a User of -o are refused if they have characters a shell
+ * treats apart, before they go into ProxyCommand.
  */
 int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login);
+
+/*
+ * Print @c, once finished as_written, to @f, for -G and the @host that the
+ * command line gave: a line for each keyword, lowercase, with its value,
+ * always in the same order. The fixed algorithms are given as macSSH uses
+ * them. -EIO if @f fails.
+ */
+int config_dump(const struct config *c, const char *host, FILE *f);
 
 #endif

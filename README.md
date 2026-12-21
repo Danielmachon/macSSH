@@ -19,7 +19,7 @@ the manual page, `man doc/macssh.1`, has every option and keyword.
 - Ciphers aes256-gcm@openssh.com and chacha20-poly1305@openssh.com
 - Strict key exchange, required, against the Terrapin attack
 - Key renewal, started by either side
-- Cryptography from OpenSSL 3.5, self-tested at every start
+- Cryptography from OpenSSL 3.5, self-tested before it connects
 
 ### Host keys
 
@@ -47,6 +47,7 @@ the manual page, `man doc/macssh.1`, has every option and keyword.
 - IPv4 and IPv6, trying each address of a host in turn
 - ProxyCommand
 - A configuration file in `ssh_config` syntax, with Host blocks
+- `-G` prints the configuration for a host, without connecting
 - One line on stderr for each connection says what protected it
 
 ### Not yet
@@ -55,7 +56,7 @@ the manual page, `man doc/macssh.1`, has every option and keyword.
 - Key files with a passphrase, and OpenSSH certificates
 - Port, agent and X11 forwarding, and jump hosts (`-J`)
 - sftp and scp, and connection sharing
-- Escape sequences (`~.`), `-G` and `ssh://` addresses
+- Escape sequences (`~.`) and `ssh://` addresses
 
 Classical algorithms, such as Ed25519, ECDSA, RSA and curve25519 alone,
 are left out on purpose.
@@ -90,7 +91,7 @@ More tests, for work on macSSH itself:
 
 ## Use
 
-    macssh [-qtTv] [-F file] [-l user] [-o option] [-p port] [--probe]
+    macssh [-GqtTv] [-F file] [-l user] [-o option] [-p port] [--probe]
            [user@]host [command]
 
 - Without a command you get a shell.
@@ -98,7 +99,7 @@ More tests, for work on macSSH itself:
   10.6 or newer), from ssh-agent or `~/.ssh/id_mldsa44_ed25519`. A key
   with a passphrase goes through ssh-agent (`ssh-add`).
 - The configuration is `~/.config/macssh/config`, not `~/.ssh/config`.
-- For git, set `GIT_SSH_COMMAND=macssh` and `GIT_SSH_VARIANT=ssh`.
+- For git, set `GIT_SSH_COMMAND=macssh`.
 - The exit status is the command's, 1 if the server is refused, and 255
   for other errors.
 
