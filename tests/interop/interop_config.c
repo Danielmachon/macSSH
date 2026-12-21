@@ -182,6 +182,8 @@ static void compare(const char *text, const char *const *args,
 TEST(host_block)
 {
 	static const char text[] =
+		"IgnoreUnknown UseKeychain,Gssapi*\n"
+		"UseKeychain yes\n"
 		"Host a\n"
 		"  HostName %h.example.org\n"
 		"  Port 2222\n"
@@ -203,6 +205,8 @@ TEST(host_block)
 
 	compare(text, (const char *const[]){ "a", NULL },
 		"hostname a.example.org");
+	compare(text, (const char *const[]){ "a", NULL },
+		"ignoreunknown UseKeychain,Gssapi*");
 	compare(text, (const char *const[]){ "b", NULL }, "host b");
 	compare(text, (const char *const[]){ "x@a", NULL }, "user x");
 }

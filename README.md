@@ -146,8 +146,8 @@ The configuration is `~/.config/macssh/config` (or `-F file`), in
 ProxyCommand, ConnectTimeout, UserKnownHostsFile, GlobalKnownHostsFile,
 StrictHostKeyChecking (ask, yes, accept-new), HashKnownHosts,
 UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent, SendEnv,
-RequestTTY, ServerAliveInterval and ServerAliveCountMax. Keywords that
-choose algorithms are refused.
+RequestTTY, ServerAliveInterval, ServerAliveCountMax and IgnoreUnknown.
+Keywords that choose algorithms are refused.
 
 The exit status is the remote command's; otherwise 1 when a server is
 refused before login, by what it offers or by its host key, and 255

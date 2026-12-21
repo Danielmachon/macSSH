@@ -177,6 +177,7 @@ static const struct keyword keywords[] = {
 	STRING("HostName", host_name),
 	SPECIAL("IdentityAgent", S_IDENTITY_AGENT),
 	SPECIAL("IdentityFile", S_IDENTITY_FILE),
+	STRING("IgnoreUnknown", ignore_unknown),
 	FIXED("KexAlgorithms", KEX_METHOD),
 	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
 	FIXED("MACs", NULL),
@@ -791,6 +792,15 @@ static int special(struct config *c, const struct keyword *k,
 	return -EINVAL;
 }
 
+static void say_ignored(const struct where *w, const char *keyword)
+{
+	if (w->file)
+		log_debug("%s:%lu: ignoring unknown keyword %s", w->file,
+			  w->line, keyword);
+	else
+		log_debug("-o: ignoring unknown keyword %s", keyword);
+}
+
 /*
  * One line, which may be changed. *@active says whether the lines apply
  * to the host, and a Host line changes it; @host is NULL for -o.
@@ -820,6 +830,14 @@ static int take_line(struct config *c, const struct where *w, char *s,
 		goto out;
 
 	k = find_keyword(argv[0]);
+
+	/* As OpenSSH: what IgnoreUnknown names, once it is set, is passed. */
+	if (!k && c->ignore_unknown &&
+	    match_list(c->ignore_unknown, argv[0], true) == MATCH_FOUND) {
+		say_ignored(w, argv[0]);
+		goto out;
+	}
+
 	if (!k) {
 		err = fail(c, w, "unknown keyword %s", argv[0]);
 		goto out;

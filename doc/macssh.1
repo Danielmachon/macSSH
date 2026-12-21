@@ -143,7 +143,9 @@ The syntax is that of
 blocks with patterns and
 .BR ! ,
 one keyword and its values a line, the first value counting.
-An unknown keyword is an error, with its file and line.
+An unknown keyword is an error, with its file and line, unless
+.B IgnoreUnknown
+names it.
 .TP
 .BI Host " pattern ..."
 The lines that follow apply to hosts that match.
@@ -229,6 +231,12 @@ Default
 .IR ~/.ssh/id_mldsa44_ed25519 .
 Files of other key types are passed over; a file with a passphrase is
 used through ssh-agent.
+.TP
+.BI IgnoreUnknown " pattern" , ...
+Unknown keywords that match one of the patterns, such as OpenSSH's
+that macssh lacks, are passed over, in the lines after this one.
+A keyword macssh has is never passed over, so the algorithm keywords
+are refused whatever it says.
 .TP
 .BI IdentityAgent " socket"
 The agent's socket:

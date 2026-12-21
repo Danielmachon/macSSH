@@ -626,6 +626,54 @@ TEST(log_levels)
 		CHECK_EQ(config_log_level(i), want[i]);
 }
 
+/* IgnoreUnknown passes over the unknown keywords it names after it. */
+TEST(ignore_unknown)
+{
+	static const struct {
+		const char *text, *msg;
+	} bad[] = {
+		/* Only what comes after it. */
+		{ "UseKeychain yes\nIgnoreUnknown UseKeychain\n",
+		  "cfg:1: unknown keyword UseKeychain" },
+		/* Never a keyword macSSH has, such as the algorithms. */
+		{ "IgnoreUnknown *\nCiphers aes128-ctr\n",
+		  "cfg:2: Ciphers: macSSH's algorithms are fixed" },
+		{ "IgnoreUnknown *\nPort x\n", "cfg:2: Port must be" },
+		{ "IgnoreUnknown *,!Bogus\nBogus 1\n",
+		  "cfg:2: unknown keyword Bogus" },
+		/* The first one counts, and only where it applies. */
+		{ "IgnoreUnknown A\nIgnoreUnknown B\nB 1\n",
+		  "cfg:3: unknown keyword B" },
+		{ "Host other\nIgnoreUnknown X\nHost *\nX 1\n",
+		  "cfg:4: unknown keyword X" },
+		{ "IgnoreUnknown\n", "IgnoreUnknown needs an argument" },
+	};
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "IgnoreUnknown UseKeychain,GSSAPI*\n"
+		  "UseKeychain yes\ngssapiauthentication no\n"
+		  "GSSAPIDelegateCredentials no extra words\n"
+		  "Host other\nUseKeychain\nHost *\n"
+		  "Port " XSTR(TEST_PORT) "\n", "h", 0, NULL);
+	CHECK_EQ(c.port, TEST_PORT);
+	CHECK(!strcmp(c.ignore_unknown, "UseKeychain,GSSAPI*"));
+	config_free(&c);
+
+	/* From -o, for the files after. */
+	config_init(&c);
+	option(&c, "IgnoreUnknown=usekeychain", 0, NULL);
+	option(&c, "UseKeyChain yes", 0, NULL);
+	parse(&c, "USEKEYCHAIN no\n", "h", 0, NULL);
+	config_free(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		config_init(&c);
+		parse(&c, bad[i].text, "h", -EINVAL, bad[i].msg);
+		config_free(&c);
+	}
+}
+
 /* -G's lines, in OpenSSH's order and words, for a finished config. */
 TEST(dump)
 {
@@ -887,6 +935,7 @@ int main(void)
 	RUN(session);
 	RUN(dump);
 	RUN(log_levels);
+	RUN(ignore_unknown);
 
 	return test_result();
 }

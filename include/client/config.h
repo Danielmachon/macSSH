@@ -105,6 +105,7 @@ struct config {
 	int alive_interval;		/* seconds, 0 for none */
 	int alive_count_max;
 	int update_host_keys;
+	char *ignore_unknown;		/* IgnoreUnknown's patterns */
 	/* What is wrong, and where, after -EINVAL. */
 	char err[CONFIG_ERR_MAX];
 };
