@@ -6,7 +6,8 @@
  * argument itself, one action per line:
  *
  *	line TEXT	send TEXT and CR LF
- *	version		send our identification line
+ *	version [HEX]	send our identification line, or the one with
+ *			these bytes, which the key exchange then uses
  *	raw HEX		send these bytes
  *	packet HEX	send a plain packet with this payload
  *	flip N		flip bit N (0 is the top bit of the first byte)
@@ -578,6 +579,21 @@ static void set_host_key(struct peer *pr, const char *arg)
 	buf_free(&priv);
 }
 
+/* An identification line of our own, @arg in hex, if not empty. */
+static void set_version(struct peer *pr, const char *arg)
+{
+	struct buf line;
+
+	if (!*arg)
+		return;
+
+	buf_init(&line, VERSION_LINE_MAX);
+	parse_hex(pr, arg, &line);
+	memcpy(pr->v.local, line.data, line.len);
+	pr->v.local[line.len] = '\0';
+	buf_free(&line);
+}
+
 /* Run one script line, @s, which is changed. */
 static void run_action(struct peer *pr, char *s)
 {
@@ -595,6 +611,8 @@ static void run_action(struct peer *pr, char *s)
 
 		flush(pr);
 	} else if (!strcmp(s, "version")) {
+		set_version(pr, arg);
+
 		if (version_put(&pr->v, &pr->send))
 			die(2, pr, "version_put failed");
 

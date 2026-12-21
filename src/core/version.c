@@ -52,24 +52,35 @@ static bool equals(const uint8_t *p, size_t n, const char *s)
 
 /*
  * Check the peer's identification line @s of @n bytes, without the
- * line end. Like OpenSSH, accept a minus sign in the softwareversion,
- * which some servers send, and 1.99, which RFC 4253 section 5.1 says
- * means 2.0.
+ * line end. RFC 4253 section 4.2 wants printable US-ASCII without
+ * blanks in the protoversion and the softwareversion, which end at the
+ * first space; the comments after it may hold anything but NUL, which
+ * the line never holds, and a CR, which only ends a line: one CR, where
+ * OpenSSH (kex.c) takes several. Like OpenSSH, accept a minus sign in the
+ * softwareversion, which some servers send, and 1.99, which section
+ * 5.1 says means 2.0.
  */
 static int parse_ident(struct version *v, const uint8_t *s, size_t n)
 {
-	const uint8_t *proto = s + strlen(IDENT_PREFIX), *dash, *sw;
+	const uint8_t *proto = s + strlen(IDENT_PREFIX), *end, *dash, *sw;
 	size_t proto_len, sw_len;
 
 	if (n > VERSION_LINE_MAX)
 		return -EMSGSIZE;
 
-	for (size_t i = 0; i < n; i++) {
-		if (s[i] < ' ' || s[i] > '~')
+	if (memchr(s, '\r', n))
+		return -EBADMSG;
+
+	end = memchr(s, ' ', n);
+	if (!end)
+		end = s + n;
+
+	for (const uint8_t *p = s; p < end; p++) {
+		if (*p <= ' ' || *p > '~')
 			return -EBADMSG;
 	}
 
-	dash = memchr(proto, '-', s + n - proto);
+	dash = memchr(proto, '-', end - proto);
 	if (!dash)
 		return -EBADMSG;
 
@@ -79,9 +90,7 @@ static int parse_ident(struct version *v, const uint8_t *s, size_t n)
 		return -EPROTONOSUPPORT;
 
 	sw = dash + 1;
-	for (sw_len = 0; sw + sw_len < s + n && sw[sw_len] != ' '; sw_len++)
-		;
-
+	sw_len = end - sw;
 	if (!sw_len)
 		return -EBADMSG;
 

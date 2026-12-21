@@ -109,6 +109,13 @@ TEST(accepted)
 		/* A minus sign in the softwareversion: Apache MINA. */
 		{ "SSH-2.0-SSHD-CORE-2.9.2\r\n", "SSH-2.0-SSHD-CORE-2.9.2" },
 		{ "SSH-2.0-x \r\n", "SSH-2.0-x " },
+		/* The last printable byte, in the softwareversion. */
+		{ "SSH-2.0-a~b\r\n", "SSH-2.0-a~b" },
+		/* Comments of any bytes but NUL and CR, kept as they are. */
+		{ "SSH-2.0-x S\xc3\xb8ren\r\n", "SSH-2.0-x S\xc3\xb8ren" },
+		{ "SSH-2.0-x a\tb\x01\x7f\x1b[31m\xff\r\n",
+		  "SSH-2.0-x a\tb\x01\x7f\x1b[31m\xff" },
+		{ "SSH-2.0-x  two-spaced -x\n", "SSH-2.0-x  two-spaced -x" },
 		/* Lines before it, which may hold anything but NUL. */
 		{ "hello\r\n\r\n\nSSH is not SSH-\r\nSSH\n\x01\xff\t\r x\r\n"
 		  "SSH-2.0-y\r\n", "SSH-2.0-y" },
@@ -148,6 +155,13 @@ TEST(refused)
 		{ "SSH-2.0-a\r\r\n", -EBADMSG },
 		{ "SSH-2.0-\x7f\r\n", -EBADMSG },
 		{ "SSH-2.0-\xc3\xa9\r\n", -EBADMSG },
+		/* The same in the protoversion; a CR in the comments. */
+		{ "SSH-2.\x7f-x\r\n", -EBADMSG },
+		{ "SSH-\t2.0-x\r\n", -EBADMSG },
+		{ "SSH-2.0-x a\rb\r\n", -EBADMSG },
+		{ "SSH-2.0-x a\r\r\n", -EBADMSG },
+		/* A minus sign only in the comments: no softwareversion. */
+		{ "SSH-2.0 a-b\r\n", -EBADMSG },
 	};
 	struct version v;
 
@@ -160,8 +174,10 @@ TEST(refused)
 			fprintf(stderr, "case %zu: %d\n", i, ret);
 	}
 
-	/* NUL, in the line or before it. */
+	/* NUL, in the line, its comments, or before it. */
 	CHECK_EQ(feed(&v, "SSH-2.0-a\0\r\n", 12, &(size_t){ 0 }), -EBADMSG);
+	CHECK_EQ(feed(&v, "SSH-2.0-a b\0\r\n", 14, &(size_t){ 0 }),
+		 -EBADMSG);
 	CHECK_EQ(feed(&v, "x\0\nSSH-2.0-a\r\n", 14, &(size_t){ 0 }),
 		 -EBADMSG);
 }

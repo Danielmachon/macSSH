@@ -700,6 +700,29 @@ TEST(replies)
 	done(&r);
 }
 
+/*
+ * A server's identification with UTF-8 and control bytes in its
+ * comments is taken, and kept as it is for the exchange hash; in the
+ * softwareversion it is refused.
+ */
+TEST(comments)
+{
+	static const char line[] = "SSH-2.0-peer S\xc3\xb8\t\x01\x7f\x1b[m";
+	struct run r;
+
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, "version 5353482d322e302d70656572 20 53c3b8 09 01 7f 1b5b6d\n"
+		"expect-version\nhostkey " SEED_HEX "\nkex\nsleep 1000\n",
+	    NULL, false);
+	CHECK_EQ(r.err, 0);
+	CHECK(!strcmp(r.c.v.peer, line));
+	done(&r);
+	run(&r, "version 5353482d322e302d70c3b8 20 78\nsleep 1000\n", NULL,
+	    false);
+	CHECK_EQ(r.err, -EBADMSG);
+	done(&r);
+}
+
 TEST(early_message)
 {
 	struct run r;
@@ -1082,6 +1105,7 @@ int main(int argc, char **argv)
 	RUN(unimplemented);
 	RUN(keepalive);
 	RUN(replies);
+	RUN(comments);
 	RUN(early_message);
 	RUN(timeout);
 	RUN(bad_name);
