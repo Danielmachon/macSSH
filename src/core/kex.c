@@ -582,9 +582,17 @@ int kex_recv(struct kex *k, const uint8_t *payload, size_t len)
 			return recv_ext_info(k, payload, len);
 		break;
 	}
-	/* Other key exchange messages are never the peer's to send. */
-	if (type >= SSH_MSG_KEXINIT && type < SSH_MSG_USERAUTH_REQUEST)
-		return kex_fail(k, -EPROTO, KEX_OK);
+	/*
+	 * Other numbers of the exchange: never in the first, which strict
+	 * KEX keeps to its messages, nor the method's that is not the
+	 * peer's to send. Later the others are unrecognized: the caller
+	 * answers them with UNIMPLEMENTED (RFC 4253 sections 7.1, 11.4).
+	 */
+	if (type >= SSH_MSG_KEXINIT && type < SSH_MSG_USERAUTH_REQUEST) {
+		if (!k->done || type == SSH_MSG_KEX_HYBRID_INIT)
+			return kex_fail(k, -EPROTO, KEX_OK);
+		return KEX_PASS;
+	}
 	/*
 	 * Between its KEXINIT and NEWKEYS, only generic transport messages
 	 * (RFC 4253 section 7.1).

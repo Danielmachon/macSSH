@@ -769,12 +769,15 @@ static void up_to_reply(struct conn *c)
 	CHECK_EQ(c->k.state, KEX_HYBRID);
 }
 
-/* Messages out of place end the exchange. */
+/*
+ * Messages out of place end the exchange. Numbers of its range it does
+ * not know do too in the first exchange; later they are passed on, to
+ * be answered with UNIMPLEMENTED.
+ */
 TEST(order)
 {
-	static const uint8_t bad_any[] = {
-		SSH_MSG_KEX_HYBRID_INIT, 22, 29, 32, 49,
-	};
+	static const uint8_t bad_any[] = { SSH_MSG_KEX_HYBRID_INIT };
+	static const uint8_t unknown[] = { 22, 29, 32, 49 };
 	static const uint8_t bad_in_kex[] = {
 		SSH_MSG_SERVICE_REQUEST, SSH_MSG_SERVICE_ACCEPT,
 		SSH_MSG_USERAUTH_REQUEST, SSH_MSG_USERAUTH_SUCCESS,
@@ -794,6 +797,21 @@ TEST(order)
 		CHECK_EQ(first_kex(&c), 0);
 		msg[0] = bad_any[i];
 		CHECK_EQ(kex_recv(&c.k, msg, 2), -EPROTO);
+		conn_free(&c);
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(unknown); i++) {
+		conn_init(&c, NULL);
+		up_to_reply(&c);
+		msg[0] = unknown[i];
+		CHECK_EQ(kex_recv(&c.k, msg, 2), -EPROTO);
+		conn_free(&c);
+		conn_init(&c, NULL);
+		CHECK_EQ(first_kex(&c), 0);
+		CHECK_EQ(kex_recv(&c.k, msg, 2), KEX_PASS);
+		/* In a rekey too (RFC 4253 section 7.1). */
+		CHECK_EQ(kex_rekey(&c.k), 0);
+		CHECK_EQ(kex_recv(&c.k, msg, 2), KEX_PASS);
+		CHECK(kex_busy(&c.k) && !c.k.err);
 		conn_free(&c);
 	}
 	for (size_t i = 0; i < ARRAY_SIZE(bad_in_kex); i++) {
