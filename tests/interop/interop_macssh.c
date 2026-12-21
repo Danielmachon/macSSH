@@ -960,6 +960,56 @@ TEST(terminal)
 }
 
 /*
+ * The server's pty takes our terminal's size in characters and in
+ * pixels, at the start and after a resize, as TIOCGWINSZ gives it.
+ */
+TEST(pixels)
+{
+	struct winsize ws = {
+		.ws_row = 24, .ws_col = 80, .ws_xpixel = 640, .ws_ypixel = 384,
+	};
+	char log[PATH_SIZE];
+	const char *p = proxy("pixels", NULL, log);
+	int master, slave, status = 0;
+	char *argv[ARGS_MAX];
+	pid_t pid;
+
+	make_argv(argv, (const char *const[]){ "-q", "-o", p, "-o", identity,
+		  "-t", HOST, "python3 -c 'import fcntl, struct, sys, termios\n"
+		  "def size():\n"
+		  "    w = fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8))\n"
+		  "    print(\"size=%d,%d,%d,%d\" % struct.unpack(\"4H\", w),"
+		  " flush=True)\n"
+		  "size()\nsys.stdin.readline()\nsize()'", NULL });
+	CHECK_EQ(openpty(&master, &slave, NULL, NULL, &ws), 0);
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+	if (!pid) {
+		close(master);
+		if (login_tty(slave))
+			_exit(EXIT_FAILURE);
+		signal(SIGPIPE, SIG_DFL);
+		execve(macssh_path, argv, envp);
+		_exit(EXIT_FAILURE);
+	}
+	close(slave);
+	CHECK(shown(master, pid, "size=24,80,640,384", NULL));
+	ws = (struct winsize){ 30, 100, 1000, 600 };
+	CHECK_EQ(ioctl(master, TIOCSWINSZ, &ws), 0);
+	/* The resize goes before what is typed after it. */
+	usleep(POLL_MS * 1000);
+	CHECK_EQ(write(master, "\n", 1), 1);
+	CHECK(shown(master, pid, "size=30,100,1000,600", NULL));
+	if (!shown(master, pid, NULL, &status)) {
+		kill(pid, SIGKILL);
+		waitpid(pid, &status, 0);
+	}
+	CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
+	close(master);
+}
+
+/*
  * The terminal resized all the time while sshd renews keys every 32
  * KiB: window-change, sent during an exchange, must wait for its end
  * (RFC 4253 section 7.1), or sshd ends the connection.
@@ -1247,6 +1297,7 @@ int main(int argc, char **argv)
 	RUN(keepalive);
 	RUN(update_host_keys);
 	RUN(terminal);
+	RUN(pixels);
 	RUN(resize_rekey);
 	RUN(descriptors);
 	RUN(reader_gone);

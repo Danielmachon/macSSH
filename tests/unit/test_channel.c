@@ -175,6 +175,8 @@ static bool string_is(struct rd *r, const char *want)
 TEST(requests)
 {
 	static const uint8_t modes[] = { 0x35, 0, 0, 0, 1, 0 };
+	static const struct channel_winsize ws = { 80, 24, 640, 384 };
+	static const struct channel_winsize ws2 = { 100, 30, 0x12345678, 7 };
 	struct side s;
 	struct buf b;
 	struct rd r;
@@ -182,10 +184,10 @@ TEST(requests)
 	bool want;
 
 	opened(&s);
-	CHECK_EQ(channel_pty(&s.ch, "xterm", 80, 24, modes, sizeof(modes)), 0);
+	CHECK_EQ(channel_pty(&s.ch, "xterm", &ws, modes, sizeof(modes)), 0);
 	CHECK_EQ(channel_env(&s.ch, "GIT_PROTOCOL", "version=2"), 0);
 	CHECK_EQ(channel_exec(&s.ch, "git-upload-pack 'r'"), 0);
-	CHECK_EQ(channel_window_change(&s.ch, 100, 30), 0);
+	CHECK_EQ(channel_window_change(&s.ch, &ws2), 0);
 	CHECK_EQ(s.ch.replies_due, 3);
 
 	r = check_sent(&s, &b, SSH_MSG_CHANNEL_REQUEST);
@@ -194,8 +196,8 @@ TEST(requests)
 	CHECK(string_is(&r, "xterm"));
 	CHECK(!rd_u32(&r, &v) && v == 80);
 	CHECK(!rd_u32(&r, &v) && v == 24);
-	CHECK(!rd_u32(&r, &v) && v == 0);
-	CHECK(!rd_u32(&r, &v) && v == 0);
+	CHECK(!rd_u32(&r, &v) && v == 640);
+	CHECK(!rd_u32(&r, &v) && v == 384);
 	{
 		const uint8_t *m;
 		size_t n;
@@ -221,6 +223,11 @@ TEST(requests)
 	r = check_sent(&s, &b, SSH_MSG_CHANNEL_REQUEST);
 	CHECK(string_is(&r, "window-change"));
 	CHECK(!rd_bool(&r, &want) && !want);
+	CHECK(!rd_u32(&r, &v) && v == 100);
+	CHECK(!rd_u32(&r, &v) && v == 30);
+	CHECK(!rd_u32(&r, &v) && v == 0x12345678);
+	CHECK(!rd_u32(&r, &v) && v == 7);
+	CHECK_EQ(rd_end(&r), 0);
 	buf_free(&b);
 
 	/* The replies, in order. */
@@ -415,6 +422,7 @@ TEST(exit_and_close)
 
 TEST(opening)
 {
+	static const struct channel_winsize ws = { 1, 1, 0, 0 };
 	struct side s;
 	struct buf b;
 	struct rd r;
@@ -486,7 +494,7 @@ TEST(opening)
 	opened(&s);
 	drain(&s);
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_SUCCESS), -EPROTO);
-	CHECK_EQ(channel_window_change(&s.ch, 1, 1), -EPROTO);
+	CHECK_EQ(channel_window_change(&s.ch, &ws), -EPROTO);
 	CHECK_EQ(channel_room(&s.ch), 0);
 	CHECK_EQ(sent(&s, &b), -1);
 	teardown(&s);

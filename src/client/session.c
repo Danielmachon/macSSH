@@ -114,6 +114,21 @@ static int send_env(struct run *r)
 	return err;
 }
 
+/* The size of the terminal @fd, in characters and pixels: 0, or -errno. */
+static int term_size(int fd, struct channel_winsize *cs)
+{
+	struct winsize ws;
+
+	if (ioctl(fd, TIOCGWINSZ, &ws))
+		return -errno;
+	cs->cols = ws.ws_col;
+	cs->rows = ws.ws_row;
+	cs->width = ws.ws_xpixel;
+	cs->height = ws.ws_ypixel;
+
+	return 0;
+}
+
 /* The channel is open: a pty, the variables, the command. */
 static int start(struct run *r)
 {
@@ -123,19 +138,18 @@ static int start(struct run *r)
 	r->start_due = false;
 	if (o->tty) {
 		uint8_t modes[TTYMODES_MAX];
-		struct winsize ws = { 0 };
+		struct channel_winsize ws;
 		struct termios t;
 		const char *term = getenv("TERM");
 		size_t n = 0;
 
-		if (ioctl(o->in, TIOCGWINSZ, &ws))
+		if (term_size(o->in, &ws))
 			memset(&ws, 0, sizeof(ws));
 		if (!tty_modes(o->in, &t))
 			n = ttymodes_encode(&t, modes);
 		else
 			modes[n++] = 0;
-		err = channel_pty(&r->ch, term ? term : "", ws.ws_col,
-				  ws.ws_row, modes, n);
+		err = channel_pty(&r->ch, term ? term : "", &ws, modes, n);
 		r->requests[r->n_requests++] = REQ_PTY;
 	}
 	if (!err)
@@ -290,14 +304,14 @@ static int read_in(struct run *r)
 
 static int window_changed(struct run *r)
 {
-	struct winsize ws;
+	struct channel_winsize ws;
 
 	tty_winch_clear();
 	if (!r->o->tty || !r->started || r->ch.state != CHANNEL_OPEN ||
-	    ioctl(r->o->in, TIOCGWINSZ, &ws))
+	    term_size(r->o->in, &ws))
 		return 0;
 
-	return channel_window_change(&r->ch, ws.ws_col, ws.ws_row);
+	return channel_window_change(&r->ch, &ws);
 }
 
 /* Our side of the session, between messages. */

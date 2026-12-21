@@ -102,8 +102,24 @@ static int put_request(struct channel *ch, struct buf *b, const char *name,
 	return err;
 }
 
-int channel_pty(struct channel *ch, const char *term, uint32_t cols,
-		uint32_t rows, const uint8_t *modes, size_t modes_len)
+/* The size, as pty-req and window-change carry it. */
+static int put_size(struct buf *b, const struct channel_winsize *ws)
+{
+	int err = buf_put_u32(b, ws->cols);
+
+	if (!err)
+		err = buf_put_u32(b, ws->rows);
+	if (!err)
+		err = buf_put_u32(b, ws->width);
+	if (!err)
+		err = buf_put_u32(b, ws->height);
+
+	return err;
+}
+
+int channel_pty(struct channel *ch, const char *term,
+		const struct channel_winsize *ws, const uint8_t *modes,
+		size_t modes_len)
 {
 	struct buf b;
 	int err;
@@ -115,14 +131,7 @@ int channel_pty(struct channel *ch, const char *term, uint32_t cols,
 	if (!err)
 		err = buf_put_cstring(&b, term);
 	if (!err)
-		err = buf_put_u32(&b, cols);
-	if (!err)
-		err = buf_put_u32(&b, rows);
-	/* Sizes in pixels are not known. */
-	if (!err)
-		err = buf_put_u32(&b, 0);
-	if (!err)
-		err = buf_put_u32(&b, 0);
+		err = put_size(&b, ws);
 	if (!err)
 		err = buf_put_string(&b, modes, modes_len);
 
@@ -172,7 +181,8 @@ int channel_shell(struct channel *ch)
 	return send_buf(ch, &b, put_request(ch, &b, "shell", true));
 }
 
-int channel_window_change(struct channel *ch, uint32_t cols, uint32_t rows)
+int channel_window_change(struct channel *ch,
+			  const struct channel_winsize *ws)
 {
 	struct buf b;
 	int err;
@@ -182,13 +192,7 @@ int channel_window_change(struct channel *ch, uint32_t cols, uint32_t rows)
 	buf_init(&b, PACKET_PAYLOAD_MAX);
 	err = put_request(ch, &b, "window-change", false);
 	if (!err)
-		err = buf_put_u32(&b, cols);
-	if (!err)
-		err = buf_put_u32(&b, rows);
-	if (!err)
-		err = buf_put_u32(&b, 0);
-	if (!err)
-		err = buf_put_u32(&b, 0);
+		err = put_size(&b, ws);
 
 	return send_buf(ch, &b, err);
 }

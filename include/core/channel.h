@@ -24,6 +24,11 @@
 /* Longer texts from the server are cut. */
 #define CHANNEL_TEXT_MAX	256
 
+/* A terminal's size in characters, and in pixels, 0 if not known. */
+struct channel_winsize {
+	uint32_t cols, rows, width, height;
+};
+
 enum channel_event {
 	CHANNEL_WAIT,
 	CHANNEL_OPENED,
@@ -81,12 +86,14 @@ int channel_recv(struct channel *ch, const uint8_t *pl, size_t len);
  * a pty with @term, its size and its terminal @modes (RFC 4254 section
  * 8), a variable, a command, or a shell.
  */
-int channel_pty(struct channel *ch, const char *term, uint32_t cols,
-		uint32_t rows, const uint8_t *modes, size_t modes_len);
+int channel_pty(struct channel *ch, const char *term,
+		const struct channel_winsize *ws, const uint8_t *modes,
+		size_t modes_len);
 int channel_env(struct channel *ch, const char *name, const char *value);
 int channel_exec(struct channel *ch, const char *command);
 int channel_shell(struct channel *ch);
-int channel_window_change(struct channel *ch, uint32_t cols, uint32_t rows);
+int channel_window_change(struct channel *ch,
+			  const struct channel_winsize *ws);
 
 /* How much data may be sent now: 0 when the window is shut. */
 size_t channel_room(const struct channel *ch);
