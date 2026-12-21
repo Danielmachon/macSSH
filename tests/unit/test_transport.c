@@ -20,11 +20,15 @@
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "transport/transport.h"
 #include "util/mem.h"
 #include "../../src/transport/internal.h"
 
 #define NO_CLOSE	SIZE_MAX
+
+/* Where the tests' files go. */
+static char dir[TEST_DIR_MAX];
 
 struct fixture;
 
@@ -913,13 +917,13 @@ static struct transport *command(const char *cmd)
 TEST(command_transport)
 {
 	struct transport *t;
-	char buf[256], *line, path[64], cmd[160];
+	char buf[256], *line, path[TEST_DIR_MAX + 8], cmd[2 * TEST_DIR_MAX];
 	unsigned long long ignored = ~0ULL;
 	uint64_t t0;
 	pid_t pid;
 	FILE *f;
 
-	snprintf(path, sizeof(path), "/tmp/test_transport.%d", (int)getpid());
+	snprintf(path, sizeof(path), "%s/out", dir);
 
 	CHECK_EQ(transport_command_new(&t, ""), -EINVAL);
 	CHECK(!t);
@@ -1008,6 +1012,7 @@ int main(void)
 {
 	/* A write to a closed pipe must be an error, not a signal. */
 	signal(SIGPIPE, SIG_IGN);
+	test_tmpdir(dir, sizeof(dir), "test_transport");
 	RUN(memory_pair);
 	RUN(memory_limits);
 	RUN(fd_transport);

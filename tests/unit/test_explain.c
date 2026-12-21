@@ -5,14 +5,15 @@
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "client/explain.h"
 #include "client/hostkey.h"
 #include "core/ssh.h"
 #include "util/log.h"
 #include "util/mem.h"
 
-#define DIR_SIZE	64
-#define PATH_SIZE	128
+#define DIR_SIZE	TEST_DIR_MAX
+#define PATH_SIZE	(DIR_SIZE + 32)
 #define SAID_MAX	8192
 #define COOKIE_LEN	16
 #define TIMEOUT		5
@@ -387,10 +388,8 @@ TEST(verdict)
 
 int main(void)
 {
-	char cmd[DIR_SIZE + 16];
-
-	strcpy(dir, "/tmp/test_explain.XXXXXX");
-	if (crypto_init() || !mkdtemp(dir))
+	test_tmpdir(dir, sizeof(dir), "test_explain");
+	if (crypto_init())
 		return EXIT_FAILURE;
 	snprintf(known, sizeof(known), "%s/known_hosts", dir);
 	RUN(no_method);
@@ -402,8 +401,6 @@ int main(void)
 	RUN(errors);
 	RUN(verdict);
 	crypto_exit();
-	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-	CHECK_EQ(system(cmd), 0);
 
 	return test_result();
 }

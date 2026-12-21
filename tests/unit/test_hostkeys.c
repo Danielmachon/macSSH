@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "client/config.h"
 #include "client/conn.h"
 #include "client/hostkey.h"
@@ -21,11 +22,10 @@
 
 #define HOST		"example.com"
 #define KEYS		3
-#define DIR_SIZE	64
+#define DIR_SIZE	TEST_DIR_MAX
 #define PATH_SIZE	(DIR_SIZE + 32)
 #define TEXT_MAX	16384
 #define MSG_MAX		(64 * 1024)
-#define CMD_SIZE	(DIR_SIZE + 16)
 #define OPT_SIZE	(2 * PATH_SIZE + 32)
 
 static char dir[DIR_SIZE], known[PATH_SIZE], known2[PATH_SIZE];
@@ -408,12 +408,11 @@ TEST(remove)
 int main(void)
 {
 	uint8_t seed[CRYPTO_SIG_PRIV_LEN];
-	char cmd[CMD_SIZE];
 
 	/* The warnings bad proofs give are expected. */
 	log_set_level(LOG_ERR);
-	strcpy(dir, "/tmp/test_hostkeys.XXXXXX");
-	if (crypto_init() || !mkdtemp(dir))
+	test_tmpdir(dir, sizeof(dir), "test_hostkeys");
+	if (crypto_init())
 		return EXIT_FAILURE;
 	snprintf(known, sizeof(known), "%s/known_hosts", dir);
 	snprintf(known2, sizeof(known2), "%s/known_hosts2", dir);
@@ -434,8 +433,6 @@ int main(void)
 	for (int i = 0; i < KEYS; i++)
 		crypto_sig_key_free(priv[i]);
 	crypto_exit();
-	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-	CHECK_EQ(system(cmd), 0);
 
 	return test_result();
 }

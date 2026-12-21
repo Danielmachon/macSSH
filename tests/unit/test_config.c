@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "client/config.h"
 #include "util/log.h"
 #include "util/mem.h"
@@ -21,9 +22,8 @@
 #define GROUP_WRITE	0664
 #define WORLD_WRITE	0646
 #define DIR_MODE	0700
-#define PATH_SIZE	256
-#define DIR_SIZE	64
-#define CMD_SIZE	(DIR_SIZE + 16)
+#define DIR_SIZE	TEST_DIR_MAX
+#define PATH_SIZE	(DIR_SIZE + 64)
 
 /* Parse @text for @host, expecting @want; on error, err must have @msg. */
 static void parse(struct config *c, const char *text, const char *host,
@@ -729,13 +729,7 @@ TEST(session)
 
 int main(void)
 {
-	char cmd[CMD_SIZE];
-
-	strcpy(dir, "/tmp/test_config.XXXXXX");
-	if (!mkdtemp(dir)) {
-		fprintf(stderr, "cannot make a directory\n");
-		return EXIT_FAILURE;
-	}
+	test_tmpdir(dir, sizeof(dir), "test_config");
 	RUN(forms);
 	RUN(first_wins);
 	RUN(numbers);
@@ -756,8 +750,6 @@ int main(void)
 	RUN(not_options);
 	RUN(read);
 	RUN(session);
-	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-	CHECK_EQ(system(cmd), 0);
 
 	return test_result();
 }

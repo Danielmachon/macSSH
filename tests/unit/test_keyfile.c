@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "client/hostkey.h"
 #include "client/keyfile.h"
 #include "util/base64.h"
@@ -152,7 +153,7 @@ static const char enc_key[] =
 #define TEXT_MAX	16384
 #define BLOB_MAX	8192
 
-static char dir[64];
+static char dir[TEST_DIR_MAX];
 
 /* The decoded contents of plain_key. */
 static uint8_t plain_blob[BLOB_MAX];
@@ -458,10 +459,8 @@ TEST(read)
 
 int main(void)
 {
-	char cmd[96];
-
-	strcpy(dir, "/tmp/test_keyfile.XXXXXX");
-	if (crypto_init() || !mkdtemp(dir))
+	test_tmpdir(dir, sizeof(dir), "test_keyfile");
+	if (crypto_init())
 		return EXIT_FAILURE;
 	decode_plain();
 	RUN(openssh_key);
@@ -471,8 +470,6 @@ int main(void)
 	RUN(private_part);
 	RUN(read);
 	crypto_exit();
-	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-	CHECK_EQ(system(cmd), 0);
 
 	return test_result();
 }

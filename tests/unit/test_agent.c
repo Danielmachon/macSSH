@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "client/agent.h"
 #include "client/hostkey.h"
 #include "core/kex.h"
@@ -21,7 +22,7 @@
 #define STEPS_MAX	4
 #define MSG_MAX		(512 * 1024)
 
-static char dir[64], sock_path[128];
+static char dir[TEST_DIR_MAX], sock_path[TEST_DIR_MAX + 16];
 static uint8_t pub_a[CRYPTO_SIG_PUB_LEN], pub_b[CRYPTO_SIG_PUB_LEN];
 
 /* What the fake agent must get, if anything, and what it sends back. */
@@ -112,7 +113,8 @@ static pid_t start(struct agent *a, const struct script *s)
 	int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
 	pid_t pid;
 
-	strcpy(addr.sun_path, sock_path);
+	/* main() made sure it fits. */
+	memcpy(addr.sun_path, sock_path, strlen(sock_path) + 1);
 	unlink(sock_path);
 	CHECK(lfd >= 0);
 	CHECK_EQ(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)), 0);
@@ -425,8 +427,9 @@ TEST(open)
 	struct agent a;
 	int fd = next_fd();
 
-	/* Nothing is left open. */
-	snprintf(path, sizeof(path), "%s/none", dir);
+	/* Nothing is left open. A socket's name is short: so is dir. */
+	CHECK((size_t)snprintf(path, sizeof(path), "%s/none", dir) <
+	      sizeof(path));
 	CHECK_EQ(agent_open(&a, path), -ENOENT);
 	CHECK_EQ(a.fd, -1);
 	CHECK_EQ(next_fd(), fd);
@@ -443,21 +446,25 @@ TEST(open)
 
 int main(void)
 {
-	char cmd[96];
+	struct sockaddr_un addr;
 
 	signal(SIGPIPE, SIG_IGN);
-	strcpy(dir, "/tmp/test_agent.XXXXXX");
-	if (crypto_init() || !mkdtemp(dir))
-		return EXIT_FAILURE;
+	test_tmpdir(dir, sizeof(dir), "test_agent");
 	snprintf(sock_path, sizeof(sock_path), "%s/agent.sock", dir);
+	/* AF_UNIX takes short names only. */
+	if (strlen(sock_path) >= sizeof(addr.sun_path)) {
+		fprintf(stderr, "%s is too long for a socket's name: set "
+			"TMPDIR shorter\n", sock_path);
+		return EXIT_FAILURE;
+	}
+	if (crypto_init())
+		return EXIT_FAILURE;
 	memset(pub_a, 0xa, sizeof(pub_a));
 	memset(pub_b, 0xb, sizeof(pub_b));
 	RUN(keys);
 	RUN(sign);
 	RUN(open);
 	crypto_exit();
-	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-	CHECK_EQ(system(cmd), 0);
 
 	return test_result();
 }

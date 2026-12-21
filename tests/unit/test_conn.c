@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "client/conn.h"
 #include "client/explain.h"
 #include "client/hostkey.h"
@@ -30,7 +31,8 @@
 #define KEXED		"version\nexpect-version\nhostkey " SEED_HEX \
 			"\nkex\nsleep 2000\n"
 
-static char peer_path[4096], dir[64], user_file[160], ssh_dir[80];
+static char peer_path[4096], dir[TEST_DIR_MAX];
+static char user_file[TEST_DIR_MAX + 32], ssh_dir[TEST_DIR_MAX + 8];
 static uint8_t pub[CRYPTO_SIG_PUB_LEN], other[CRYPTO_SIG_PUB_LEN];
 static char fp[HOSTKEY_FP_SIZE], other_fp[HOSTKEY_FP_SIZE];
 
@@ -1002,14 +1004,12 @@ static void make_key(const char *seed_hex, uint8_t *key, char *key_fp)
 int main(int argc, char **argv)
 {
 	char *slash = strrchr(argv[0], '/');
-	char cmd[96];
-
 	/* The peer is built next to this test. */
 	snprintf(peer_path, sizeof(peer_path), "%.*smacssh-peer",
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 	signal(SIGPIPE, SIG_IGN);
-	strcpy(dir, "/tmp/test_conn.XXXXXX");
-	if (crypto_init() || !mkdtemp(dir))
+	test_tmpdir(dir, sizeof(dir), "test_conn");
+	if (crypto_init())
 		return EXIT_FAILURE;
 	snprintf(ssh_dir, sizeof(ssh_dir), "%s/.ssh", dir);
 	snprintf(user_file, sizeof(user_file), "%s/known_hosts", ssh_dir);
@@ -1036,8 +1036,6 @@ int main(int argc, char **argv)
 	RUN(prompt);
 	RUN(prompt_deadline);
 	crypto_exit();
-	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-	CHECK_EQ(system(cmd), 0);
 
 	return test_result();
 }

@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "client/hostkey.h"
 #include "client/knownhosts.h"
 #include "crypto/crypto.h"
@@ -29,11 +30,11 @@
 #define SIG_FLIP	"version\nexpect-version\nkex sig-flip\nsleep 2000\n"
 
 #define ARGS_MAX	32
-#define PATH_SIZE	256
+#define PATH_SIZE	(TEST_DIR_MAX + 64)
 #define OUT_MAX		16384
 
 static char macssh_path[4096], peer_path[4096];
-static char dir[64], known[PATH_SIZE], xdg[PATH_SIZE];
+static char dir[TEST_DIR_MAX], known[PATH_SIZE], xdg[PATH_SIZE];
 static char proxy[8192], proxy_no_strict[8192], proxy_closes[8192];
 static char proxy_sig_flip[8192], proxy_user[8192], proxy_utf8[8192];
 static uint8_t pub[CRYPTO_SIG_PUB_LEN];
@@ -542,7 +543,7 @@ int main(int argc, char **argv)
 	char *slash = strrchr(argv[0], '/');
 	uint8_t priv[CRYPTO_SIG_PRIV_LEN];
 	struct crypto_sig_key *k;
-	char cmd[PATH_SIZE], path[2 * PATH_SIZE];
+	char path[2 * PATH_SIZE];
 	int n = slash ? (int)(slash - argv[0] + 1) : 0;
 
 	(void)argc;
@@ -551,8 +552,8 @@ int main(int argc, char **argv)
 	snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh", n,
 		 argv[0]);
 	signal(SIGPIPE, SIG_IGN);
-	strcpy(dir, "/tmp/test_cli.XXXXXX");
-	if (crypto_init() || !mkdtemp(dir))
+	test_tmpdir(dir, sizeof(dir), "test_cli");
+	if (crypto_init())
 		return EXIT_FAILURE;
 	snprintf(path, sizeof(path), "%s/.ssh", dir);
 	CHECK_EQ(mkdir(path, 0700), 0);
@@ -598,8 +599,6 @@ int main(int argc, char **argv)
 	RUN(levels);
 	RUN(home);
 	crypto_exit();
-	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-	CHECK_EQ(system(cmd), 0);
 
 	return test_result();
 }

@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "client/hostkey.h"
 #include "client/knownhosts.h"
 #include "util/mem.h"
@@ -30,10 +31,9 @@
 
 /* Test files and paths, and how many paths put_file() keeps. */
 #define FILE_MAX	16384
-#define PATH_SIZE	256
+#define PATH_SIZE	(DIR_SIZE + 64)
 #define PATHS		4
-#define DIR_SIZE	64
-#define CMD_SIZE	(DIR_SIZE + 16)
+#define DIR_SIZE	TEST_DIR_MAX
 
 /* Modes the writer makes, and others for files it is given. */
 #define FILE_MODE	0600
@@ -801,10 +801,8 @@ static void make_key(uint8_t *pub, char *b64)
 
 int main(void)
 {
-	char cmd[CMD_SIZE];
-
-	strcpy(dir, "/tmp/test_knownhosts.XXXXXX");
-	if (crypto_init() || !mkdtemp(dir)) {
+	test_tmpdir(dir, sizeof(dir), "test_knownhosts");
+	if (crypto_init()) {
 		fprintf(stderr, "cannot set up\n");
 		return EXIT_FAILURE;
 	}
@@ -825,8 +823,6 @@ int main(void)
 	RUN(scan);
 	RUN(replace);
 	crypto_exit();
-	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-	CHECK_EQ(system(cmd), 0);
 
 	return test_result();
 }
