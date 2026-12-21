@@ -16,6 +16,8 @@
  *	sleep MS	wait
  *	close		close the stream and end
  *	expect-version	read the other side's identification line
+ *	quiet MS	nothing may have come after that line, and nothing
+ *			may come for MS milliseconds
  *	expect N [HEX]	read a packet; its message number must be N,
  *			and what follows it must start with HEX
  *	hostkey HEX	use the host key with these 64 bytes of seeds
@@ -38,6 +40,8 @@
  */
 
 #include <errno.h>
+#include <limits.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,6 +64,7 @@ struct peer {
 	struct version v;
 	struct packet p;
 	struct buf send;	/* what the current action sends */
+	size_t fed;		/* bytes after the other side's line */
 	long flip;		/* bit to flip in it, or -1 */
 	size_t chunk;
 	long chunk_ms;
@@ -214,12 +219,34 @@ static void peer_read(struct peer *pr)
 	}
 	if (used < (size_t)n && packet_feed(&pr->p, data + used, n - used))
 		die(2, pr, "receive buffer full");
+	pr->fed += n - used;
 }
 
 static void expect_version(struct peer *pr)
 {
 	while (!pr->v.done)
 		peer_read(pr);
+}
+
+static void expect_quiet(struct peer *pr, long ms)
+{
+	struct pollfd in = { .fd = STDIN_FILENO, .events = POLLIN };
+	int n;
+
+	if (!pr->v.done)
+		die(2, pr, "quiet before expect-version");
+	if (ms > INT_MAX)
+		die(2, pr, "quiet %ld is too long", ms);
+	if (pr->fed)
+		die(1, pr, "%zu bytes came after the identification line",
+		    pr->fed);
+	do
+		n = poll(&in, 1, ms);
+	while (n < 0 && errno == EINTR);
+	if (n < 0)
+		die(2, pr, "poll: %s", strerror(errno));
+	if (n)
+		die(1, pr, "something came within %ld ms", ms);
 }
 
 static void expect_packet(struct peer *pr, long type, const char *rest)
@@ -521,6 +548,8 @@ static void run_action(struct peer *pr, char *s)
 		peer_exit(pr, 0);
 	} else if (!strcmp(s, "expect-version")) {
 		expect_version(pr);
+	} else if (!strcmp(s, "quiet")) {
+		expect_quiet(pr, parse_number(pr, arg, &end));
 	} else if (!strcmp(s, "expect")) {
 		long type = parse_number(pr, arg, &end);
 

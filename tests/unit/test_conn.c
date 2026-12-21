@@ -158,6 +158,22 @@ TEST(known)
 	done(&r);
 }
 
+/*
+ * Our KEXINIT waits for the server's line: GitHub's server closes the
+ * connection on one that arrives before it has sent its own.
+ */
+TEST(waits_for_line)
+{
+	struct run r;
+
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, "expect-version\nquiet 300\nversion\nhostkey " SEED_HEX
+		"\nkex\nsleep 2000\n", NULL, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
+	done(&r);
+}
+
 TEST(accept_new)
 {
 	static const char *const opts[] = {
@@ -1001,6 +1017,7 @@ int main(int argc, char **argv)
 	make_key(NULL, other, other_fp);
 	CHECK_EQ(mkdir(ssh_dir, 0700), 0);
 	RUN(known);
+	RUN(waits_for_line);
 	RUN(accept_new);
 	RUN(files);
 	RUN(port);

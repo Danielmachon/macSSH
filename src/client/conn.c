@@ -292,8 +292,6 @@ int conn_open(struct conn *c, const struct config *cfg,
 	set_deadline(c);
 	err = version_put(&c->v, &c->p.out);
 	if (!err)
-		err = kex_start(&c->k);
-	if (!err)
 		err = start_transport(c);
 
 	return err;
@@ -341,6 +339,17 @@ static int read_in(struct conn *c)
 		err = version_feed(&c->v, data, n, &used);
 		if (err != -EAGAIN && err)
 			return err;
+		/*
+		 * Our KEXINIT once the server has identified itself, as
+		 * OpenSSH sends it. RFC 4253 section 4.2 lets us send it
+		 * with our line, but GitHub's server closes the connection
+		 * on a KEXINIT that arrives before it has sent its line.
+		 */
+		if (c->v.done) {
+			err = kex_start(&c->k);
+			if (err)
+				return err;
+		}
 	}
 	if (used < (size_t)n)
 		return packet_feed(&c->p, data + used, n - used);
