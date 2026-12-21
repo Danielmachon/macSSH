@@ -16,6 +16,7 @@
 #include "client/agent.h"
 #include "client/explain.h"
 #include "client/hostkey.h"
+#include "client/hostkeys.h"
 #include "client/keyfile.h"
 #include "client/session.h"
 #include "client/ttymodes.h"
@@ -324,6 +325,8 @@ struct run {
 	struct conn *c;
 	const struct session_opts *o;
 	struct channel ch;
+	/* The host key update, after login. */
+	struct hostkeys hk;
 	/* What waits for stdout and stderr: our window holds both. */
 	struct buf out, err;
 	/* Written out, or dropped, but not yet told to the channel. */
@@ -570,18 +573,31 @@ static int reply(struct run *r)
 static int other(struct run *r, const uint8_t *pl, size_t len)
 {
 	const uint8_t *name;
-	uint8_t type, fail = SSH_MSG_REQUEST_FAILURE;
+	uint8_t type, reply = SSH_MSG_REQUEST_FAILURE;
 	bool want_reply;
 	size_t n;
 	struct rd rd;
+	int err = 0;
 
 	rd_init(&rd, pl, len);
-	if (rd_u8(&rd, &type) || type != SSH_MSG_GLOBAL_REQUEST)
+	if (rd_u8(&rd, &type))
+		return -EBADMSG;
+	/* The reply to our hostkeys-prove-00; any other is out of order. */
+	if (type == SSH_MSG_REQUEST_SUCCESS || type == SSH_MSG_REQUEST_FAILURE)
+		return r->c->reply_for == CONN_REPLY_PROVE ?
+		       hostkeys_proved(&r->hk, r->c, pl, len) : -EPROTO;
+	if (type != SSH_MSG_GLOBAL_REQUEST)
 		return -EPROTO;
 	if (rd_string(&rd, &name, &n) || rd_bool(&rd, &want_reply))
 		return -EBADMSG;
+	if (n == strlen(HOSTKEYS_ADVERT) && !memcmp(name, HOSTKEYS_ADVERT, n)) {
+		err = hostkeys_offered(&r->hk, r->c, &rd);
+		reply = SSH_MSG_REQUEST_SUCCESS;
+	}
+	if (!err && want_reply)
+		err = packet_send(&r->c->p, &reply, 1);
 
-	return want_reply ? packet_send(&r->c->p, &fail, 1) : 0;
+	return err;
 }
 
 /* Data for stdout or stderr: kept until written, or dropped. */

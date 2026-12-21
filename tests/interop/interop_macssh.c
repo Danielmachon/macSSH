@@ -48,6 +48,9 @@ struct result {
 	char out[OUT_MAX], err[OUT_MAX];
 };
 
+/* sshd's HostKey lines, if not its ML-DSA and Ed25519 keys. */
+static const char *host_keys;
+
 /*
  * The ProxyCommand option for sshd with the config lines @extra, its
  * log in @log.
@@ -55,7 +58,7 @@ struct result {
 static const char *proxy(const char *name, const char *extra, char *log)
 {
 	static char opt[3 * PATH_SIZE];
-	char cfg[PATH_SIZE];
+	char cfg[PATH_SIZE], keys[3 * PATH_SIZE];
 	FILE *f;
 
 	snprintf(cfg, sizeof(cfg), "%s/%s.cfg", run_dir, name);
@@ -65,9 +68,10 @@ static const char *proxy(const char *name, const char *extra, char *log)
 	CHECK(f);
 	if (!f)
 		exit(EXIT_FAILURE);
+	snprintf(keys, sizeof(keys), "HostKey %s/keys/host_mldsa\n"
+		 "HostKey %s/keys/host_ed25519\n", dir, dir);
 	fprintf(f,
-		"HostKey %s/keys/host_mldsa\n"
-		"HostKey %s/keys/host_ed25519\n"
+		"%s"
 		"PidFile none\n"
 		"StrictModes no\n"
 		"SshdSessionPath %s/" OPENSSH "/sshd-session\n"
@@ -75,7 +79,8 @@ static const char *proxy(const char *name, const char *extra, char *log)
 		"AuthorizedKeysFile %s/keys/user_mldsa.pub\n"
 		"LogLevel DEBUG3\n"
 		"%s",
-		dir, dir, dir, dir, dir, extra ? extra : "");
+		host_keys ? host_keys : keys, dir, dir, dir,
+		extra ? extra : "");
 	fclose(f);
 	snprintf(opt, sizeof(opt),
 		 "ProxyCommand %s/" OPENSSH "/sshd -i -f %s -E %s", dir, cfg,
@@ -280,6 +285,20 @@ static bool keygen_finds(const char *name)
 		 known);
 
 	return system(cmd) == 0;
+}
+
+/* The known_hosts line for HOST with the key in @pub_path, in @out. */
+static void key_line(const char *pub_path, char *out, size_t size)
+{
+	char pub[8192], *sp;
+
+	read_file(pub_path, pub, sizeof(pub));
+	pub[strcspn(pub, "\n")] = '\0';
+	sp = strchr(pub, ' ');
+	sp = sp ? strchr(sp + 1, ' ') : NULL;
+	if (sp)
+		*sp = '\0';
+	snprintf(out, size, HOST " %s", pub);
 }
 
 static void line_with_newline(char *out, size_t size)
@@ -696,6 +715,98 @@ TEST(bulk)
 	CHECK_EQ(grep_count(log, "SSH2_MSG_KEXINIT received"), 2);
 }
 
+/* How many lines of known_hosts have @what. */
+static int known_count(const char *what)
+{
+	static char text[OUT_MAX];
+
+	read_file(known, text, sizeof(text));
+
+	return count(text, what);
+}
+
+/*
+ * UpdateHostKeys: sshd lists a second ML-DSA key, which is learned
+ * once proved; with only that key left, the old line goes. The Ed25519
+ * line OpenSSH keeps for the host stays; known_hosts.old is kept.
+ */
+TEST(update_host_keys)
+{
+	static char line2[OUT_MAX], ed_line[OUT_MAX], text[3 * OUT_MAX];
+	static char before[3 * OUT_MAX];
+	char key2[2 * PATH_SIZE], cmd[6 * PATH_SIZE], keys[6 * PATH_SIZE];
+	char extra[3 * PATH_SIZE], log[PATH_SIZE];
+	struct result r;
+
+	snprintf(key2, sizeof(key2), "%s/host_mldsa2", run_dir);
+	snprintf(cmd, sizeof(cmd), "test -s %s || %s -q -t mldsa44-ed25519 "
+		 "-N '' -f %s", key2, keygen, key2);
+	CHECK_EQ(system(cmd), 0);
+	snprintf(cmd, sizeof(cmd), "%s.pub", key2);
+	key_line(cmd, line2, sizeof(line2));
+	snprintf(cmd, sizeof(cmd), "%s/keys/host_ed25519.pub", dir);
+	key_line(cmd, ed_line, sizeof(ed_line));
+	snprintf(extra, sizeof(extra), "HostKey %s\n", key2);
+
+	snprintf(text, sizeof(text), "%s\n%s\n", host_line, ed_line);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("update", extra, log), "-o", identity, HOST,
+	       "true");
+	CHECK_EQ(r.status, 0);
+	has(r.err, "which " HOST " proved it has");
+	CHECK_EQ(grep_count(log, "hostkeys-prove-00@openssh.com"), 1);
+	CHECK_EQ(known_count(host_line), 1);
+	CHECK_EQ(known_count(line2), 1);
+	CHECK_EQ(known_count(ed_line), 1);
+
+	/* All known now: nothing is asked or changed. */
+	read_file(known, before, sizeof(before));
+	MACSSH(&r, "-o", proxy("update-again", extra, log), "-o", identity,
+	       HOST, "true");
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(grep_count(log, "hostkeys-prove-00@openssh.com"), 0);
+	read_file(known, text, sizeof(text));
+	CHECK(!strcmp(text, before));
+
+	/* The old key retired: its line goes, the others stay. */
+	snprintf(keys, sizeof(keys), "HostKey %s\n"
+		 "HostKey %s/keys/host_ed25519\n", key2, dir);
+	host_keys = keys;
+	MACSSH(&r, "-o", proxy("update-rotated", NULL, log), "-o", identity,
+	       HOST, "true");
+	host_keys = NULL;
+	CHECK_EQ(r.status, 0);
+	has(r.err, "which " HOST " no longer has");
+	CHECK_EQ(known_count(host_line), 0);
+	CHECK_EQ(known_count(line2), 1);
+	CHECK_EQ(known_count(ed_line), 1);
+	snprintf(cmd, sizeof(cmd), "%s.old", known);
+	read_file(cmd, text, sizeof(text));
+	CHECK(!strcmp(text, before));
+
+	/* UpdateHostKeys no: as it was. */
+	snprintf(text, sizeof(text), "%s\n", host_line);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("update-no", extra, log), "-o", identity, "-o",
+	       "UpdateHostKeys no", HOST, "true");
+	CHECK_EQ(r.status, 0);
+	read_file(known, before, sizeof(before));
+	CHECK(!strcmp(text, before));
+
+	/* Hashed, as ssh-keygen -H hashes it: the new line is too. */
+	snprintf(cmd, sizeof(cmd), "%s -q -H -f %s >/dev/null 2>&1", keygen,
+		 known);
+	CHECK_EQ(system(cmd), 0);
+	MACSSH(&r, "-o", proxy("update-hashed", extra, log), "-o", identity,
+	       "-o", "HashKnownHosts yes", HOST, "true");
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(known_count("|1|"), 2);
+	CHECK_EQ(known_count(HOST), 0);
+	snprintf(cmd, sizeof(cmd), "test \"$(%s -F %s -f %s | grep -c "
+		 "'^|1|')\" = 2", keygen, HOST, known);
+	CHECK_EQ(system(cmd), 0);
+}
+
 /*
  * ServerAliveInterval 1 while the command sleeps: sshd gets keepalives
  * and answers them, and the session ends as the command does.
@@ -1042,16 +1153,10 @@ TEST(probe)
 /* "HOST type base64" from sshd's host_mldsa.pub. */
 static void make_host_line(void)
 {
-	char path[PATH_SIZE], pub[8192], *sp;
+	char path[PATH_SIZE];
 
 	snprintf(path, sizeof(path), "%s/keys/host_mldsa.pub", dir);
-	read_file(path, pub, sizeof(pub));
-	pub[strcspn(pub, "\n")] = '\0';
-	sp = strchr(pub, ' ');
-	sp = sp ? strchr(sp + 1, ' ') : NULL;
-	if (sp)
-		*sp = '\0';
-	snprintf(host_line, sizeof(host_line), HOST " %s", pub);
+	key_line(path, host_line, sizeof(host_line));
 }
 
 int main(int argc, char **argv)
@@ -1093,6 +1198,7 @@ int main(int argc, char **argv)
 	RUN(session);
 	RUN(bulk);
 	RUN(keepalive);
+	RUN(update_host_keys);
 	RUN(terminal);
 	RUN(resize_rekey);
 	RUN(descriptors);
