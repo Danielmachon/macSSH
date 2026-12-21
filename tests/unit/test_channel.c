@@ -34,7 +34,7 @@ static void setup(struct side *s)
 	s->p.recv_kex_done = true;
 	s->peer.send_kex_done = true;
 	s->peer.recv_kex_done = true;
-	channels_init(&s->t, &s->p);
+	channels_init(&s->t, &s->p, NULL);
 }
 
 static void teardown(struct side *s)
@@ -1164,8 +1164,261 @@ TEST(server_opens)
 	teardown(&s);
 }
 
+/* The type of each message the client sent, in order, up to @max. */
+static size_t sent_types(struct side *s, uint8_t *types, uint32_t *ids,
+			 size_t max)
+{
+	struct buf b;
+	size_t n = 0;
+	int type;
+
+	while (n < max && (type = sent(s, &b)) >= 0) {
+		types[n] = type;
+		ids[n++] = b.len > BUF_U32_LEN ? buf_load_u32(b.data + 1) : 0;
+		buf_free(&b);
+	}
+
+	return n;
+}
+
+/*
+ * While keys are renewed, no data goes and our messages wait in the
+ * table, however many channels there are; then they go, in order.
+ */
+TEST(rekey)
+{
+	static uint8_t types[4 * CHANNELS_MAX];
+	static uint32_t ids[4 * CHANNELS_MAX];
+	struct channel *a, *b2, *x, *c;
+	struct side s;
+	struct kex k;
+	struct buf b;
+	size_t n;
+
+	memset(&k, 0, sizeof(k));
+	k.done = 1;
+	opened(&s);
+	s.t.k = &k;
+	a = s.ch;
+	drain(&s);
+	CHECK_EQ(channels_allow(&s.t, "x11", true), 0);
+
+	for (int i = 0; i < CHANNEL_WINDOW / CHANNEL_PACKET; i++) {
+		msg(&b, SSH_MSG_CHANNEL_DATA);
+		CHECK_EQ(buf_put_u32(&b, CHANNEL_PACKET), 0);
+		CHECK_EQ(buf_reserve(&b, CHANNEL_PACKET, &(uint8_t *){ 0 }), 0);
+		CHECK_EQ(recv_buf(&s, &b), CHANNEL_DATA);
+	}
+
+	k.state = KEX_INIT;
+	s.p.holding = true;
+	CHECK_EQ(channel_room(a), 0);
+	CHECK_EQ(channel_send(a, "x", 1), -EINVAL);
+	CHECK_EQ(channel_consumed(a, CHANNEL_WINDOW), 0);
+	CHECK_EQ(channel_eof(a), 0);
+	CHECK_EQ(channel_eof(a), -EINVAL);
+	CHECK_EQ(channel_close(a), 0);
+	CHECK_EQ(channel_open_session(&s.t, &b2), 0);
+	CHECK_EQ(server_open(&s, "x11", 40, 10, ""), CHANNEL_OPEN_REQUEST);
+	x = s.last;
+	CHECK_EQ(channel_accept(x), 0);
+	CHECK_EQ(x->state, CHANNEL_OPEN);
+	CHECK_EQ(channel_room(x), 0);
+
+	/* No request before the server has our answer. */
+	CHECK_EQ(channel_window_change(x, &(struct channel_winsize){ 0 }),
+		 -EINVAL);
+	CHECK(channels_due(&s.t));
+	CHECK_EQ(s.t.n_due, 3);
+
+	/* Nothing went, and nothing was held either. */
+	CHECK_EQ(sent(&s, &b), -1);
+	CHECK_EQ(s.p.held.len, 0);
+	CHECK_EQ(channels_flush(&s.t), 0);
+	CHECK_EQ(sent(&s, &b), -1);
+
+	/* The exchange is over: they go, each channel's in order. */
+	k.state = KEX_IDLE;
+	s.p.holding = false;
+	CHECK_EQ(channels_flush(&s.t), 0);
+	CHECK(!channels_due(&s.t));
+	n = sent_types(&s, types, ids, ARRAY_SIZE(types));
+
+	/* No adjust before our own CLOSE. */
+	CHECK_EQ(n, 4);
+	CHECK(types[0] == SSH_MSG_CHANNEL_EOF && ids[0] == PEER_ID);
+	CHECK(types[1] == SSH_MSG_CHANNEL_CLOSE && ids[1] == PEER_ID);
+	CHECK_EQ(types[2], SSH_MSG_CHANNEL_OPEN);
+	CHECK(types[3] == SSH_MSG_CHANNEL_OPEN_CONFIRMATION && ids[3] == 40);
+	CHECK_EQ(channel_room(x), 10);
+	teardown(&s);
+
+	/* An adjust alone waits, then goes. */
+	opened(&s);
+	s.t.k = &k;
+	drain(&s);
+
+	for (int i = 0; i < CHANNEL_WINDOW / CHANNEL_PACKET; i++) {
+		msg(&b, SSH_MSG_CHANNEL_DATA);
+		CHECK_EQ(buf_put_u32(&b, CHANNEL_PACKET), 0);
+		CHECK_EQ(buf_reserve(&b, CHANNEL_PACKET, &(uint8_t *){ 0 }), 0);
+		CHECK_EQ(recv_buf(&s, &b), CHANNEL_DATA);
+	}
+
+	k.state = KEX_INIT;
+	CHECK_EQ(channel_consumed(s.ch, CHANNEL_WINDOW / 2), 0);
+	CHECK_EQ(channel_consumed(s.ch, 1), 0);
+	CHECK_EQ(sent(&s, &b), -1);
+	k.state = KEX_IDLE;
+	CHECK_EQ(channel_consumed(s.ch, 1), 0);
+	CHECK(!channels_due(&s.t));
+	n = sent_types(&s, types, ids, ARRAY_SIZE(types));
+	CHECK(n == 1 && types[0] == SSH_MSG_CHANNEL_WINDOW_ADJUST);
+	CHECK_EQ(s.ch->recv_window, CHANNEL_WINDOW / 2 + 2);
+	CHECK_EQ(s.ch->consumed, 0);
+	teardown(&s);
+
+	/* The server's CLOSE meanwhile: ours waits, and so does the free. */
+	opened(&s);
+	s.t.k = &k;
+	drain(&s);
+	k.state = KEX_HYBRID;
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_CLOSE), CHANNEL_CLOSED);
+	CHECK_EQ(sent(&s, &b), -1);
+	CHECK_EQ(channel_free(s.ch), 0);
+	CHECK_EQ(s.t.n, 1);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_EOF), -EPROTO);
+	teardown(&s);
+	opened(&s);
+	s.t.k = &k;
+	drain(&s);
+	k.state = KEX_HYBRID;
+	CHECK_EQ(channel_eof(s.ch), 0);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_CLOSE), CHANNEL_CLOSED);
+	CHECK_EQ(channel_free(s.ch), 0);
+	k.state = KEX_IDLE;
+	CHECK_EQ(channels_flush(&s.t), 0);
+
+	/* No EOF once the server has closed: only our CLOSE. */
+	n = sent_types(&s, types, ids, ARRAY_SIZE(types));
+	CHECK(n == 1 && types[0] == SSH_MSG_CHANNEL_CLOSE);
+	CHECK_EQ(s.t.n, 0);
+	teardown(&s);
+
+	/* Freed open meanwhile, then closed by the server: ours still goes. */
+	opened(&s);
+	s.t.k = &k;
+	drain(&s);
+	k.state = KEX_INIT;
+	CHECK_EQ(channel_free(s.ch), 0);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_CLOSE), CHANNEL_WAIT);
+	CHECK_EQ(s.t.n, 1);
+	CHECK_EQ(sent(&s, &b), -1);
+	CHECK_EQ(channel_open_session(&s.t, &c), 0);
+	CHECK_EQ(c->id, 1);
+	k.state = KEX_IDLE;
+	CHECK_EQ(channels_flush(&s.t), 0);
+	n = sent_types(&s, types, ids, ARRAY_SIZE(types));
+	CHECK(n == 2 && types[0] == SSH_MSG_CHANNEL_CLOSE &&
+	      ids[0] == PEER_ID && types[1] == SSH_MSG_CHANNEL_OPEN);
+	CHECK_EQ(s.t.n, 1);
+	teardown(&s);
+
+	/*
+	 * The server's open taken meanwhile, and ended or freed before the
+	 * server has our answer: that goes first, then the rest.
+	 */
+	for (int freed = 0; freed < 2; freed++) {
+		setup(&s);
+		s.t.k = &k;
+		k.state = KEX_INIT;
+		CHECK_EQ(channels_allow(&s.t, "x11", true), 0);
+		CHECK_EQ(server_open(&s, "x11", 40, 10, ""),
+			 CHANNEL_OPEN_REQUEST);
+		x = s.last;
+		CHECK_EQ(channel_accept(x), 0);
+
+		if (freed) {
+			CHECK_EQ(channel_free(x), 0);
+		} else {
+			CHECK_EQ(channel_eof(x), 0);
+			CHECK_EQ(channel_close(x), 0);
+		}
+
+		CHECK_EQ(sent(&s, &b), -1);
+		k.state = KEX_IDLE;
+		CHECK_EQ(channels_flush(&s.t), 0);
+		n = sent_types(&s, types, ids, ARRAY_SIZE(types));
+		CHECK_EQ(n, freed ? 2 : 3);
+		CHECK_EQ(types[0], SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
+		CHECK(freed || types[1] == SSH_MSG_CHANNEL_EOF);
+		CHECK_EQ(types[n - 1], SSH_MSG_CHANNEL_CLOSE);
+
+		for (size_t i = 0; i < n; i++)
+			CHECK_EQ(ids[i], 40);
+
+		teardown(&s);
+	}
+
+	/* Sent before the flush, a message goes after what waited. */
+	opened(&s);
+	s.t.k = &k;
+	drain(&s);
+	k.state = KEX_INIT;
+	CHECK_EQ(channel_eof(s.ch), 0);
+	k.state = KEX_IDLE;
+	CHECK_EQ(channel_close(s.ch), 0);
+	CHECK(!channels_due(&s.t));
+	n = sent_types(&s, types, ids, ARRAY_SIZE(types));
+	CHECK(n == 2 && types[0] == SSH_MSG_CHANNEL_EOF &&
+	      types[1] == SSH_MSG_CHANNEL_CLOSE);
+	teardown(&s);
+
+	/* Every channel busy during one exchange: nothing is held. */
+	setup(&s);
+	s.t.k = &k;
+	k.state = KEX_IDLE;
+
+	for (size_t i = 0; i < CHANNELS_MAX; i++) {
+		CHECK_EQ(channel_open_session(&s.t, &c), 0);
+		CHECK_EQ(confirm_to(&s, i, i, 10, 10), CHANNEL_OPENED);
+		msg_to(&b, SSH_MSG_CHANNEL_DATA, i);
+		CHECK_EQ(buf_put_u32(&b, CHANNEL_PACKET), 0);
+		CHECK_EQ(buf_reserve(&b, CHANNEL_PACKET, &(uint8_t *){ 0 }), 0);
+		CHECK_EQ(recv_buf(&s, &b), CHANNEL_DATA);
+		drain(&s);
+	}
+
+	k.state = KEX_INIT;
+	s.p.holding = true;
+
+	for (size_t i = 0; i < CHANNELS_MAX; i++) {
+		c = s.t.slot[i];
+		CHECK_EQ(channel_consumed(c, CHANNEL_PACKET), 0);
+		CHECK_EQ(channel_eof(c), 0);
+		CHECK_EQ(recv_simple_to(&s, SSH_MSG_CHANNEL_CLOSE, i),
+			 CHANNEL_CLOSED);
+		CHECK_EQ(channel_free(c), 0);
+	}
+
+	CHECK_EQ(s.p.held.len, 0);
+	CHECK_EQ(s.t.n, CHANNELS_MAX);
+	k.state = KEX_IDLE;
+	s.p.holding = false;
+	CHECK_EQ(channels_flush(&s.t), 0);
+	CHECK_EQ(s.t.n, 0);
+	n = sent_types(&s, types, ids, ARRAY_SIZE(types));
+	CHECK_EQ(n, CHANNELS_MAX);
+
+	for (size_t i = 0; i < n; i++)
+		CHECK(types[i] == SSH_MSG_CHANNEL_CLOSE && ids[i] == i);
+
+	teardown(&s);
+}
+
 int main(void)
 {
+	RUN(rekey);
 	RUN(server_opens);
 	RUN(table);
 	RUN(reuse);

@@ -307,7 +307,7 @@ int conn_open(struct conn *c, const struct config *cfg,
 	version_init(&c->v);
 	packet_init(&c->p);
 	kex_setup(&c->k, &c->p, &c->v, check_host_key, c);
-	channels_init(&c->chans, &c->p);
+	channels_init(&c->chans, &c->p, &c->k);
 	buf_init(&c->kexinit, PACKET_LEN_MAX);
 	err = kh_name(c->name, cfg->host_name, cfg->port);
 	if (err) {

@@ -17,6 +17,14 @@
  * later call returns the same error. So the caller sends data only while
  * the packet layer's output has room for it.
  *
+ * While keys are renewed, no data may be sent, and our own messages
+ * wait in the table, to be sent by channels_flush() once the exchange is
+ * over: opens and their answers, window adjusts, EOF and CLOSE. So the
+ * packet layer's hold (PACKET_HELD_MAX) is not filled by many channels.
+ * Requests, and the answers to the server's requests and opens, still
+ * go to that hold, so the caller sends few then; and a channel taken
+ * from the server meanwhile takes no request until its answer has gone.
+ *
  * The server may open channels only of the kinds the caller allows:
  * others are refused at once, as administratively prohibited if
  * macSSH knows the kind, else as unknown (section 5.1). One of a kind
@@ -27,6 +35,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/kex.h"
 #include "core/packet.h"
 #include "util/buf.h"
 
@@ -81,6 +90,9 @@ struct channel {
 	bool eof_sent, eof_rcvd, close_sent;
 	/* Freed by the caller before the end: dropped once it comes. */
 	bool dropped;
+	/* Our messages that wait for a key exchange to end, and an open. */
+	unsigned int due;
+	struct buf open_msg;
 	/* Requests sent that want a reply, and the last reply. */
 	unsigned int replies_due;
 	bool reply_ok;
@@ -105,15 +117,19 @@ struct channel {
 
 struct channels {
 	struct packet *p;
+	const struct kex *k;		/* NULL for none */
 	struct channel *slot[CHANNELS_MAX];
 	size_t n;			/* slots in use */
+	size_t n_due;			/* with messages waiting */
 	/* The kinds the server may open. */
 	char allowed[CHANNELS_KINDS_MAX][SSH_NAME_MAX + 1];
 	size_t n_allowed;
 	int err;
 };
 
-void channels_init(struct channels *t, struct packet *p);
+/* The channels over @p, whose key exchanges @k runs, if not NULL. */
+void channels_init(struct channels *t, struct packet *p,
+		   const struct kex *k);
 
 /* Free every channel, without a word to the server. */
 void channels_free(struct channels *t);
@@ -125,6 +141,13 @@ void channels_free(struct channels *t);
  */
 int channels_recv(struct channels *t, const uint8_t *pl, size_t len,
 		  struct channel **ch);
+
+/*
+ * Send what waited for a key exchange to end, if it has. Until then,
+ * and until this is called, channels_due() is true.
+ */
+int channels_flush(struct channels *t);
+bool channels_due(const struct channels *t);
 
 /*
  * Let the server open channels of @kind, or no longer. -ENOSPC if

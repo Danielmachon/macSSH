@@ -361,7 +361,9 @@ static int local(struct run *r)
 	if (err || busy(r))
 		return err;
 
-	if (r->start_due)
+	/* What the channels held back while keys were renewed. */
+	err = channels_flush(&r->c->chans);
+	if (!err && r->start_due)
 		err = start(r);
 
 	/* Its output can go nowhere: the command is ended. */
@@ -422,7 +424,7 @@ static int loop(struct run *r)
 
 		/* A CLOSE held by a key exchange goes before we end. */
 		if (r->ch->state == CHANNEL_DONE && !r->out.len &&
-		    !r->err.len && !busy(r))
+		    !r->err.len && !busy(r) && !channels_due(&r->c->chans))
 			return 0;
 
 		if (may_read(r))

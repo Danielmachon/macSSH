@@ -25,6 +25,15 @@
 /* Our answer to an open, with its four numbers. */
 #define ANSWER_ROOM		(1 + 4 * BUF_U32_LEN)
 
+/* Our messages that wait for a key exchange, in the order they go. */
+enum {
+	DUE_OPEN = 1,
+	DUE_ACCEPT = DUE_OPEN << 1,
+	DUE_ADJUST = DUE_ACCEPT << 1,
+	DUE_EOF = DUE_ADJUST << 1,
+	DUE_CLOSE = DUE_EOF << 1,
+};
+
 /*
  * The channel types macSSH knows (RFC 4254, OpenSSH's PROTOCOL): one of
  * these the server may not open now is administratively prohibited,
@@ -37,6 +46,12 @@ static const char *const known_kinds[] = {
 	"tun@openssh.com",
 };
 
+/* Whether our own messages must wait: keys are being renewed. */
+static bool waiting(const struct channels *t)
+{
+	return t->k && kex_busy(t->k);
+}
+
 static int fail(struct channels *t, int err)
 {
 	t->err = err;
@@ -44,8 +59,17 @@ static int fail(struct channels *t, int err)
 	return err;
 }
 
+static int send_due(struct channel *ch);
+
+/*
+ * Send @b on @ch, after what of the channel's waited for a key
+ * exchange, so that its messages keep their order.
+ */
 static int send_buf(struct channel *ch, struct buf *b, int err)
 {
+	if (!err && ch->due && !waiting(ch->tab))
+		err = send_due(ch);
+
 	if (!err)
 		err = packet_send(ch->tab->p, b->data, b->len);
 
@@ -74,19 +98,43 @@ static int send_simple(struct channel *ch, uint8_t type)
 	return send_buf(ch, &b, put_head(ch, &b, type));
 }
 
-void channels_init(struct channels *t, struct packet *p)
+void channels_init(struct channels *t, struct packet *p,
+		   const struct kex *k)
 {
 	memset(t, 0, sizeof(*t));
 	t->p = p;
+	t->k = k;
 }
 
 static void release(struct channel *ch)
 {
 	struct channels *t = ch->tab;
 
+	if (ch->due)
+		t->n_due--;
+
+	buf_free(&ch->open_msg);
 	t->slot[ch->id] = NULL;
 	t->n--;
 	free(ch);
+}
+
+/* Free @ch, which is done, once nothing of ours waits to be sent. */
+static void release_done(struct channel *ch)
+{
+	if (ch->due)
+		ch->dropped = true;
+	else
+		release(ch);
+}
+
+/* Send @bit of @ch's messages later. */
+static void set_due(struct channel *ch, unsigned int bit)
+{
+	if (!ch->due)
+		ch->tab->n_due++;
+
+	ch->due |= bit;
 }
 
 void channels_free(struct channels *t)
@@ -188,7 +236,7 @@ int channel_open(struct channels *t, const char *kind, const void *extra,
 		 size_t len, struct channel **chp)
 {
 	struct channel *ch;
-	struct buf b;
+	struct buf *b;
 	int err;
 
 	if (t->err)
@@ -201,25 +249,31 @@ int channel_open(struct channels *t, const char *kind, const void *extra,
 	if (err)
 		return err;
 
-	buf_init(&b, OPEN_ROOM + len);
-	err = buf_put_u8(&b, SSH_MSG_CHANNEL_OPEN);
+	b = &ch->open_msg;
+	buf_init(b, OPEN_ROOM + len);
+	err = buf_put_u8(b, SSH_MSG_CHANNEL_OPEN);
 	if (!err)
-		err = buf_put_cstring(&b, kind);
+		err = buf_put_cstring(b, kind);
 
 	if (!err)
-		err = buf_put_u32(&b, ch->id);
+		err = buf_put_u32(b, ch->id);
 
 	if (!err)
-		err = buf_put_u32(&b, CHANNEL_WINDOW);
+		err = buf_put_u32(b, CHANNEL_WINDOW);
 
 	if (!err)
-		err = buf_put_u32(&b, CHANNEL_PACKET);
+		err = buf_put_u32(b, CHANNEL_PACKET);
 
 	if (!err)
-		err = buf_put_bytes(&b, extra, len);
+		err = buf_put_bytes(b, extra, len);
 
 	ch->state = CHANNEL_OPENING;
-	err = send_buf(ch, &b, err);
+
+	if (!err && waiting(t))
+		set_due(ch, DUE_OPEN);
+	else
+		err = send_buf(ch, b, err);
+
 	if (err) {
 		release(ch);
 		return err;
@@ -264,6 +318,17 @@ int channel_open_direct_tcpip(struct channels *t, const char *host,
 static bool usable(const struct channel *ch)
 {
 	return !ch->tab->err && ch->state == CHANNEL_OPEN && !ch->close_sent;
+}
+
+/*
+ * Requests do not wait in the table, so one on a channel whose answer
+ * to the server still waits there would go before it. EOF and CLOSE do
+ * wait, behind the answer.
+ */
+static bool takes_requests(const struct channel *ch)
+{
+	return usable(ch) &&
+	       !(waiting(ch->tab) && (ch->due & DUE_ACCEPT));
 }
 
 /* Why @ch cannot be used: the table's error, or a wrong state. */
@@ -314,7 +379,7 @@ int channel_pty(struct channel *ch, const char *term,
 	struct buf b;
 	int err;
 
-	if (!usable(ch))
+	if (!takes_requests(ch))
 		return unusable(ch);
 
 	buf_init(&b, PACKET_PAYLOAD_MAX);
@@ -336,7 +401,7 @@ int channel_env(struct channel *ch, const char *name, const char *value)
 	struct buf b;
 	int err;
 
-	if (!usable(ch))
+	if (!takes_requests(ch))
 		return unusable(ch);
 
 	buf_init(&b, PACKET_PAYLOAD_MAX);
@@ -355,7 +420,7 @@ int channel_exec(struct channel *ch, const char *command)
 	struct buf b;
 	int err;
 
-	if (!usable(ch))
+	if (!takes_requests(ch))
 		return unusable(ch);
 
 	buf_init(&b, PACKET_PAYLOAD_MAX);
@@ -370,7 +435,7 @@ int channel_shell(struct channel *ch)
 {
 	struct buf b;
 
-	if (!usable(ch))
+	if (!takes_requests(ch))
 		return unusable(ch);
 
 	buf_init(&b, REQUEST_ROOM);
@@ -384,7 +449,7 @@ int channel_window_change(struct channel *ch,
 	struct buf b;
 	int err;
 
-	if (!usable(ch))
+	if (!takes_requests(ch))
 		return unusable(ch);
 
 	buf_init(&b, PACKET_PAYLOAD_MAX);
@@ -399,7 +464,7 @@ size_t channel_room(const struct channel *ch)
 {
 	size_t room = ch->send_window;
 
-	if (!usable(ch) || ch->eof_sent)
+	if (!usable(ch) || ch->eof_sent || waiting(ch->tab))
 		return 0;
 
 	if (room > ch->send_max)
@@ -433,21 +498,11 @@ int channel_send(struct channel *ch, const void *data, size_t len)
 	return send_buf(ch, &b, err);
 }
 
-int channel_consumed(struct channel *ch, size_t n)
+/* Give the server back the window that has gone on since the last. */
+static int send_adjust(struct channel *ch)
 {
 	struct buf b;
 	int err;
-
-	if (ch->tab->err)
-		return ch->tab->err;
-
-	/* No more than has come. */
-	if (n > CHANNEL_WINDOW - ch->recv_window - ch->consumed)
-		return -EINVAL;
-
-	ch->consumed += n;
-	if (ch->consumed < CHANNEL_ADJUST_AT || !usable(ch) || ch->eof_rcvd)
-		return 0;
 
 	buf_init(&b, DATA_HEADER);
 	err = put_head(ch, &b, SSH_MSG_CHANNEL_WINDOW_ADJUST);
@@ -462,12 +517,38 @@ int channel_consumed(struct channel *ch, size_t n)
 	return send_buf(ch, &b, err);
 }
 
+int channel_consumed(struct channel *ch, size_t n)
+{
+	if (ch->tab->err)
+		return ch->tab->err;
+
+	/* No more than has come. */
+	if (n > CHANNEL_WINDOW - ch->recv_window - ch->consumed)
+		return -EINVAL;
+
+	ch->consumed += n;
+	if (ch->consumed < CHANNEL_ADJUST_AT || !usable(ch) || ch->eof_rcvd)
+		return 0;
+
+	if (waiting(ch->tab)) {
+		set_due(ch, DUE_ADJUST);
+		return 0;
+	}
+
+	return send_adjust(ch);
+}
+
 int channel_eof(struct channel *ch)
 {
 	if (!usable(ch) || ch->eof_sent)
 		return unusable(ch);
 
 	ch->eof_sent = true;
+
+	if (waiting(ch->tab)) {
+		set_due(ch, DUE_EOF);
+		return 0;
+	}
 
 	return send_simple(ch, SSH_MSG_CHANNEL_EOF);
 }
@@ -478,6 +559,11 @@ int channel_close(struct channel *ch)
 		return unusable(ch);
 
 	ch->close_sent = true;
+
+	if (waiting(ch->tab)) {
+		set_due(ch, DUE_CLOSE);
+		return 0;
+	}
 
 	return send_simple(ch, SSH_MSG_CHANNEL_CLOSE);
 }
@@ -512,16 +598,11 @@ static int send_refusal(struct channels *t, uint32_t sender, uint32_t reason,
 	return err ? fail(t, err) : 0;
 }
 
-int channel_accept(struct channel *ch)
+/* OPEN_CONFIRMATION of the server's open, with our number and window. */
+static int send_accept(struct channel *ch)
 {
 	struct buf b;
 	int err;
-
-	if (ch->tab->err)
-		return ch->tab->err;
-
-	if (ch->state != CHANNEL_ASKED)
-		return -EINVAL;
 
 	buf_init(&b, ANSWER_ROOM);
 	err = put_head(ch, &b, SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
@@ -534,11 +615,27 @@ int channel_accept(struct channel *ch)
 	if (!err)
 		err = buf_put_u32(&b, CHANNEL_PACKET);
 
+	return send_buf(ch, &b, err);
+}
+
+int channel_accept(struct channel *ch)
+{
+	if (ch->tab->err)
+		return ch->tab->err;
+
+	if (ch->state != CHANNEL_ASKED)
+		return -EINVAL;
+
 	ch->state = CHANNEL_OPEN;
 	ch->open_data = NULL;
 	ch->open_len = 0;
 
-	return send_buf(ch, &b, err);
+	if (waiting(ch->tab)) {
+		set_due(ch, DUE_ACCEPT);
+		return 0;
+	}
+
+	return send_accept(ch);
 }
 
 int channel_refuse(struct channel *ch, uint32_t reason, const char *text)
@@ -561,7 +658,8 @@ int channel_refuse(struct channel *ch, uint32_t reason, const char *text)
 int channel_free(struct channel *ch)
 {
 	if (ch->state == CHANNEL_DONE) {
-		release(ch);
+		ch->owner = NULL;
+		release_done(ch);
 		return 0;
 	}
 
@@ -730,7 +828,7 @@ static int eof(struct channel *ch, struct rd *r)
 
 static int closed(struct channel *ch, struct rd *r)
 {
-	int err;
+	int err = 0;
 
 	if (rd_end(r))
 		return fail(ch->tab, -EBADMSG);
@@ -738,7 +836,12 @@ static int closed(struct channel *ch, struct rd *r)
 	/* RFC 4254 section 5.3: a CLOSE is answered by one. */
 	if (!ch->close_sent) {
 		ch->close_sent = true;
-		err = send_simple(ch, SSH_MSG_CHANNEL_CLOSE);
+
+		if (waiting(ch->tab))
+			set_due(ch, DUE_CLOSE);
+		else
+			err = send_simple(ch, SSH_MSG_CHANNEL_CLOSE);
+
 		if (err)
 			return err;
 	}
@@ -861,7 +964,7 @@ static int dropped(struct channel *ch, int ev)
 	if (ev == CHANNEL_OPENED)
 		err = channel_close(ch);
 	else if (ev == CHANNEL_REFUSED || ev == CHANNEL_CLOSED)
-		release(ch);
+		release_done(ch);
 
 	return err ? err : CHANNEL_WAIT;
 }
@@ -908,4 +1011,61 @@ int channels_recv(struct channels *t, const uint8_t *pl, size_t len,
 	*chp = ch;
 
 	return ev;
+}
+
+/* Send what of @ch's waited, in the order it would have gone. */
+static int send_due(struct channel *ch)
+{
+	unsigned int due = ch->due;
+	int err = 0;
+
+	ch->due = 0;
+	ch->tab->n_due--;
+
+	if (due & DUE_OPEN)
+		err = send_buf(ch, &ch->open_msg, 0);
+
+	if (!err && (due & DUE_ACCEPT))
+		err = send_accept(ch);
+
+	/* Unless the server has sent EOF or CLOSE since. */
+	if (!err && (due & DUE_ADJUST) && ch->consumed &&
+	    ch->state == CHANNEL_OPEN && !ch->eof_rcvd && !ch->close_sent)
+		err = send_adjust(ch);
+
+	if (!err && (due & DUE_EOF) && ch->state != CHANNEL_DONE)
+		err = send_simple(ch, SSH_MSG_CHANNEL_EOF);
+
+	if (!err && (due & DUE_CLOSE))
+		err = send_simple(ch, SSH_MSG_CHANNEL_CLOSE);
+
+	return err;
+}
+
+int channels_flush(struct channels *t)
+{
+	if (t->err)
+		return t->err;
+
+	for (size_t i = 0; t->n_due && !waiting(t) && i < CHANNELS_MAX; i++) {
+		struct channel *ch = t->slot[i];
+		int err;
+
+		if (!ch || !ch->due)
+			continue;
+
+		err = send_due(ch);
+		if (err)
+			return err;
+
+		if (ch->dropped && ch->state == CHANNEL_DONE)
+			release(ch);
+	}
+
+	return 0;
+}
+
+bool channels_due(const struct channels *t)
+{
+	return t->n_due > 0;
 }

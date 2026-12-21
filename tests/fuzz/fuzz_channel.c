@@ -5,9 +5,11 @@
  * session, a direct-tcpip and one more; the server may open x11
  * channels, taken if their number is odd. Data that comes is taken at
  * once, some is sent back while there is room, and a channel closed by
- * both sides or refused is freed and another opened. Nothing may crash
- * or leak, the windows must hold, every event must name a channel in
- * the table, and an error must stay.
+ * both sides or refused is freed and another opened. An empty message
+ * starts or ends a key exchange. Nothing may crash or leak, the windows
+ * must hold, every event must name a channel in the table, no data may
+ * go while keys are renewed and nothing may wait after, and an error
+ * must stay.
  */
 
 #include <assert.h>
@@ -39,12 +41,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	struct channel *ch;
 	struct channels t;
 	struct packet p;
+	struct kex k;
 	int ret;
 
 	packet_init(&p);
 	p.send_kex_done = true;
 	p.recv_kex_done = true;
-	channels_init(&t, &p);
+	memset(&k, 0, sizeof(k));
+	k.done = 1;
+	channels_init(&t, &p, &k);
 	assert(channels_allow(&t, "x11", true) == 0);
 	assert(channel_open_session(&t, &ch) == 0);
 	assert(channel_open_direct_tcpip(&t, "h", 1, "127.0.0.1", 2,
@@ -67,6 +72,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		memcpy(msg, data, n);
 		ch = NULL;
 		ret = n ? channels_recv(&t, msg, n, &ch) : CHANNEL_WAIT;
+
+		if (!n)
+			k.state = k.state == KEX_IDLE ? KEX_INIT : KEX_IDLE;
+
 		if (ret > CHANNEL_WAIT && ret != CHANNEL_PASS)
 			assert(ch && t.slot[ch->id] == ch);
 
@@ -103,7 +112,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			break;
 		}
 
+		if (ret >= 0)
+			ret = channels_flush(&t);
+
 		packet_out(&p, &sent, &len);
+
+		/* Nothing waits once keys are renewed, no data meanwhile. */
+		assert(ret < 0 || k.state != KEX_IDLE || !channels_due(&t));
+
+		for (size_t i = 0; k.state != KEX_IDLE && i < CHANNELS_MAX; i++)
+			assert(!t.slot[i] || !channel_room(t.slot[i]));
+
 		assert(packet_out_done(&p, len) == 0);
 	}
 
