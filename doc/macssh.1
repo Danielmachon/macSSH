@@ -4,7 +4,7 @@
 macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
-.RB [ \-qtTv ]
+.RB [ \-GqtTv ]
 .RB [ \-F
 .IR file ]
 .RB [ \-l
@@ -61,17 +61,12 @@ always beats
 .BR "\-o User" .
 .PP
 For git, set
-.B GIT_SSH_COMMAND=macssh
-and
-.B GIT_SSH_VARIANT=ssh
-(or
-.BR "git config ssh.variant ssh" ):
-git then passes ports and
+.BR GIT_SSH_COMMAND=macssh :
+git runs
+.B macssh \-G
+to learn that it takes OpenSSH's options, and then passes ports and
 .B "\-o SendEnv=GIT_PROTOCOL"
 as it does to OpenSSH.
-macssh has no
-.B \-G
-for git to tell it apart by.
 .SH OPTIONS
 .TP
 .BI \-F " file"
@@ -80,6 +75,15 @@ Read the configuration from
 only;
 .B none
 reads none.
+.TP
+.B \-G
+Print the configuration for
+.I host
+and stop, connecting nowhere: one line for each keyword, in lower case,
+with its value, as
+.B "ssh \-G"
+prints it and in its order, with what the command line sets.
+The algorithms are printed as macssh uses them.
 .TP
 .B \-h
 Print a short usage message.
@@ -121,7 +125,8 @@ so that it can be checked by other means and added.
 .B \-\-selftest
 Run the built-in self-tests of the cryptography and print each with
 its result and time.
-They also run at every start, and macssh refuses to run if one fails.
+They also run whenever macssh connects, and it refuses to run if one
+fails.
 .SH CONFIGURATION
 The configuration is read from
 .BR \-F 's

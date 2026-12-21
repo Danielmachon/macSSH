@@ -2,8 +2,9 @@
 /*
  * git over macssh: push to a bare repository behind OpenSSH's sshd -i,
  * clone it, push from the clone and pull, with GIT_SSH_COMMAND set to
- * macssh. GIT_SSH_VARIANT=ssh has git pass -o SendEnv=GIT_PROTOCOL,
- * which sshd takes, so protocol version 2 is used.
+ * macssh and nothing else: git's probe, macssh -G, tells it that macssh
+ * takes OpenSSH's options, so git passes -p and -o SendEnv=GIT_PROTOCOL,
+ * which sshd takes, and protocol version 2 is used.
  *
  * usage: interop_git DIR, the directory tests/ext/openssh.sh built in.
  */
@@ -91,7 +92,7 @@ static void setup(const char *dir)
 		 "-o 'ProxyCommand %s/" OPENSSH "/sshd -i -f %s -E %s'",
 		 macssh_path, known, dir, dir, cfg, log);
 	put_env("GIT_SSH_COMMAND", ssh);
-	put_env("GIT_SSH_VARIANT", "ssh");
+	CHECK_EQ(unsetenv("GIT_SSH_VARIANT"), 0);
 	put_env("HOME", git_dir);
 	put_env("GIT_CONFIG_NOSYSTEM", "1");
 	put_env("GIT_AUTHOR_NAME", "t");
@@ -121,7 +122,7 @@ TEST(push_clone_pull)
 	CHECK(sh("GIT_TRACE_PACKET=1 git ls-remote %s 2>&1 | "
 		 "grep -q 'version 2'", url));
 
-	/* A port, which git passes as -p for the ssh variant. */
+	/* A port, which git passes as -p only for the ssh variant. */
 	CHECK(sh("git ls-remote ssh://" HOST ":2222%s/repo.git | grep -q main",
 		 git_dir));
 
