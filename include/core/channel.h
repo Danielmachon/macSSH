@@ -3,12 +3,19 @@
 #define MACSSH_CORE_CHANNEL_H
 
 /*
- * One session channel (RFC 4254) on the client's side, over a packet
- * layer that is logged in: open, the session's requests, data both
- * ways within the windows, EOF and CLOSE. What the server sends comes
- * back as events. Received data points into the packet layer's input,
- * so the caller copies it out before taking the next message, and says
- * with channel_consumed() when it has gone on, to open our window.
+ * The channels of one connection (RFC 4254 section 5) on the client's
+ * side, over a packet layer that is logged in: opens of any type, the
+ * session's requests, data both ways within the windows, EOF and CLOSE.
+ * What the server sends comes back as events, each for one channel.
+ * Received data points into the packet layer's input, so the caller
+ * copies it out before taking the next message, and says with
+ * channel_consumed() when it has gone on, to open our window.
+ *
+ * Our number for a channel is its place in the table, which is used
+ * again only once both sides have sent CLOSE for it (section 5.3). Any
+ * error, in what the server sends or in sending, ends the table: every
+ * later call returns the same error. So the caller sends data only while
+ * the packet layer's output has room for it.
  */
 
 #include <stdbool.h>
@@ -23,6 +30,8 @@
 #define CHANNEL_PACKET		(32 * 1024)
 /* Longer texts from the server are cut. */
 #define CHANNEL_TEXT_MAX	256
+/* Most channels at once, being opened, open or being closed. */
+#define CHANNELS_MAX		1024
 
 /* A terminal's size in characters, and in pixels, 0 if not known. */
 struct channel_winsize {
@@ -31,25 +40,29 @@ struct channel_winsize {
 
 enum channel_event {
 	CHANNEL_WAIT,
-	CHANNEL_OPENED,
+	CHANNEL_OPENED,		/* ours, confirmed */
+	CHANNEL_REFUSED,	/* ours, refused: open_failure and text */
 	CHANNEL_DATA,		/* data, data_len: for stdout */
 	CHANNEL_STDERR,		/* the same, for stderr */
 	CHANNEL_EOF,		/* no more data comes */
 	CHANNEL_REPLY,		/* to the oldest request: reply_ok */
 	CHANNEL_EXIT,		/* exit_status or exit_signal is set */
 	CHANNEL_CLOSED,		/* by both sides */
-	CHANNEL_PASS,		/* not the channel's: the caller's */
+	CHANNEL_PASS,		/* not a channel's: the caller's */
 };
 
 enum channel_state {
-	CHANNEL_IDLE,
 	CHANNEL_OPENING,
 	CHANNEL_OPEN,
-	CHANNEL_DONE,		/* closed */
+	CHANNEL_DONE,		/* refused, or closed by both sides */
 };
 
+struct channels;
+
 struct channel {
-	struct packet *p;
+	struct channels *tab;
+	uint32_t id;			/* ours, its place in the table */
+	char kind[SSH_NAME_MAX + 1];	/* its channel type */
 	enum channel_state state;
 	uint32_t peer_id;
 	/* What we may send now, and at most at once. */
@@ -57,6 +70,8 @@ struct channel {
 	/* What the server may still send, and what has gone on since. */
 	uint32_t recv_window, consumed;
 	bool eof_sent, eof_rcvd, close_sent;
+	/* Freed by the caller before the end: dropped once it comes. */
+	bool dropped;
 	/* Requests sent that want a reply, and the last reply. */
 	unsigned int replies_due;
 	bool reply_ok;
@@ -69,17 +84,56 @@ struct channel {
 	/* Why the server would not open it. */
 	uint32_t open_failure;
 	char text[CHANNEL_TEXT_MAX + 1];
+	/* The client's: who takes its events. */
+	void *owner;
+};
+
+struct channels {
+	struct packet *p;
+	struct channel *slot[CHANNELS_MAX];
+	size_t n;			/* slots in use */
 	int err;
 };
 
-/* Ask for a session channel over @p. */
-int channel_open(struct channel *ch, struct packet *p);
+void channels_init(struct channels *t, struct packet *p);
+
+/* Free every channel, without a word to the server. */
+void channels_free(struct channels *t);
 
 /*
- * Take a received message: an event, or an error that stays.
- * -ECONNREFUSED if the server would not open the channel.
+ * Take a received message: an event, with @ch set to the channel it
+ * concerns, or an error that stays. -EPROTO for a channel that is not
+ * in use, or a message out of place in it.
  */
-int channel_recv(struct channel *ch, const uint8_t *pl, size_t len);
+int channels_recv(struct channels *t, const uint8_t *pl, size_t len,
+		  struct channel **ch);
+
+/* The channel in use at *@i or after, and *@i past it; NULL at the end. */
+struct channel *channels_next(const struct channels *t, size_t *i);
+
+/*
+ * Ask for a channel of type @kind, with the @len bytes at @extra after
+ * the fields every open has (section 5.1). -EMFILE if the table is
+ * full.
+ */
+int channel_open(struct channels *t, const char *kind, const void *extra,
+		 size_t len, struct channel **ch);
+int channel_open_session(struct channels *t, struct channel **ch);
+
+/*
+ * Section 7.2: a TCP connection from the server to @host and @port,
+ * for the client's end at @orig and @orig_port.
+ */
+int channel_open_direct_tcpip(struct channels *t, const char *host,
+			      uint32_t port, const char *orig,
+			      uint32_t orig_port, struct channel **ch);
+
+/*
+ * The caller is done with @ch. Once refused or closed by both sides it
+ * is freed at once; otherwise it is closed, and freed when the server's
+ * CLOSE comes, its events dropped until then.
+ */
+int channel_free(struct channel *ch);
 
 /*
  * The session's requests, each wanting a reply but window-change:

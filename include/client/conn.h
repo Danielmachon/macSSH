@@ -15,6 +15,7 @@
 
 #include "client/config.h"
 #include "client/knownhosts.h"
+#include "core/channel.h"
 #include "core/kex.h"
 #include "core/packet.h"
 #include "core/version.h"
@@ -60,6 +61,8 @@ struct conn {
 	struct version v;
 	struct packet p;
 	struct kex k;
+	/* Its channels, once logged in. */
+	struct channels chans;
 	/* The server's first KEXINIT, to say what it offers. */
 	struct buf kexinit;
 	struct kh_result kh;

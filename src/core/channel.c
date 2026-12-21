@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/channel.h"
 #include "core/ssh.h"
 
 #define CHANNEL_SESSION		"session"
-/* Our one channel's number. */
-#define LOCAL_ID		0
+#define CHANNEL_DIRECT_TCPIP	"direct-tcpip"
 /* RFC 4254 section 5.2: the one kind of extended data. */
 #define EXTENDED_STDERR		1
 /* Section 5.1: why an open the server asks for is refused. */
@@ -17,14 +17,16 @@
 #define DATA_HEADER		(1 + 2 * BUF_U32_LEN)
 /* What a request of ours holds besides its own fields. */
 #define REQUEST_ROOM		(1 + 3 * BUF_U32_LEN + SSH_NAME_MAX + 1)
+/* An open: its type, its kind and three numbers, before its own fields. */
+#define OPEN_ROOM		(1 + 4 * BUF_U32_LEN + SSH_NAME_MAX)
 #define EXIT_STATUS		"exit-status"
 /* Our window is opened again once half of it has gone on. */
 #define CHANNEL_ADJUST_AT	(CHANNEL_WINDOW / 2)
 #define EXIT_SIGNAL		"exit-signal"
 
-static int fail(struct channel *ch, int err)
+static int fail(struct channels *t, int err)
 {
-	ch->err = err;
+	t->err = err;
 
 	return err;
 }
@@ -32,11 +34,11 @@ static int fail(struct channel *ch, int err)
 static int send_buf(struct channel *ch, struct buf *b, int err)
 {
 	if (!err)
-		err = packet_send(ch->p, b->data, b->len);
+		err = packet_send(ch->tab->p, b->data, b->len);
 
 	buf_free(b);
 
-	return err ? fail(ch, err) : 0;
+	return err ? fail(ch->tab, err) : 0;
 }
 
 /* A message of @type on the server's channel, and its number. */
@@ -59,21 +61,94 @@ static int send_simple(struct channel *ch, uint8_t type)
 	return send_buf(ch, &b, put_head(ch, &b, type));
 }
 
-int channel_open(struct channel *ch, struct packet *p)
+void channels_init(struct channels *t, struct packet *p)
 {
+	memset(t, 0, sizeof(*t));
+	t->p = p;
+}
+
+static void release(struct channel *ch)
+{
+	struct channels *t = ch->tab;
+
+	t->slot[ch->id] = NULL;
+	t->n--;
+	free(ch);
+}
+
+void channels_free(struct channels *t)
+{
+	for (size_t i = 0; i < CHANNELS_MAX; i++) {
+		if (t->slot[i])
+			release(t->slot[i]);
+	}
+}
+
+struct channel *channels_next(const struct channels *t, size_t *i)
+{
+	for (; *i < CHANNELS_MAX; (*i)++) {
+		if (t->slot[*i])
+			return t->slot[(*i)++];
+	}
+
+	return NULL;
+}
+
+/* A free place in the table for a channel of @kind. */
+static int new_channel(struct channels *t, const char *kind,
+		       struct channel **chp)
+{
+	size_t len = strlen(kind), i = 0;
+	struct channel *ch;
+
+	if (!len || len > SSH_NAME_MAX)
+		return -EINVAL;
+
+	if (t->n == CHANNELS_MAX)
+		return -EMFILE;
+
+	while (t->slot[i])
+		i++;
+
+	ch = calloc(1, sizeof(*ch));
+	if (!ch)
+		return -ENOMEM;
+
+	ch->tab = t;
+	ch->id = i;
+	memcpy(ch->kind, kind, len);
+	ch->recv_window = CHANNEL_WINDOW;
+	t->slot[i] = ch;
+	t->n++;
+	*chp = ch;
+
+	return 0;
+}
+
+int channel_open(struct channels *t, const char *kind, const void *extra,
+		 size_t len, struct channel **chp)
+{
+	struct channel *ch;
 	struct buf b;
 	int err;
 
-	memset(ch, 0, sizeof(*ch));
-	ch->p = p;
-	ch->recv_window = CHANNEL_WINDOW;
-	buf_init(&b, REQUEST_ROOM);
+	if (t->err)
+		return t->err;
+
+	if (len > PACKET_PAYLOAD_MAX - OPEN_ROOM)
+		return -EMSGSIZE;
+
+	err = new_channel(t, kind, &ch);
+	if (err)
+		return err;
+
+	buf_init(&b, OPEN_ROOM + len);
 	err = buf_put_u8(&b, SSH_MSG_CHANNEL_OPEN);
 	if (!err)
-		err = buf_put_cstring(&b, CHANNEL_SESSION);
+		err = buf_put_cstring(&b, kind);
 
 	if (!err)
-		err = buf_put_u32(&b, LOCAL_ID);
+		err = buf_put_u32(&b, ch->id);
 
 	if (!err)
 		err = buf_put_u32(&b, CHANNEL_WINDOW);
@@ -81,14 +156,61 @@ int channel_open(struct channel *ch, struct packet *p)
 	if (!err)
 		err = buf_put_u32(&b, CHANNEL_PACKET);
 
-	ch->state = CHANNEL_OPENING;
+	if (!err)
+		err = buf_put_bytes(&b, extra, len);
 
-	return send_buf(ch, &b, err);
+	ch->state = CHANNEL_OPENING;
+	err = send_buf(ch, &b, err);
+	if (err) {
+		release(ch);
+		return err;
+	}
+
+	*chp = ch;
+
+	return 0;
+}
+
+int channel_open_session(struct channels *t, struct channel **ch)
+{
+	return channel_open(t, CHANNEL_SESSION, NULL, 0, ch);
+}
+
+int channel_open_direct_tcpip(struct channels *t, const char *host,
+			      uint32_t port, const char *orig,
+			      uint32_t orig_port, struct channel **ch)
+{
+	struct buf b;
+	int err;
+
+	buf_init(&b, PACKET_PAYLOAD_MAX - OPEN_ROOM);
+	err = buf_put_cstring(&b, host);
+	if (!err)
+		err = buf_put_u32(&b, port);
+
+	if (!err)
+		err = buf_put_cstring(&b, orig);
+
+	if (!err)
+		err = buf_put_u32(&b, orig_port);
+
+	if (!err)
+		err = channel_open(t, CHANNEL_DIRECT_TCPIP, b.data, b.len, ch);
+
+	buf_free(&b);
+
+	return err;
 }
 
 static bool usable(const struct channel *ch)
 {
-	return !ch->err && ch->state == CHANNEL_OPEN && !ch->close_sent;
+	return !ch->tab->err && ch->state == CHANNEL_OPEN && !ch->close_sent;
+}
+
+/* Why @ch cannot be used: the table's error, or a wrong state. */
+static int unusable(const struct channel *ch)
+{
+	return ch->tab->err ? ch->tab->err : -EINVAL;
 }
 
 /* Start a request called @name, wanting a reply or not. */
@@ -134,7 +256,7 @@ int channel_pty(struct channel *ch, const char *term,
 	int err;
 
 	if (!usable(ch))
-		return ch->err ? ch->err : -EINVAL;
+		return unusable(ch);
 
 	buf_init(&b, PACKET_PAYLOAD_MAX);
 	err = put_request(ch, &b, "pty-req", true);
@@ -156,7 +278,7 @@ int channel_env(struct channel *ch, const char *name, const char *value)
 	int err;
 
 	if (!usable(ch))
-		return ch->err ? ch->err : -EINVAL;
+		return unusable(ch);
 
 	buf_init(&b, PACKET_PAYLOAD_MAX);
 	err = put_request(ch, &b, "env", true);
@@ -175,7 +297,7 @@ int channel_exec(struct channel *ch, const char *command)
 	int err;
 
 	if (!usable(ch))
-		return ch->err ? ch->err : -EINVAL;
+		return unusable(ch);
 
 	buf_init(&b, PACKET_PAYLOAD_MAX);
 	err = put_request(ch, &b, "exec", true);
@@ -190,7 +312,7 @@ int channel_shell(struct channel *ch)
 	struct buf b;
 
 	if (!usable(ch))
-		return ch->err ? ch->err : -EINVAL;
+		return unusable(ch);
 
 	buf_init(&b, REQUEST_ROOM);
 
@@ -204,7 +326,7 @@ int channel_window_change(struct channel *ch,
 	int err;
 
 	if (!usable(ch))
-		return ch->err ? ch->err : -EINVAL;
+		return unusable(ch);
 
 	buf_init(&b, PACKET_PAYLOAD_MAX);
 	err = put_request(ch, &b, "window-change", false);
@@ -235,8 +357,8 @@ int channel_send(struct channel *ch, const void *data, size_t len)
 	struct buf b;
 	int err;
 
-	if (ch->err)
-		return ch->err;
+	if (ch->tab->err)
+		return ch->tab->err;
 
 	if (!len || len > channel_room(ch))
 		return -EINVAL;
@@ -257,8 +379,8 @@ int channel_consumed(struct channel *ch, size_t n)
 	struct buf b;
 	int err;
 
-	if (ch->err)
-		return ch->err;
+	if (ch->tab->err)
+		return ch->tab->err;
 
 	/* No more than has come. */
 	if (n > CHANNEL_WINDOW - ch->recv_window - ch->consumed)
@@ -284,7 +406,7 @@ int channel_consumed(struct channel *ch, size_t n)
 int channel_eof(struct channel *ch)
 {
 	if (!usable(ch) || ch->eof_sent)
-		return ch->err ? ch->err : -EINVAL;
+		return unusable(ch);
 
 	ch->eof_sent = true;
 
@@ -294,11 +416,28 @@ int channel_eof(struct channel *ch)
 int channel_close(struct channel *ch)
 {
 	if (!usable(ch))
-		return ch->err ? ch->err : -EINVAL;
+		return unusable(ch);
 
 	ch->close_sent = true;
 
 	return send_simple(ch, SSH_MSG_CHANNEL_CLOSE);
+}
+
+int channel_free(struct channel *ch)
+{
+	if (ch->state == CHANNEL_DONE) {
+		release(ch);
+		return 0;
+	}
+
+	ch->dropped = true;
+	ch->owner = NULL;
+
+	/* Being opened, it is closed once it is open. */
+	if (ch->state != CHANNEL_OPEN || ch->close_sent)
+		return 0;
+
+	return channel_close(ch);
 }
 
 /* Copy @n bytes of text from the server, cut to fit @size. */
@@ -312,7 +451,7 @@ static void copy_text(char *dst, size_t size, const uint8_t *src, size_t n)
 }
 
 /* The server would open a channel to us: we take none. */
-static int refuse_open(struct channel *ch, struct rd *r)
+static int refuse_open(struct channels *t, struct rd *r)
 {
 	const uint8_t *kind;
 	uint32_t sender;
@@ -321,7 +460,7 @@ static int refuse_open(struct channel *ch, struct rd *r)
 	int err;
 
 	if (rd_string(r, &kind, &n) || rd_u32(r, &sender))
-		return fail(ch, -EBADMSG);
+		return fail(t, -EBADMSG);
 
 	buf_init(&b, REQUEST_ROOM);
 	err = buf_put_u8(&b, SSH_MSG_CHANNEL_OPEN_FAILURE);
@@ -337,16 +476,19 @@ static int refuse_open(struct channel *ch, struct rd *r)
 	if (!err)
 		err = buf_put_cstring(&b, "");
 
-	err = send_buf(ch, &b, err);
+	if (!err)
+		err = packet_send(t->p, b.data, b.len);
 
-	return err ? err : CHANNEL_WAIT;
+	buf_free(&b);
+
+	return err ? fail(t, err) : CHANNEL_WAIT;
 }
 
 static int opened(struct channel *ch, struct rd *r)
 {
 	if (rd_u32(r, &ch->peer_id) || rd_u32(r, &ch->send_window) ||
 	    rd_u32(r, &ch->send_max) || rd_end(r) || !ch->send_max)
-		return fail(ch, -EBADMSG);
+		return fail(ch->tab, -EBADMSG);
 
 	ch->state = CHANNEL_OPEN;
 
@@ -360,12 +502,12 @@ static int open_failed(struct channel *ch, struct rd *r)
 
 	if (rd_u32(r, &ch->open_failure) || rd_string(r, &text, &n) ||
 	    rd_string(r, &lang, &lang_len) || rd_end(r))
-		return fail(ch, -EBADMSG);
+		return fail(ch->tab, -EBADMSG);
 
 	copy_text(ch->text, sizeof(ch->text), text, n);
 	ch->state = CHANNEL_DONE;
 
-	return fail(ch, -ECONNREFUSED);
+	return CHANNEL_REFUSED;
 }
 
 static int adjust(struct channel *ch, struct rd *r)
@@ -373,10 +515,10 @@ static int adjust(struct channel *ch, struct rd *r)
 	uint32_t n;
 
 	if (rd_u32(r, &n) || rd_end(r))
-		return fail(ch, -EBADMSG);
+		return fail(ch->tab, -EBADMSG);
 
 	if (n > UINT32_MAX - ch->send_window)
-		return fail(ch, -EPROTO);
+		return fail(ch->tab, -EPROTO);
 
 	ch->send_window += n;
 
@@ -392,11 +534,11 @@ static int data(struct channel *ch, struct rd *r, bool extended)
 
 	if ((extended && rd_u32(r, &code)) || rd_string(r, &p, &n) ||
 	    rd_end(r))
-		return fail(ch, -EBADMSG);
+		return fail(ch->tab, -EBADMSG);
 
 	if (ch->eof_rcvd || code != EXTENDED_STDERR || n > ch->recv_window ||
 	    n > CHANNEL_PACKET)
-		return fail(ch, -EPROTO);
+		return fail(ch->tab, -EPROTO);
 
 	ch->recv_window -= n;
 	ch->data = p;
@@ -411,10 +553,10 @@ static int data(struct channel *ch, struct rd *r, bool extended)
 static int eof(struct channel *ch, struct rd *r)
 {
 	if (rd_end(r))
-		return fail(ch, -EBADMSG);
+		return fail(ch->tab, -EBADMSG);
 
 	if (ch->eof_rcvd)
-		return fail(ch, -EPROTO);
+		return fail(ch->tab, -EPROTO);
 
 	ch->eof_rcvd = true;
 
@@ -426,7 +568,7 @@ static int closed(struct channel *ch, struct rd *r)
 	int err;
 
 	if (rd_end(r))
-		return fail(ch, -EBADMSG);
+		return fail(ch->tab, -EBADMSG);
 
 	/* RFC 4254 section 5.3: a CLOSE is answered by one. */
 	if (!ch->close_sent) {
@@ -449,7 +591,7 @@ static int exit_signal(struct channel *ch, struct rd *r)
 	if (rd_string(r, &name, &n) || rd_bool(r, &ch->core_dumped) ||
 	    rd_string(r, &text, &text_len) || rd_string(r, &lang, &lang_len) ||
 	    rd_end(r))
-		return fail(ch, -EBADMSG);
+		return fail(ch->tab, -EBADMSG);
 
 	copy_text(ch->exit_signal, sizeof(ch->exit_signal), name, n);
 	copy_text(ch->text, sizeof(ch->text), text, text_len);
@@ -470,11 +612,11 @@ static int request(struct channel *ch, struct rd *r)
 	size_t n;
 
 	if (rd_string(r, &name, &n) || rd_bool(r, &want_reply))
-		return fail(ch, -EBADMSG);
+		return fail(ch->tab, -EBADMSG);
 
 	if (name_is(name, n, EXIT_STATUS)) {
 		if (rd_u32(r, &ch->exit_status) || rd_end(r))
-			return fail(ch, -EBADMSG);
+			return fail(ch->tab, -EBADMSG);
 
 		ch->exited = true;
 		return CHANNEL_EXIT;
@@ -483,8 +625,11 @@ static int request(struct channel *ch, struct rd *r)
 	if (name_is(name, n, EXIT_SIGNAL))
 		return exit_signal(ch, r);
 
-	/* Others, such as keepalive@openssh.com, are not taken. */
-	if (want_reply) {
+	/*
+	 * Others, such as keepalive@openssh.com, are not taken; once our
+	 * CLOSE is sent, nothing more is, as OpenSSH's clientloop.c.
+	 */
+	if (want_reply && !ch->close_sent) {
 		int err = send_simple(ch, SSH_MSG_CHANNEL_FAILURE);
 
 		if (err)
@@ -497,10 +642,10 @@ static int request(struct channel *ch, struct rd *r)
 static int reply(struct channel *ch, struct rd *r, bool ok)
 {
 	if (rd_end(r))
-		return fail(ch, -EBADMSG);
+		return fail(ch->tab, -EBADMSG);
 
 	if (!ch->replies_due)
-		return fail(ch, -EPROTO);
+		return fail(ch->tab, -EPROTO);
 
 	ch->replies_due--;
 	ch->reply_ok = ok;
@@ -508,61 +653,95 @@ static int reply(struct channel *ch, struct rd *r, bool ok)
 	return CHANNEL_REPLY;
 }
 
-int channel_recv(struct channel *ch, const uint8_t *pl, size_t len)
+/* A message for @ch, which is being opened or is open. */
+static int take(struct channel *ch, uint8_t type, struct rd *r)
 {
+	if (ch->state == CHANNEL_OPENING) {
+		if (type == SSH_MSG_CHANNEL_OPEN_CONFIRMATION)
+			return opened(ch, r);
+
+		if (type == SSH_MSG_CHANNEL_OPEN_FAILURE)
+			return open_failed(ch, r);
+
+		return fail(ch->tab, -EPROTO);
+	}
+
+	switch (type) {
+	case SSH_MSG_CHANNEL_WINDOW_ADJUST:
+		return adjust(ch, r);
+	case SSH_MSG_CHANNEL_DATA:
+		return data(ch, r, false);
+	case SSH_MSG_CHANNEL_EXTENDED_DATA:
+		return data(ch, r, true);
+	case SSH_MSG_CHANNEL_EOF:
+		return eof(ch, r);
+	case SSH_MSG_CHANNEL_CLOSE:
+		return closed(ch, r);
+	case SSH_MSG_CHANNEL_REQUEST:
+		return request(ch, r);
+	case SSH_MSG_CHANNEL_SUCCESS:
+		return reply(ch, r, true);
+	case SSH_MSG_CHANNEL_FAILURE:
+		return reply(ch, r, false);
+	default:
+		/* Another confirmation or failure of an open. */
+		return fail(ch->tab, -EPROTO);
+	}
+}
+
+/* What an event of a channel its caller freed comes to. */
+static int dropped(struct channel *ch, int ev)
+{
+	int err = 0;
+
+	if (ev == CHANNEL_OPENED)
+		err = channel_close(ch);
+	else if (ev == CHANNEL_REFUSED || ev == CHANNEL_CLOSED)
+		release(ch);
+
+	return err ? err : CHANNEL_WAIT;
+}
+
+int channels_recv(struct channels *t, const uint8_t *pl, size_t len,
+		  struct channel **chp)
+{
+	struct channel *ch;
 	uint8_t type;
 	struct rd r;
 	uint32_t id;
+	int ev;
 
-	if (ch->err)
-		return ch->err;
+	*chp = NULL;
+
+	if (t->err)
+		return t->err;
 
 	rd_init(&r, pl, len);
 	if (rd_u8(&r, &type))
-		return fail(ch, -EBADMSG);
+		return fail(t, -EBADMSG);
 
 	if (type < SSH_MSG_CHANNEL_OPEN || type > SSH_MSG_CHANNEL_FAILURE)
 		return CHANNEL_PASS;
 
 	if (type == SSH_MSG_CHANNEL_OPEN)
-		return refuse_open(ch, &r);
+		return refuse_open(t, &r);
 
 	if (rd_u32(&r, &id))
-		return fail(ch, -EBADMSG);
+		return fail(t, -EBADMSG);
 
-	if (id != LOCAL_ID || ch->state == CHANNEL_IDLE ||
-	    ch->state == CHANNEL_DONE)
-		return fail(ch, -EPROTO);
+	if (id >= CHANNELS_MAX || !t->slot[id] ||
+	    t->slot[id]->state == CHANNEL_DONE)
+		return fail(t, -EPROTO);
 
-	if (ch->state == CHANNEL_OPENING) {
-		if (type == SSH_MSG_CHANNEL_OPEN_CONFIRMATION)
-			return opened(ch, &r);
+	ch = t->slot[id];
+	ev = take(ch, type, &r);
+	if (ev < 0)
+		return ev;
 
-		if (type == SSH_MSG_CHANNEL_OPEN_FAILURE)
-			return open_failed(ch, &r);
+	if (ch->dropped)
+		return dropped(ch, ev);
 
-		return fail(ch, -EPROTO);
-	}
+	*chp = ch;
 
-	switch (type) {
-	case SSH_MSG_CHANNEL_WINDOW_ADJUST:
-		return adjust(ch, &r);
-	case SSH_MSG_CHANNEL_DATA:
-		return data(ch, &r, false);
-	case SSH_MSG_CHANNEL_EXTENDED_DATA:
-		return data(ch, &r, true);
-	case SSH_MSG_CHANNEL_EOF:
-		return eof(ch, &r);
-	case SSH_MSG_CHANNEL_CLOSE:
-		return closed(ch, &r);
-	case SSH_MSG_CHANNEL_REQUEST:
-		return request(ch, &r);
-	case SSH_MSG_CHANNEL_SUCCESS:
-		return reply(ch, &r, true);
-	case SSH_MSG_CHANNEL_FAILURE:
-		return reply(ch, &r, false);
-	default:
-		/* Another confirmation or failure of an open. */
-		return fail(ch, -EPROTO);
-	}
+	return ev;
 }

@@ -49,7 +49,7 @@ enum request { REQ_PTY, REQ_ENV, REQ_COMMAND };
 struct run {
 	struct conn *c;
 	const struct session_opts *o;
-	struct channel ch;
+	struct channel *ch;
 	/* The host key update, after login. */
 	struct hostkeys hk;
 	/* What waits for stdout and stderr: our window holds both. */
@@ -76,7 +76,7 @@ static bool may_read(const struct run *r)
 	const uint8_t *data;
 	size_t len;
 
-	if (r->in_eof || !r->started || busy(r) || !channel_room(&r->ch))
+	if (r->in_eof || !r->started || busy(r) || !channel_room(r->ch))
 		return false;
 
 	packet_out(&r->c->p, &data, &len);
@@ -113,7 +113,7 @@ static int send_env(struct run *r)
 		if (!want)
 			continue;
 
-		err = channel_env(&r->ch, name, eq + 1);
+		err = channel_env(r->ch, name, eq + 1);
 		r->requests[r->n_requests++] = REQ_ENV;
 	}
 
@@ -159,7 +159,7 @@ static int start(struct run *r)
 		else
 			modes[n++] = 0;
 
-		err = channel_pty(&r->ch, term ? term : "", &ws, modes, n);
+		err = channel_pty(r->ch, term ? term : "", &ws, modes, n);
 		r->requests[r->n_requests++] = REQ_PTY;
 	}
 
@@ -167,9 +167,9 @@ static int start(struct run *r)
 		err = send_env(r);
 
 	if (!err && o->command)
-		err = channel_exec(&r->ch, o->command);
+		err = channel_exec(r->ch, o->command);
 	else if (!err)
-		err = channel_shell(&r->ch);
+		err = channel_shell(r->ch);
 
 	r->requests[r->n_requests++] = REQ_COMMAND;
 
@@ -181,12 +181,12 @@ static int reply(struct run *r)
 	enum request req = r->requests[r->n_replies++];
 	const char *name = r->c->name;
 
-	if (req == REQ_COMMAND && r->ch.reply_ok) {
+	if (req == REQ_COMMAND && r->ch->reply_ok) {
 		r->started = true;
 		return 0;
 	}
 
-	if (r->ch.reply_ok)
+	if (r->ch->reply_ok)
 		return 0;
 
 	if (req == REQ_PTY) {
@@ -196,7 +196,7 @@ static int reply(struct run *r)
 	} else {
 		log_err("%s refused to run %s", name,
 			r->o->command ? "the command" : "a shell");
-		return channel_close(&r->ch);
+		return channel_close(r->ch);
 	}
 
 	return 0;
@@ -242,18 +242,22 @@ static int other(struct run *r, const uint8_t *pl, size_t len)
 static int keep(struct run *r, struct buf *b, bool gone)
 {
 	if (!gone)
-		return buf_put_bytes(b, r->ch.data, r->ch.data_len);
+		return buf_put_bytes(b, r->ch->data, r->ch->data_len);
 
-	r->done += r->ch.data_len;
+	r->done += r->ch->data_len;
 
 	return 0;
 }
 
 static int take(struct run *r, const uint8_t *pl, size_t len)
 {
-	int ev = channel_recv(&r->ch, pl, len);
+	struct channel *ch;
+	int ev;
 
+	ev = channels_recv(&r->c->chans, pl, len, &ch);
 	switch (ev) {
+	case CHANNEL_REFUSED:
+		return -ECONNREFUSED;
 	case CHANNEL_OPENED:
 		r->start_due = true;
 		return 0;
@@ -310,7 +314,7 @@ static int flush(struct run *r, int fd, struct buf *b, bool *gone)
 
 static int read_in(struct run *r)
 {
-	size_t room = channel_room(&r->ch);
+	size_t room = channel_room(r->ch);
 	uint8_t data[CHANNEL_PACKET];
 	ssize_t n;
 
@@ -323,7 +327,7 @@ static int read_in(struct run *r)
 		return errno == EAGAIN || errno == EINTR ? 0 : -errno;
 
 	if (n)
-		return channel_send(&r->ch, data, n);
+		return channel_send(r->ch, data, n);
 
 	r->in_eof = true;
 
@@ -336,11 +340,11 @@ static int window_changed(struct run *r)
 
 	tty_winch_clear();
 
-	if (!r->o->tty || !r->started || r->ch.state != CHANNEL_OPEN ||
+	if (!r->o->tty || !r->started || r->ch->state != CHANNEL_OPEN ||
 	    term_size(r->o->in, &ws))
 		return 0;
 
-	return channel_window_change(&r->ch, &ws);
+	return channel_window_change(r->ch, &ws);
 }
 
 /* Our side of the session, between messages. */
@@ -358,21 +362,21 @@ static int local(struct run *r)
 		err = start(r);
 
 	/* Its output can go nowhere: the command is ended. */
-	if (!err && r->out_gone && r->ch.state == CHANNEL_OPEN &&
-	    !r->ch.close_sent)
-		err = channel_close(&r->ch);
+	if (!err && r->out_gone && r->ch->state == CHANNEL_OPEN &&
+	    !r->ch->close_sent)
+		err = channel_close(r->ch);
 
-	if (!err && r->done && r->ch.state == CHANNEL_OPEN) {
-		err = channel_consumed(&r->ch, r->done);
+	if (!err && r->done && r->ch->state == CHANNEL_OPEN) {
+		err = channel_consumed(r->ch, r->done);
 		r->done = 0;
 	}
 
 	if (!err)
 		err = read_in(r);
 
-	if (!err && r->in_eof && !r->eof_sent && r->ch.state == CHANNEL_OPEN) {
+	if (!err && r->in_eof && !r->eof_sent && r->ch->state == CHANNEL_OPEN) {
 		r->eof_sent = true;
-		err = channel_eof(&r->ch);
+		err = channel_eof(r->ch);
 	}
 
 	if (!err && kex_rekey_due(&r->c->k))
@@ -414,7 +418,7 @@ static int loop(struct run *r)
 			return err;
 
 		/* A CLOSE held by a key exchange goes before we end. */
-		if (r->ch.state == CHANNEL_DONE && !r->out.len &&
+		if (r->ch->state == CHANNEL_DONE && !r->out.len &&
 		    !r->err.len && !busy(r))
 			return 0;
 
@@ -449,7 +453,7 @@ static int loop(struct run *r)
 /* The exit status as OpenSSH gives it, and how it ended said. */
 static int status(const struct run *r)
 {
-	const struct channel *ch = &r->ch;
+	const struct channel *ch = r->ch;
 
 	if (ch->exited && !ch->exit_signal[0])
 		return ch->exit_status & EXIT_BYTE;
@@ -481,7 +485,7 @@ int session_run(struct conn *c, const struct session_opts *o)
 	if (o->tty)
 		tty_enter_raw(o->in);
 
-	err = channel_open(&r.ch, &c->p);
+	err = channel_open_session(&c->chans, &r.ch);
 	if (!err)
 		err = loop(&r);
 
@@ -489,7 +493,7 @@ int session_run(struct conn *c, const struct session_opts *o)
 	tty_restore();
 
 	if (err == -ECONNREFUSED)
-		log_err("%s would not open a session: %s", c->name, r.ch.text);
+		log_err("%s would not open a session: %s", c->name, r.ch->text);
 	else if (err)
 		conn_explain(c, err);
 	else

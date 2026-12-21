@@ -16,7 +16,10 @@
 
 struct side {
 	struct packet p, peer;
-	struct channel ch;
+	struct channels t;
+	struct channel *ch;
+	/* The channel of the last event. */
+	struct channel *last;
 	/* The data of the last message, copied out. */
 	uint8_t got[2 * CHANNEL_PACKET];
 	size_t got_len;
@@ -31,10 +34,13 @@ static void setup(struct side *s)
 	s->p.recv_kex_done = true;
 	s->peer.send_kex_done = true;
 	s->peer.recv_kex_done = true;
+	channels_init(&s->t, &s->p);
 }
 
 static void teardown(struct side *s)
 {
+	channels_free(&s->t);
+	CHECK_EQ(s->t.n, 0);
 	packet_free(&s->p);
 	packet_free(&s->peer);
 }
@@ -69,74 +75,113 @@ static void drain(struct side *s)
 		buf_free(&b);
 }
 
+static int recv_raw(struct side *s, const uint8_t *pl, size_t len)
+{
+	int ret = channels_recv(&s->t, pl, len, &s->last);
+
+	if (ret == CHANNEL_DATA || ret == CHANNEL_STDERR) {
+		memcpy(s->got, s->last->data, s->last->data_len);
+		s->got_len = s->last->data_len;
+	}
+
+	return ret;
+}
+
 /* Take @b: data points into it, so it is copied out first. */
 static int recv_buf(struct side *s, struct buf *b)
 {
-	int ret = channel_recv(&s->ch, b->data, b->len);
-
-	if (ret == CHANNEL_DATA || ret == CHANNEL_STDERR) {
-		memcpy(s->got, s->ch.data, s->ch.data_len);
-		s->got_len = s->ch.data_len;
-	}
+	int ret = recv_raw(s, b->data, b->len);
 
 	buf_free(b);
 
 	return ret;
 }
 
-/* A message of @type for our channel 0, started in @b. */
-static void msg(struct buf *b, uint8_t type)
+/* A message of @type for our channel @id, started in @b. */
+static void msg_to(struct buf *b, uint8_t type, uint32_t id)
 {
 	buf_init(b, MSG_MAX);
 	CHECK_EQ(buf_put_u8(b, type), 0);
-	CHECK_EQ(buf_put_u32(b, 0), 0);
+	CHECK_EQ(buf_put_u32(b, id), 0);
 }
 
-static int recv_simple(struct side *s, uint8_t type)
+/* The same for channel 0. */
+static void msg(struct buf *b, uint8_t type)
+{
+	msg_to(b, type, 0);
+}
+
+static int recv_simple_to(struct side *s, uint8_t type, uint32_t id)
 {
 	struct buf b;
 
-	msg(&b, type);
+	msg_to(&b, type, id);
 
 	return recv_buf(s, &b);
 }
 
-static int confirm(struct side *s, uint32_t window, uint32_t max)
+static int recv_simple(struct side *s, uint8_t type)
+{
+	return recv_simple_to(s, type, 0);
+}
+
+static int confirm_to(struct side *s, uint32_t id, uint32_t peer,
+		      uint32_t window, uint32_t max)
 {
 	struct buf b;
 
-	msg(&b, SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
-	CHECK_EQ(buf_put_u32(&b, PEER_ID), 0);
+	msg_to(&b, SSH_MSG_CHANNEL_OPEN_CONFIRMATION, id);
+	CHECK_EQ(buf_put_u32(&b, peer), 0);
 	CHECK_EQ(buf_put_u32(&b, window), 0);
 	CHECK_EQ(buf_put_u32(&b, max), 0);
 
 	return recv_buf(s, &b);
 }
 
+static int confirm(struct side *s, uint32_t window, uint32_t max)
+{
+	return confirm_to(s, 0, PEER_ID, window, max);
+}
+
+static bool string_is(struct rd *r, const char *want)
+{
+	const uint8_t *p;
+	size_t n;
+
+	return !rd_string(r, &p, &n) && n == strlen(want) &&
+	       !memcmp(p, want, n);
+}
+
+/* Check an open of @kind sent for our channel @id, leaving its own fields. */
+static struct rd check_open(struct side *s, struct buf *b, const char *kind,
+			    uint32_t id)
+{
+	struct rd r;
+	uint32_t v;
+
+	CHECK_EQ(sent(s, b), SSH_MSG_CHANNEL_OPEN);
+	rd_init(&r, b->data + 1, b->len - 1);
+	CHECK(string_is(&r, kind));
+	CHECK(!rd_u32(&r, &v) && v == id);
+	CHECK(!rd_u32(&r, &v) && v == CHANNEL_WINDOW);
+	CHECK(!rd_u32(&r, &v) && v == CHANNEL_PACKET);
+
+	return r;
+}
+
 static void opened(struct side *s)
 {
 	struct buf b;
 	struct rd r;
-	uint32_t v;
 
 	setup(s);
-	CHECK_EQ(channel_open(&s->ch, &s->p), 0);
-	CHECK_EQ(sent(s, &b), SSH_MSG_CHANNEL_OPEN);
-	rd_init(&r, b.data + 1, b.len - 1);
-	{
-		const uint8_t *kind;
-		size_t n;
-
-		CHECK(!rd_string(&r, &kind, &n) && n == 7 &&
-		      !memcmp(kind, "session", 7));
-	}
-
-	CHECK(!rd_u32(&r, &v) && v == 0);
-	CHECK(!rd_u32(&r, &v) && v == CHANNEL_WINDOW);
-	CHECK(!rd_u32(&r, &v) && v == CHANNEL_PACKET);
+	CHECK_EQ(channel_open_session(&s->t, &s->ch), 0);
+	CHECK_EQ(s->ch->id, 0);
+	r = check_open(s, &b, "session", 0);
 	CHECK_EQ(rd_end(&r), 0);
 	buf_free(&b);
 	CHECK_EQ(confirm(s, PEER_WINDOW, PEER_MAX), CHANNEL_OPENED);
+	CHECK(s->last == s->ch);
 }
 
 static int data(struct side *s, size_t n, bool extended, uint32_t code)
@@ -169,15 +214,6 @@ static struct rd check_sent(struct side *s, struct buf *b, uint8_t type)
 	return r;
 }
 
-static bool string_is(struct rd *r, const char *want)
-{
-	const uint8_t *p;
-	size_t n;
-
-	return !rd_string(r, &p, &n) && n == strlen(want) &&
-	       !memcmp(p, want, n);
-}
-
 TEST(requests)
 {
 	static const struct channel_winsize ws2 = { 100, 30, 0x12345678, 7 };
@@ -190,11 +226,11 @@ TEST(requests)
 	bool want;
 
 	opened(&s);
-	CHECK_EQ(channel_pty(&s.ch, "xterm", &ws, modes, sizeof(modes)), 0);
-	CHECK_EQ(channel_env(&s.ch, "GIT_PROTOCOL", "version=2"), 0);
-	CHECK_EQ(channel_exec(&s.ch, "git-upload-pack 'r'"), 0);
-	CHECK_EQ(channel_window_change(&s.ch, &ws2), 0);
-	CHECK_EQ(s.ch.replies_due, 3);
+	CHECK_EQ(channel_pty(s.ch, "xterm", &ws, modes, sizeof(modes)), 0);
+	CHECK_EQ(channel_env(s.ch, "GIT_PROTOCOL", "version=2"), 0);
+	CHECK_EQ(channel_exec(s.ch, "git-upload-pack 'r'"), 0);
+	CHECK_EQ(channel_window_change(s.ch, &ws2), 0);
+	CHECK_EQ(s.ch->replies_due, 3);
 
 	r = check_sent(&s, &b, SSH_MSG_CHANNEL_REQUEST);
 	CHECK(string_is(&r, "pty-req"));
@@ -239,15 +275,15 @@ TEST(requests)
 
 	/* The replies, in order. */
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_SUCCESS), CHANNEL_REPLY);
-	CHECK(s.ch.reply_ok);
+	CHECK(s.ch->reply_ok);
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_FAILURE), CHANNEL_REPLY);
-	CHECK(!s.ch.reply_ok);
+	CHECK(!s.ch->reply_ok);
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_SUCCESS), CHANNEL_REPLY);
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_SUCCESS), -EPROTO);
 	teardown(&s);
 
 	opened(&s);
-	CHECK_EQ(channel_shell(&s.ch), 0);
+	CHECK_EQ(channel_shell(s.ch), 0);
 	r = check_sent(&s, &b, SSH_MSG_CHANNEL_REQUEST);
 	CHECK(string_is(&r, "shell"));
 	CHECK(!rd_bool(&r, &want) && want);
@@ -265,10 +301,10 @@ TEST(sending)
 
 	opened(&s);
 	drain(&s);
-	CHECK_EQ(channel_room(&s.ch), PEER_MAX);
-	CHECK_EQ(channel_send(&s.ch, bytes, PEER_MAX + 1), -EINVAL);
-	CHECK_EQ(channel_send(&s.ch, bytes, 0), -EINVAL);
-	CHECK_EQ(channel_send(&s.ch, bytes, PEER_MAX), 0);
+	CHECK_EQ(channel_room(s.ch), PEER_MAX);
+	CHECK_EQ(channel_send(s.ch, bytes, PEER_MAX + 1), -EINVAL);
+	CHECK_EQ(channel_send(s.ch, bytes, 0), -EINVAL);
+	CHECK_EQ(channel_send(s.ch, bytes, PEER_MAX), 0);
 	r = check_sent(&s, &b, SSH_MSG_CHANNEL_DATA);
 	{
 		const uint8_t *p;
@@ -278,22 +314,22 @@ TEST(sending)
 	}
 
 	buf_free(&b);
-	CHECK_EQ(channel_send(&s.ch, bytes, PEER_MAX), 0);
+	CHECK_EQ(channel_send(s.ch, bytes, PEER_MAX), 0);
 
 	/* 20 left of the window. */
-	CHECK_EQ(channel_room(&s.ch), PEER_WINDOW - 2 * PEER_MAX);
-	CHECK_EQ(channel_send(&s.ch, bytes, PEER_WINDOW - 2 * PEER_MAX), 0);
-	CHECK_EQ(channel_room(&s.ch), 0);
+	CHECK_EQ(channel_room(s.ch), PEER_WINDOW - 2 * PEER_MAX);
+	CHECK_EQ(channel_send(s.ch, bytes, PEER_WINDOW - 2 * PEER_MAX), 0);
+	CHECK_EQ(channel_room(s.ch), 0);
 	msg(&b, SSH_MSG_CHANNEL_WINDOW_ADJUST);
 	CHECK_EQ(buf_put_u32(&b, 1000), 0);
 	CHECK_EQ(recv_buf(&s, &b), CHANNEL_WAIT);
-	CHECK_EQ(channel_room(&s.ch), PEER_MAX);
+	CHECK_EQ(channel_room(s.ch), PEER_MAX);
 
 	/* After EOF, nothing. */
-	CHECK_EQ(channel_eof(&s.ch), 0);
-	CHECK_EQ(channel_eof(&s.ch), -EINVAL);
-	CHECK_EQ(channel_room(&s.ch), 0);
-	CHECK_EQ(channel_send(&s.ch, bytes, 1), -EINVAL);
+	CHECK_EQ(channel_eof(s.ch), 0);
+	CHECK_EQ(channel_eof(s.ch), -EINVAL);
+	CHECK_EQ(channel_room(s.ch), 0);
+	CHECK_EQ(channel_send(s.ch, bytes, 1), -EINVAL);
 	drain(&s);
 
 	/* A window past 2^32 - 1. */
@@ -304,10 +340,10 @@ TEST(sending)
 
 	/* A large window: our packet layer bounds it. */
 	setup(&s);
-	CHECK_EQ(channel_open(&s.ch, &s.p), 0);
+	CHECK_EQ(channel_open_session(&s.t, &s.ch), 0);
 	CHECK_EQ(confirm(&s, UINT32_MAX, UINT32_MAX), CHANNEL_OPENED);
-	CHECK(channel_room(&s.ch) < PACKET_PAYLOAD_MAX);
-	CHECK(channel_room(&s.ch) > PACKET_PAYLOAD_MAX - 16);
+	CHECK(channel_room(s.ch) < PACKET_PAYLOAD_MAX);
+	CHECK(channel_room(s.ch) > PACKET_PAYLOAD_MAX - 16);
 	teardown(&s);
 }
 
@@ -326,11 +362,11 @@ TEST(receiving)
 	CHECK_EQ(data(&s, 3, true, 1), CHANNEL_STDERR);
 	CHECK_EQ(s.got_len, 3);
 	CHECK_EQ(data(&s, 0, false, 0), CHANNEL_WAIT);
-	CHECK_EQ(s.ch.recv_window, CHANNEL_WINDOW - 8);
+	CHECK_EQ(s.ch->recv_window, CHANNEL_WINDOW - 8);
 
 	/* More taken than came. */
-	CHECK_EQ(channel_consumed(&s.ch, 9), -EINVAL);
-	CHECK_EQ(channel_consumed(&s.ch, 8), 0);
+	CHECK_EQ(channel_consumed(s.ch, 9), -EINVAL);
+	CHECK_EQ(channel_consumed(s.ch, 8), 0);
 	CHECK_EQ(sent(&s, &b), -1);
 
 	/* Fill the window; half of it gone on opens it again. */
@@ -346,18 +382,18 @@ TEST(receiving)
 	for (int i = 0; i < CHANNEL_WINDOW / CHANNEL_PACKET; i++)
 		CHECK_EQ(data(&s, CHANNEL_PACKET, false, 0), CHANNEL_DATA);
 
-	CHECK_EQ(s.ch.recv_window, 0);
-	CHECK_EQ(channel_consumed(&s.ch, CHANNEL_WINDOW / 2 - 1), 0);
+	CHECK_EQ(s.ch->recv_window, 0);
+	CHECK_EQ(channel_consumed(s.ch, CHANNEL_WINDOW / 2 - 1), 0);
 	CHECK_EQ(sent(&s, &b), -1);
-	CHECK_EQ(channel_consumed(&s.ch, 1), 0);
+	CHECK_EQ(channel_consumed(s.ch, 1), 0);
 	r = check_sent(&s, &b, SSH_MSG_CHANNEL_WINDOW_ADJUST);
 	CHECK(!rd_u32(&r, &v) && v == CHANNEL_WINDOW / 2);
 	buf_free(&b);
-	CHECK_EQ(s.ch.recv_window, CHANNEL_WINDOW / 2);
+	CHECK_EQ(s.ch->recv_window, CHANNEL_WINDOW / 2);
 	CHECK_EQ(data(&s, CHANNEL_PACKET, false, 0), CHANNEL_DATA);
 
 	/* Counted afresh: no adjust for one packet more. */
-	CHECK_EQ(channel_consumed(&s.ch, CHANNEL_PACKET), 0);
+	CHECK_EQ(channel_consumed(s.ch, CHANNEL_PACKET), 0);
 	CHECK_EQ(sent(&s, &b), -1);
 	teardown(&s);
 
@@ -390,8 +426,8 @@ TEST(exit_and_close)
 	CHECK_EQ(buf_put_bool(&b, false), 0);
 	CHECK_EQ(buf_put_u32(&b, 3), 0);
 	CHECK_EQ(recv_buf(&s, &b), CHANNEL_EXIT);
-	CHECK(s.ch.exited);
-	CHECK_EQ(s.ch.exit_status, 3);
+	CHECK(s.ch->exited);
+	CHECK_EQ(s.ch->exit_status, 3);
 	msg(&b, SSH_MSG_CHANNEL_REQUEST);
 	CHECK_EQ(buf_put_cstring(&b, "exit-signal"), 0);
 	CHECK_EQ(buf_put_bool(&b, false), 0);
@@ -400,9 +436,9 @@ TEST(exit_and_close)
 	CHECK_EQ(buf_put_cstring(&b, "ended\x1b"), 0);
 	CHECK_EQ(buf_put_cstring(&b, ""), 0);
 	CHECK_EQ(recv_buf(&s, &b), CHANNEL_EXIT);
-	CHECK(!strcmp(s.ch.exit_signal, "TERM"));
-	CHECK(s.ch.core_dumped);
-	CHECK(!strcmp(s.ch.text, "ended\x1b"));
+	CHECK(!strcmp(s.ch->exit_signal, "TERM"));
+	CHECK(s.ch->core_dumped);
+	CHECK(!strcmp(s.ch->text, "ended\x1b"));
 
 	/* Requests not taken get a failure if they want a reply. */
 	msg(&b, SSH_MSG_CHANNEL_REQUEST);
@@ -422,17 +458,17 @@ TEST(exit_and_close)
 	check_sent(&s, &b, SSH_MSG_CHANNEL_CLOSE);
 	buf_free(&b);
 	CHECK_EQ(sent(&s, &b), -1);
-	CHECK_EQ(channel_close(&s.ch), -EINVAL);
+	CHECK_EQ(channel_close(s.ch), -EINVAL);
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_EOF), -EPROTO);
 	teardown(&s);
 
 	/* We close first: no second CLOSE. */
 	opened(&s);
 	drain(&s);
-	CHECK_EQ(channel_close(&s.ch), 0);
+	CHECK_EQ(channel_close(s.ch), 0);
 	check_sent(&s, &b, SSH_MSG_CHANNEL_CLOSE);
 	buf_free(&b);
-	CHECK_EQ(channel_exec(&s.ch, "x"), -EINVAL);
+	CHECK_EQ(channel_exec(s.ch, "x"), -EINVAL);
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_CLOSE), CHANNEL_CLOSED);
 	CHECK_EQ(sent(&s, &b), -1);
 	teardown(&s);
@@ -448,7 +484,7 @@ TEST(opening)
 
 	/* Its words are cut. */
 	setup(&s);
-	CHECK_EQ(channel_open(&s.ch, &s.p), 0);
+	CHECK_EQ(channel_open_session(&s.t, &s.ch), 0);
 	msg(&b, SSH_MSG_CHANNEL_OPEN_FAILURE);
 	CHECK_EQ(buf_put_u32(&b, 4), 0);
 	{
@@ -460,21 +496,22 @@ TEST(opening)
 	}
 
 	CHECK_EQ(buf_put_cstring(&b, ""), 0);
-	CHECK_EQ(recv_buf(&s, &b), -ECONNREFUSED);
-	CHECK_EQ(strlen(s.ch.text), CHANNEL_TEXT_MAX);
+	CHECK_EQ(recv_buf(&s, &b), CHANNEL_REFUSED);
+	CHECK_EQ(strlen(s.ch->text), CHANNEL_TEXT_MAX);
 	teardown(&s);
 
 	/* Refused, with the server's words. */
 	setup(&s);
-	CHECK_EQ(channel_open(&s.ch, &s.p), 0);
+	CHECK_EQ(channel_open_session(&s.t, &s.ch), 0);
 	msg(&b, SSH_MSG_CHANNEL_OPEN_FAILURE);
 	CHECK_EQ(buf_put_u32(&b, 4), 0);
 	CHECK_EQ(buf_put_cstring(&b, "no sessions"), 0);
 	CHECK_EQ(buf_put_cstring(&b, ""), 0);
-	CHECK_EQ(recv_buf(&s, &b), -ECONNREFUSED);
-	CHECK_EQ(s.ch.open_failure, 4);
-	CHECK(!strcmp(s.ch.text, "no sessions"));
-	CHECK_EQ(channel_exec(&s.ch, "x"), -ECONNREFUSED);
+	CHECK_EQ(recv_buf(&s, &b), CHANNEL_REFUSED);
+	CHECK_EQ(s.ch->open_failure, 4);
+	CHECK(!strcmp(s.ch->text, "no sessions"));
+	CHECK_EQ(s.ch->state, CHANNEL_DONE);
+	CHECK_EQ(channel_exec(s.ch, "x"), -EINVAL);
 	teardown(&s);
 
 	/* Out of order, for another channel, or malformed. */
@@ -482,11 +519,11 @@ TEST(opening)
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_EOF), -EPROTO);
 	teardown(&s);
 	setup(&s);
-	CHECK_EQ(channel_open(&s.ch, &s.p), 0);
+	CHECK_EQ(channel_open_session(&s.t, &s.ch), 0);
 	CHECK_EQ(data(&s, 1, false, 0), -EPROTO);
 	teardown(&s);
 	setup(&s);
-	CHECK_EQ(channel_open(&s.ch, &s.p), 0);
+	CHECK_EQ(channel_open_session(&s.t, &s.ch), 0);
 	CHECK_EQ(confirm(&s, 1, 0), -EBADMSG);
 	teardown(&s);
 	opened(&s);
@@ -507,7 +544,7 @@ TEST(opening)
 
 	/* No channel number; the error stays. */
 	opened(&s);
-	CHECK_EQ(channel_recv(&s.ch, (const uint8_t *)"\x60", 1), -EBADMSG);
+	CHECK_EQ(recv_raw(&s, (const uint8_t *)"\x60", 1), -EBADMSG);
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_EOF), -EBADMSG);
 	teardown(&s);
 
@@ -515,8 +552,8 @@ TEST(opening)
 	opened(&s);
 	drain(&s);
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_SUCCESS), -EPROTO);
-	CHECK_EQ(channel_window_change(&s.ch, &ws), -EPROTO);
-	CHECK_EQ(channel_room(&s.ch), 0);
+	CHECK_EQ(channel_window_change(s.ch, &ws), -EPROTO);
+	CHECK_EQ(channel_room(s.ch), 0);
 	CHECK_EQ(sent(&s, &b), -1);
 	teardown(&s);
 
@@ -540,9 +577,9 @@ TEST(opening)
 	buf_init(&b, MSG_MAX);
 	CHECK_EQ(buf_put_u8(&b, SSH_MSG_GLOBAL_REQUEST), 0);
 	CHECK_EQ(recv_buf(&s, &b), CHANNEL_PASS);
-	CHECK_EQ(channel_recv(&s.ch, (const uint8_t *)"\x65", 1),
+	CHECK_EQ(recv_raw(&s, (const uint8_t *)"\x65", 1),
 		 CHANNEL_PASS);
-	CHECK_EQ(channel_recv(&s.ch, (const uint8_t *)"", 0), -EBADMSG);
+	CHECK_EQ(recv_raw(&s, (const uint8_t *)"", 0), -EBADMSG);
 	teardown(&s);
 }
 
@@ -562,8 +599,7 @@ TEST(malformed)
 		/* OPEN_CONFIRMATION: server's id, window, packet size. */
 		{ .hex = "5b 00000000 00000007 00000064 00000028" },
 		/* OPEN_FAILURE: reason, description, language. */
-		{ .hex = "5c 00000000 00000001 00000001 78 00000000",
-		  .whole = -ECONNREFUSED },
+		{ .hex = "5c 00000000 00000001 00000001 78 00000000" },
 		/* WINDOW_ADJUST, DATA, EXTENDED_DATA (stderr). */
 		{ .hex = "5d 00000000 00000010", .state = OPEN },
 		{ .hex = "5e 00000000 00000001 64", .state = OPEN },
@@ -603,18 +639,18 @@ TEST(malformed)
 
 			if (msgs[m].state == OPENING) {
 				setup(&s);
-				CHECK_EQ(channel_open(&s.ch, &s.p), 0);
+				CHECK_EQ(channel_open_session(&s.t, &s.ch), 0);
 			} else {
 				opened(&s);
 
 				if (msgs[m].state == ASKED)
-					CHECK_EQ(channel_exec(&s.ch, "x"), 0);
+					CHECK_EQ(channel_exec(s.ch, "x"), 0);
 
 				drain(&s);
 			}
 
 			pl[len] = 0;
-			ret = channel_recv(&s.ch, pl, n);
+			ret = recv_raw(&s, pl, n);
 			taken = msgs[m].read ? n >= read : n == len;
 			want = taken ? msgs[m].whole : -EBADMSG;
 			if (want < 0 ? ret != want : ret < 0) {
@@ -628,8 +664,267 @@ TEST(malformed)
 	}
 }
 
+/* Several channels at once, each with its own numbers and window. */
+TEST(table)
+{
+	struct channel *ch[3], *c;
+	struct side s;
+	struct buf b;
+	size_t i = 0;
+	struct rd r;
+	uint32_t v;
+
+	setup(&s);
+	CHECK_EQ(channel_open_session(&s.t, &ch[0]), 0);
+	CHECK_EQ(channel_open_direct_tcpip(&s.t, "example.org", 22,
+					   "127.0.0.1", 65535, &ch[1]), 0);
+	CHECK_EQ(channel_open(&s.t, "x@example.org", "\x01\x02", 2, &ch[2]),
+		 0);
+
+	for (int k = 0; k < 3; k++) {
+		CHECK_EQ(ch[k]->id, (uint32_t)k);
+		CHECK_EQ(ch[k]->state, CHANNEL_OPENING);
+	}
+
+	CHECK(!strcmp(ch[1]->kind, "direct-tcpip"));
+	CHECK_EQ(s.t.n, 3);
+	r = check_open(&s, &b, "session", 0);
+	CHECK_EQ(rd_end(&r), 0);
+	buf_free(&b);
+
+	/* RFC 4254 section 7.2: host, port, originator and its port. */
+	r = check_open(&s, &b, "direct-tcpip", 1);
+	CHECK(string_is(&r, "example.org"));
+	CHECK(!rd_u32(&r, &v) && v == 22);
+	CHECK(string_is(&r, "127.0.0.1"));
+	CHECK(!rd_u32(&r, &v) && v == 65535);
+	CHECK_EQ(rd_end(&r), 0);
+	buf_free(&b);
+	r = check_open(&s, &b, "x@example.org", 2);
+	CHECK(rd_left(&r) == 2 && !memcmp(r.data + r.off, "\x01\x02", 2));
+	buf_free(&b);
+
+	/* Confirmed out of order; each event names its channel. */
+	CHECK_EQ(confirm_to(&s, 2, 30, 10, 10), CHANNEL_OPENED);
+	CHECK(s.last == ch[2]);
+	CHECK_EQ(confirm_to(&s, 0, 10, 10, 10), CHANNEL_OPENED);
+	CHECK(s.last == ch[0]);
+	msg_to(&b, SSH_MSG_CHANNEL_OPEN_FAILURE, 1);
+	CHECK_EQ(buf_put_u32(&b, 2), 0);
+	CHECK_EQ(buf_put_cstring(&b, "connect failed"), 0);
+	CHECK_EQ(buf_put_cstring(&b, ""), 0);
+	CHECK_EQ(recv_buf(&s, &b), CHANNEL_REFUSED);
+	CHECK(s.last == ch[1]);
+	CHECK_EQ(ch[1]->open_failure, 2);
+	CHECK(!strcmp(ch[1]->text, "connect failed"));
+	CHECK_EQ(channel_free(ch[1]), 0);
+	CHECK_EQ(s.t.n, 2);
+
+	/* Data to each, and from each with its own peer number. */
+	msg_to(&b, SSH_MSG_CHANNEL_DATA, 2);
+	CHECK_EQ(buf_put_string(&b, "two", 3), 0);
+	CHECK_EQ(recv_buf(&s, &b), CHANNEL_DATA);
+	CHECK(s.last == ch[2] && s.got_len == 3);
+	CHECK_EQ(ch[2]->recv_window, CHANNEL_WINDOW - 3);
+	CHECK_EQ(ch[0]->recv_window, CHANNEL_WINDOW);
+	CHECK_EQ(channel_send(ch[0], "a", 1), 0);
+	CHECK_EQ(channel_send(ch[2], "bc", 2), 0);
+	CHECK_EQ(ch[0]->send_window, 9);
+	CHECK_EQ(ch[2]->send_window, 8);
+	CHECK_EQ(sent(&s, &b), SSH_MSG_CHANNEL_DATA);
+	CHECK_EQ(buf_load_u32(b.data + 1), 10);
+	buf_free(&b);
+	CHECK_EQ(sent(&s, &b), SSH_MSG_CHANNEL_DATA);
+	CHECK_EQ(buf_load_u32(b.data + 1), 30);
+	buf_free(&b);
+
+	/* The channels in use, in order. */
+	CHECK(channels_next(&s.t, &i) == ch[0]);
+	c = channels_next(&s.t, &i);
+	CHECK(c == ch[2]);
+	CHECK(!channels_next(&s.t, &i));
+
+	/* A number not in use, or past the table, ends it. */
+	CHECK_EQ(recv_simple_to(&s, SSH_MSG_CHANNEL_EOF, 1), -EPROTO);
+	CHECK_EQ(recv_simple_to(&s, SSH_MSG_CHANNEL_EOF, 0), -EPROTO);
+	CHECK_EQ(channel_open_session(&s.t, &c), -EPROTO);
+	teardown(&s);
+	setup(&s);
+	CHECK_EQ(recv_simple_to(&s, SSH_MSG_CHANNEL_EOF, CHANNELS_MAX),
+		 -EPROTO);
+	teardown(&s);
+	setup(&s);
+	CHECK_EQ(recv_simple_to(&s, SSH_MSG_CHANNEL_DATA, UINT32_MAX),
+		 -EPROTO);
+	teardown(&s);
+
+	/* Past the table, though its first place is in use. */
+	opened(&s);
+	CHECK_EQ(recv_simple_to(&s, SSH_MSG_CHANNEL_EOF, CHANNELS_MAX),
+		 -EPROTO);
+	teardown(&s);
+
+	/* Names that cannot be a channel type. */
+	setup(&s);
+	CHECK_EQ(channel_open(&s.t, "", NULL, 0, &c), -EINVAL);
+	{
+		char name[SSH_NAME_MAX + 2];
+
+		memset(name, 'n', sizeof(name) - 1);
+		name[sizeof(name) - 1] = '\0';
+		CHECK_EQ(channel_open(&s.t, name, NULL, 0, &c), -EINVAL);
+		name[SSH_NAME_MAX] = '\0';
+		CHECK_EQ(channel_open(&s.t, name, NULL, 0, &c), 0);
+	}
+
+	CHECK_EQ(channel_open(&s.t, "big", NULL, PACKET_PAYLOAD_MAX, &c),
+		 -EMSGSIZE);
+	CHECK_EQ(s.t.n, 1);
+	CHECK_EQ(s.t.err, 0);
+	teardown(&s);
+}
+
+/* A number is used again only once both sides have sent CLOSE. */
+TEST(reuse)
+{
+	struct channel *a, *c, *d;
+	struct side s;
+	struct buf b;
+
+	opened(&s);
+	a = s.ch;
+	drain(&s);
+	CHECK_EQ(channel_close(a), 0);
+	CHECK_EQ(channel_open_session(&s.t, &c), 0);
+	CHECK_EQ(c->id, 1);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_CLOSE), CHANNEL_CLOSED);
+	CHECK(s.last == a);
+	CHECK_EQ(a->state, CHANNEL_DONE);
+
+	/* Not freed yet: still taken, but nothing may come for it. */
+	CHECK_EQ(channel_open_session(&s.t, &d), 0);
+	CHECK_EQ(d->id, 2);
+	CHECK_EQ(channel_free(a), 0);
+	CHECK_EQ(channel_open_session(&s.t, &d), 0);
+	CHECK_EQ(d->id, 0);
+	CHECK_EQ(s.t.n, 3);
+	teardown(&s);
+
+	/* The server closes first; we answer, then it is free. */
+	opened(&s);
+	drain(&s);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_CLOSE), CHANNEL_CLOSED);
+	CHECK_EQ(sent(&s, &b), SSH_MSG_CHANNEL_CLOSE);
+	buf_free(&b);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_DATA), -EPROTO);
+	teardown(&s);
+}
+
+/* Every place taken: no more until one is free. */
+TEST(full)
+{
+	struct channel *ch[CHANNELS_MAX], *c;
+	struct side s;
+
+	setup(&s);
+
+	for (size_t i = 0; i < CHANNELS_MAX; i++) {
+		CHECK_EQ(channel_open_session(&s.t, &ch[i]), 0);
+		drain(&s);
+	}
+
+	CHECK_EQ(s.t.n, CHANNELS_MAX);
+	CHECK_EQ(channel_open_session(&s.t, &c), -EMFILE);
+	CHECK_EQ(s.t.err, 0);
+	CHECK_EQ(confirm_to(&s, 500, 1, 1, 1), CHANNEL_OPENED);
+	CHECK_EQ(recv_simple_to(&s, SSH_MSG_CHANNEL_CLOSE, 500),
+		 CHANNEL_CLOSED);
+	CHECK_EQ(channel_free(ch[500]), 0);
+	CHECK_EQ(channel_open_session(&s.t, &c), 0);
+	CHECK_EQ(c->id, 500);
+	CHECK_EQ(channel_open_session(&s.t, &c), -EMFILE);
+	teardown(&s);
+}
+
+/* Freed by the caller early: closed, its events dropped, then freed. */
+TEST(dropped)
+{
+	struct channel *c;
+	struct side s;
+	struct buf b;
+
+	opened(&s);
+	drain(&s);
+	CHECK_EQ(channel_free(s.ch), 0);
+	CHECK_EQ(sent(&s, &b), SSH_MSG_CHANNEL_CLOSE);
+	buf_free(&b);
+	msg(&b, SSH_MSG_CHANNEL_DATA);
+	CHECK_EQ(buf_put_string(&b, "late", 4), 0);
+	CHECK_EQ(recv_buf(&s, &b), CHANNEL_WAIT);
+	CHECK(!s.last);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_EOF), CHANNEL_WAIT);
+	CHECK_EQ(s.t.n, 1);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_CLOSE), CHANNEL_WAIT);
+	CHECK_EQ(s.t.n, 0);
+	CHECK_EQ(sent(&s, &b), -1);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_EOF), -EPROTO);
+	teardown(&s);
+
+	/* While being opened: closed once it is open. */
+	setup(&s);
+	CHECK_EQ(channel_open_session(&s.t, &c), 0);
+	drain(&s);
+	CHECK_EQ(channel_free(c), 0);
+	CHECK_EQ(sent(&s, &b), -1);
+	CHECK_EQ(confirm(&s, 10, 10), CHANNEL_WAIT);
+	CHECK(!s.last);
+	CHECK_EQ(sent(&s, &b), SSH_MSG_CHANNEL_CLOSE);
+	CHECK_EQ(buf_load_u32(b.data + 1), PEER_ID);
+	buf_free(&b);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_CLOSE), CHANNEL_WAIT);
+	CHECK_EQ(s.t.n, 0);
+	teardown(&s);
+
+	/* Or refused, and so gone. */
+	setup(&s);
+	CHECK_EQ(channel_open_session(&s.t, &c), 0);
+	drain(&s);
+	CHECK_EQ(channel_free(c), 0);
+	msg(&b, SSH_MSG_CHANNEL_OPEN_FAILURE);
+	CHECK_EQ(buf_put_u32(&b, 4), 0);
+	CHECK_EQ(buf_put_cstring(&b, ""), 0);
+	CHECK_EQ(buf_put_cstring(&b, ""), 0);
+	CHECK_EQ(recv_buf(&s, &b), CHANNEL_WAIT);
+	CHECK_EQ(s.t.n, 0);
+	CHECK_EQ(sent(&s, &b), -1);
+	teardown(&s);
+
+	/* Closed by both already: freed at once. */
+	opened(&s);
+	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_CLOSE), CHANNEL_CLOSED);
+	CHECK_EQ(channel_free(s.ch), 0);
+	CHECK_EQ(s.t.n, 0);
+	teardown(&s);
+
+	/* After our CLOSE, a request wanting a reply gets none. */
+	opened(&s);
+	drain(&s);
+	CHECK_EQ(channel_close(s.ch), 0);
+	drain(&s);
+	msg(&b, SSH_MSG_CHANNEL_REQUEST);
+	CHECK_EQ(buf_put_cstring(&b, "keepalive@openssh.com"), 0);
+	CHECK_EQ(buf_put_bool(&b, true), 0);
+	CHECK_EQ(recv_buf(&s, &b), CHANNEL_WAIT);
+	CHECK_EQ(sent(&s, &b), -1);
+	teardown(&s);
+}
+
 int main(void)
 {
+	RUN(table);
+	RUN(reuse);
+	RUN(full);
+	RUN(dropped);
 	RUN(requests);
 	RUN(sending);
 	RUN(receiving);
