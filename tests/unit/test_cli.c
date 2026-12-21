@@ -285,6 +285,14 @@ TEST(dump)
 	has(r.out, "\npermitlocalcommand no\n");
 	has(r.out, "\nrequesttty false\n");
 	has(r.out, "\nforwardagent no\n");
+
+	/* RemoteCommand, or a command, not both. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=echo %h", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nremotecommand echo h\n");
+	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=ls", "h", "pwd");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "there is a command, and RemoteCommand ls: only one");
 	MACSSH(&r, "-F", "none", "-G", "-oForwardAgent=yes", "h");
 	CHECK_EQ(r.status, 255);
 	has(r.err, "not in macSSH yet: ForwardAgent takes no");

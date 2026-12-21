@@ -448,10 +448,19 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 	if (!err)
 		err = config_finish(cfg, a->host, a->user, home, login);
 
-	if (err)
+	if (err) {
 		say_config_error(cfg, err, NULL);
+		return err;
+	}
 
-	return err;
+	/* As OpenSSH: one or the other. */
+	if (*a->command && cfg->remote_command) {
+		log_err("there is a command, and RemoteCommand %s: only one "
+			"can run", cfg->remote_command);
+		return -EINVAL;
+	}
+
+	return 0;
 }
 
 /*
@@ -575,8 +584,8 @@ static int session(struct conn *c, const struct args *a)
 		return EXIT_ERROR;
 	}
 
-	o.command = command;
-	o.tty = want_tty(mode, command);
+	o.command = command ? command : c->cfg->remote_command;
+	o.tty = want_tty(mode, o.command);
 	ret = session_run(c, &o);
 	free(command);
 

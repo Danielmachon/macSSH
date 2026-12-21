@@ -37,6 +37,7 @@
 /* How a keyword's values are taken. */
 enum type {
 	T_CHOICE,	/* one of the names of its choices, in an int */
+	T_COMMAND,	/* the rest of the line, or none, in a char * */
 	T_FIXED,	/* refused: macSSH's algorithms are fixed */
 	T_FLAG,		/* yes or no, 1 or 0 in an int */
 	T_NUMBER,	/* a decimal number from min to max, in an int */
@@ -179,6 +180,7 @@ struct keyword {
 #define KEYWORD(n, t, f, ctype)	.name = n, .type = t, .field = FIELD(f, ctype)
 #define CHOICE(n, f, c, d) \
 	{ KEYWORD(n, T_CHOICE, f, int), .def = d, .choices = &(c) }
+#define COMMAND(n, f)		{ KEYWORD(n, T_COMMAND, f, char *) }
 #define FIXED(n, v)		{ .name = n, .type = T_FIXED, .value = v }
 #define FLAG(n, f, d)		{ KEYWORD(n, T_FLAG, f, int), .def = d }
 #define NUMBER(n, f, lo, hi, d) \
@@ -221,6 +223,7 @@ static const struct keyword keywords[] = {
 	SPECIAL("ProxyCommand", S_PROXY_COMMAND),
 	FIXED("PubkeyAcceptedAlgorithms", KEX_HOST_KEY_ALG),
 	FIXED("PubkeyAcceptedKeyTypes", NULL),
+	COMMAND("RemoteCommand", remote_command),
 	CHOICE("RequestTTY", request_tty, tty_modes, CONFIG_TTY_AUTO),
 	FIXED("RequiredRSASize", NULL),
 	SPECIAL("SendEnv", S_SEND_ENV),
@@ -346,12 +349,19 @@ static bool in_int(const struct keyword *k)
 /* Whether keyword @k takes the rest of its line as it is. */
 static bool is_command(const struct keyword *k)
 {
-	return k->type == T_SPECIAL && k->kind == S_PROXY_COMMAND;
+	return k->type == T_COMMAND ||
+	       (k->type == T_SPECIAL && k->kind == S_PROXY_COMMAND);
 }
 
 static int *int_field(struct config *c, const struct keyword *k)
 {
 	return (int *)((char *)c + k->field);
+}
+
+/* Whether keyword @k keeps its value in a char *. */
+static bool in_string(const struct keyword *k)
+{
+	return k->type == T_STRING || k->type == T_COMMAND;
 }
 
 static char **string_field(struct config *c, const struct keyword *k)
@@ -413,7 +423,7 @@ void config_free(struct config *c)
 	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
 		char **s;
 
-		if (keywords[i].type != T_STRING)
+		if (!in_string(&keywords[i]))
 			continue;
 
 		/* NULL at once: two names may share a field. */
@@ -708,13 +718,38 @@ static int one_arg(struct config *c, const struct where *w, const char *name,
 	return fail(c, w, "%s needs an argument", name);
 }
 
+/*
+ * A command: the rest of the line as it is, quotes and all, as OpenSSH
+ * takes it; none alone stays "none" until config_finish().
+ */
+static int take_command(struct config *c, const struct keyword *k,
+			const struct line *l)
+{
+	char **field = string_field(c, k);
+
+	if (!l->argc || !*rest(l->raw))
+		return fail(c, l->w, "%s needs a command", k->name);
+
+	if (!*l->active)
+		return 0;
+
+	if (l->argc == 1 && !strcasecmp(l->arg[0], "none"))
+		return set_string(field, "none");
+
+	return set_string(field, rest(l->raw));
+}
+
 /* A keyword of a type: its value, kept if it is the first. */
 static int typed(struct config *c, const struct keyword *k,
 		 const struct line *l)
 {
-	int err = one_arg(c, l->w, k->name, l->argc), v = 0;
+	int err, v = 0;
 	const char *s;
 
+	if (k->type == T_COMMAND)
+		return take_command(c, k, l);
+
+	err = one_arg(c, l->w, k->name, l->argc);
 	if (err)
 		return err;
 
@@ -1204,12 +1239,29 @@ int config_finish(struct config *c, const char *host, const char *user,
 	if (!err)
 		err = set_string(&c->user, login);
 
-	if (!err && c->proxy_command) {
-		snprintf(port, sizeof(port), "%u", c->port);
-		t = (struct tokens){ .h = c->host_name, .n = host, .p = port,
-				     .r = c->user, .allowed = "hnpr" };
-		err = expand(c, "ProxyCommand", &c->proxy_command, &t);
+	/* As OpenSSH's CLEAR_ON_NONE: a command of none is none. */
+	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
+		char **s;
+
+		if (keywords[i].type != T_COMMAND)
+			continue;
+
+		s = string_field(c, &keywords[i]);
+		if (*s && !strcmp(*s, "none")) {
+			free(*s);
+			*s = NULL;
+		}
 	}
+
+	snprintf(port, sizeof(port), "%u", c->port);
+	t = (struct tokens){ .h = c->host_name, .n = host, .p = port,
+			     .r = c->user, .allowed = "hnpr" };
+
+	if (!err && c->proxy_command)
+		err = expand(c, "ProxyCommand", &c->proxy_command, &t);
+
+	if (!err && c->remote_command)
+		err = expand(c, "RemoteCommand", &c->remote_command, &t);
 
 	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
 	if (c->update_host_keys < 0)
@@ -1362,6 +1414,7 @@ static void dump_keyword(FILE *f, const char *name, const struct config *c,
 	case T_SPECIAL:
 		dump_special(f, name, c, k);
 		break;
+	case T_COMMAND:
 	case T_STRING:
 		if (string_value(c, k))
 			fprintf(f, "%s %s\n", name, string_value(c, k));

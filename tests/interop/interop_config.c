@@ -201,12 +201,16 @@ TEST(host_block)
 		"  IdentityFile /keys/one\n"
 		"  IdentityFile /keys/two\n"
 		"  ProxyCommand nc relay 22\n"
+		"  RemoteCommand cd /srv/%h && exec \"$SHELL\" # %r %p %n %%\n"
 		COMMON;
 
 	compare(text, (const char *const[]){ "a", NULL },
 		"hostname a.example.org");
 	compare(text, (const char *const[]){ "a", NULL },
 		"ignoreunknown UseKeychain,Gssapi*");
+	compare(text, (const char *const[]){ "a", NULL },
+		"remotecommand cd /srv/a.example.org && exec \"$SHELL\" "
+		"# someone 2222 a %");
 	compare(text, (const char *const[]){ "b", NULL }, "host b");
 	compare(text, (const char *const[]){ "x@a", NULL }, "user x");
 }

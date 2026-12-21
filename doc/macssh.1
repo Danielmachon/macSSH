@@ -256,6 +256,23 @@ The server must accept them, as sshd's
 does for git's
 .BR GIT_PROTOCOL .
 .TP
+.BI RemoteCommand " command"
+The command to run when none is given on the command line, the rest of
+the line as it is, with
+.BR %h ,
+.BR %n ,
+.BR %p ,
+.B %r
+and
+.B %%
+as for
+.BR ProxyCommand .
+.B none
+for none.
+Giving both a command and
+.B RemoteCommand
+is an error.
+.TP
 .BR RequestTTY " auto | yes | no | force"
 As
 .BR \-t ,

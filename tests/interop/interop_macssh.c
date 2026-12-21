@@ -700,6 +700,30 @@ TEST(session)
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "sent along\n"));
 
+	/* RemoteCommand, which a command given here would conflict with. */
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-o",
+	       "RemoteCommand echo remote %r; exit 4", HOST);
+	CHECK_EQ(r.status, 4);
+	CHECK(!strncmp(r.out, "remote ", strlen("remote ")));
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-o",
+	       "RemoteCommand echo remote", HOST, "echo here");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "only one can run");
+
+	/* As OpenSSH's scp runs ssh, and its sftp. */
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-x",
+	       "-oPermitLocalCommand=no", "-oClearAllForwardings=yes",
+	       "-oRemoteCommand=none", "-oRequestTTY=no", "-oControlMaster=no",
+	       "-oForwardAgent=no", "--", HOST, "echo scp");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "scp\n"));
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity,
+	       "-oForwardX11 no", "-oPermitLocalCommand no",
+	       "-oClearAllForwardings yes", "-oControlMaster no",
+	       "-oForwardAgent no", HOST, "echo sftp");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "sftp\n"));
+
 	/* Ended by a signal. */
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
 	       "kill -TERM $$");
@@ -716,6 +740,12 @@ TEST(session)
 	CHECK_EQ(r.status, 1);
 	has(r.out, "not a tty");
 	has(r.err, "no pty is asked for, as stdin is not a terminal");
+
+	/* RemoteCommand is a command: no pty for it, even on a terminal. */
+	MACSSH_PTY(&r, NULL, "-o", proxy("session-pty", NULL, log), "-o",
+		   identity, "-o", "RemoteCommand tty", HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.out, "not a tty");
 
 	/* A shell on a pty: its terminal, and its exit. */
 	pty_input = "tty | sed s/^/tty-is-/; exit 7\n";

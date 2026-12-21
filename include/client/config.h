@@ -106,6 +106,7 @@ struct config {
 	int alive_count_max;
 	int update_host_keys;
 	char *ignore_unknown;		/* IgnoreUnknown's patterns */
+	char *remote_command;		/* NULL for none */
 	/*
 	 * What tools such as scp turn off, which macSSH does not do yet:
 	 * 0, as the only value taken but for ClearAllForwardings.
@@ -151,10 +152,11 @@ int config_read(struct config *c, const char *path, const char *host,
  * IdentityFile CONFIG_DEFAULT_IDENTITY, IdentityAgent from the
  * environment, RequestTTY auto, no ServerAliveInterval, UpdateHostKeys
  * yes unless UserKnownHostsFile names other files than the user's
- * known_hosts, as OpenSSH decides. Expand %h and
- * %% in HostName, %h %n %p %r and %% in ProxyCommand, and a leading ~/
- * in file names. @host and @user are refused if they have
- * characters a shell treats apart, before they go into ProxyCommand.
+ * known_hosts, as OpenSSH decides. A command of none is NULL. Expand %h
+ * and %% in HostName, %h %n %p %r and %% in ProxyCommand and
+ * RemoteCommand, and a leading ~/ in file names. @host and @user are
+ * refused if they have characters a shell treats apart, before they go
+ * into ProxyCommand.
  */
 int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login);
