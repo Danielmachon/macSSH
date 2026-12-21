@@ -246,7 +246,14 @@ used through ssh-agent.
 Unknown keywords that match one of the patterns, such as OpenSSH's
 that macssh lacks, are passed over, in the lines after this one.
 A keyword macssh has is never passed over, so the algorithm keywords
-are refused whatever it says.
+are refused whatever it says, and so are
+.BR Include ,
+.B Match
+and
+.BR ProxyJump ,
+which macssh does not have yet: passing over them would change which
+lines apply or where macssh connects.
+Other OpenSSH keywords that macssh does not have yet are passed over.
 .TP
 .BI IdentityAgent " socket"
 The agent's socket:
@@ -261,6 +268,11 @@ The server must accept them, as sshd's
 .B AcceptEnv
 does for git's
 .BR GIT_PROTOCOL .
+.TP
+.BI RefuseConnection " message"
+Where it applies, refuse to connect, saying
+.IR message ,
+with exit status 255, as OpenSSH does.
 .TP
 .BI RemoteCommand " command"
 The command to run when none is given on the command line, the rest of

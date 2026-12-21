@@ -863,6 +863,47 @@ TEST(remote_command)
 	config_free(&c);
 }
 
+/*
+ * What OpenSSH has and macSSH not yet, where passing over a line would
+ * change which lines apply or where macssh connects, is refused even
+ * under IgnoreUnknown; RefuseConnection refuses where it applies.
+ */
+TEST(not_yet)
+{
+	static const struct {
+		const char *text, *msg;
+	} bad[] = {
+		{ "Include other\n", "cfg:1: Include: not in macSSH yet" },
+		{ "IgnoreUnknown *\nMatch host x\n", "cfg:2: Match: not in" },
+		{ "IgnoreUnknown *\nProxyJump j\n",
+		  "cfg:2: ProxyJump: not in macSSH yet" },
+		{ "Host h\nRefuseConnection \"use the VPN\"\n",
+		  "cfg:2: RefuseConnection: use the VPN" },
+		{ "Host other\nRefuseConnection\n",
+		  "RefuseConnection needs an argument" },
+	};
+	struct config c;
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		config_init(&c);
+		parse(&c, bad[i].text, "h", -EINVAL, bad[i].msg);
+		config_free(&c);
+	}
+
+	/* Only where it applies, as OpenSSH. */
+	config_init(&c);
+	parse(&c, "Host other\nRefuseConnection no\nHost *\nPort 2\n", "h", 0,
+	      NULL);
+	CHECK_EQ(c.port, 2);
+	config_free(&c);
+	config_init(&c);
+	option(&c, "RefuseConnection=down for now", -EINVAL,
+	       "RefuseConnection takes one argument");
+	option(&c, "RefuseConnection='down for now'", -EINVAL,
+	       "RefuseConnection: down for now");
+	config_free(&c);
+}
+
 /* -G's lines, in OpenSSH's order and words, for a finished config. */
 TEST(dump)
 {
@@ -1132,6 +1173,7 @@ int main(void)
 	RUN(dump);
 	RUN(log_levels);
 	RUN(ignore_unknown);
+	RUN(not_yet);
 	RUN(off_values);
 	RUN(remote_command);
 

@@ -146,8 +146,8 @@ The configuration is `~/.config/macssh/config` (or `-F file`), in
 ProxyCommand, ConnectTimeout, UserKnownHostsFile, GlobalKnownHostsFile,
 StrictHostKeyChecking (ask, yes, accept-new), HashKnownHosts,
 UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent, SendEnv,
-RemoteCommand, RequestTTY, ServerAliveInterval, ServerAliveCountMax and
-IgnoreUnknown,
+RefuseConnection, RemoteCommand, RequestTTY, ServerAliveInterval,
+ServerAliveCountMax and IgnoreUnknown,
 and the values that OpenSSH's scp and sftp pass to turn off what
 macssh does not do yet (ForwardAgent, ForwardX11 and -x,
 PermitLocalCommand, ControlMaster no; ClearAllForwardings). Keywords

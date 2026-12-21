@@ -41,6 +41,7 @@ enum type {
 	T_COMMAND,	/* the rest of the line, or none, in a char * */
 	T_FIXED,	/* refused: macSSH's algorithms are fixed */
 	T_FLAG,		/* yes or no, 1 or 0 in an int */
+	T_LATER,	/* refused: not in macSSH yet, and never ignored */
 	T_NUMBER,	/* a decimal number from min to max, in an int */
 	T_SECONDS,	/* seconds up to CONFIG_TIMEOUT_MAX, or none: unset */
 	T_SPECIAL,	/* a case of its own in special() */
@@ -56,6 +57,7 @@ enum special {
 	S_IDENTITY_FILE,
 	S_PORT,
 	S_PROXY_COMMAND,
+	S_REFUSE_CONNECTION,
 	S_SEND_ENV,
 	S_USER,
 	S_USER_KNOWN_HOSTS,
@@ -184,6 +186,7 @@ struct keyword {
 #define COMMAND(n, f)		{ KEYWORD(n, T_COMMAND, f, char *) }
 #define FIXED(n, v)		{ .name = n, .type = T_FIXED, .value = v }
 #define FLAG(n, f, d)		{ KEYWORD(n, T_FLAG, f, int), .def = d }
+#define LATER(n)		{ .name = n, .type = T_LATER }
 #define NUMBER(n, f, lo, hi, d) \
 	{ KEYWORD(n, T_NUMBER, f, int), .def = d, .min = lo, .max = hi }
 #define SECONDS(n, f, d)	{ KEYWORD(n, T_SECONDS, f, int), .def = d }
@@ -216,14 +219,18 @@ static const struct keyword keywords[] = {
 	SPECIAL("IdentityAgent", S_IDENTITY_AGENT),
 	SPECIAL("IdentityFile", S_IDENTITY_FILE),
 	STRING("IgnoreUnknown", ignore_unknown),
+	LATER("Include"),
 	FIXED("KexAlgorithms", KEX_METHOD),
 	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
 	FIXED("MACs", NULL),
+	LATER("Match"),
 	CHOICE("PermitLocalCommand", permit_local_command, only_no, 0),
 	SPECIAL("Port", S_PORT),
 	SPECIAL("ProxyCommand", S_PROXY_COMMAND),
+	LATER("ProxyJump"),
 	FIXED("PubkeyAcceptedAlgorithms", KEX_HOST_KEY_ALG),
 	FIXED("PubkeyAcceptedKeyTypes", NULL),
+	SPECIAL("RefuseConnection", S_REFUSE_CONNECTION),
 	COMMAND("RemoteCommand", remote_command),
 	CHOICE("RequestTTY", request_tty, tty_modes, CONFIG_TTY_AUTO),
 	FIXED("RequiredRSASize", NULL),
@@ -855,6 +862,14 @@ static int special(struct config *c, const struct keyword *k,
 			return 0;
 
 		return set_string(&c->proxy_command, rest(l->raw));
+	case S_REFUSE_CONNECTION:
+		err = one_arg(c, w, k->name, argc);
+
+		/* As OpenSSH: where it applies, it ends everything. */
+		if (!err && *l->active)
+			err = fail(c, w, "RefuseConnection: %s", arg[0]);
+
+		return err;
 	case S_SEND_ENV:
 		return send_env(c, l);
 	case S_USER:
@@ -940,6 +955,8 @@ static int take_line(struct config *c, const struct where *w, char *s,
 			   "(mlkem768x25519-sha256, ssh-mldsa44-ed25519, "
 			   "AES-256-GCM or ChaCha20-Poly1305), there is no "
 			   "choice to make", k->name);
+	else if (k->type == T_LATER)
+		err = fail(c, w, "%s: not in macSSH yet", k->name);
 	else if (k->type == T_SPECIAL)
 		err = special(c, k, &l);
 	else
@@ -1444,6 +1461,7 @@ static void dump_special(FILE *f, const char *name, const struct config *c,
 		break;
 	case S_HOST:
 	case S_NONE:
+	case S_REFUSE_CONNECTION:
 		break;
 	}
 }
@@ -1462,6 +1480,8 @@ static void dump_keyword(FILE *f, const char *name, const struct config *c,
 		break;
 	case T_FLAG:
 		fprintf(f, "%s %s\n", name, int_value(c, k) ? "yes" : "no");
+		break;
+	case T_LATER:
 		break;
 	case T_NUMBER:
 		fprintf(f, "%s %d\n", name, int_value(c, k));

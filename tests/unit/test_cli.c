@@ -286,6 +286,12 @@ TEST(dump)
 	has(r.out, "\nrequesttty false\n");
 	has(r.out, "\nforwardagent no\n");
 
+	/* RefuseConnection ends it, as OpenSSH's does, -G or not. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "RefuseConnection=closed", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "RefuseConnection: closed");
+	CHECK(!r.out[0]);
+
 	/* RemoteCommand, or a command, not both. */
 	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=echo %h", "h");
 	CHECK_EQ(r.status, 0);
