@@ -2,11 +2,15 @@
 /*
  * The event loop against the scripted peer: messages go to their
  * channels' owners, server opens and global requests to their
- * handlers, parts come and go, and an idle loop waits.
+ * handlers, parts come and go, and an idle loop waits. Then the pump
+ * between a channel and descriptors.
  */
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -14,8 +18,10 @@
 #include "../lib/tmpdir.h"
 #include "client/conn.h"
 #include "client/loop.h"
+#include "client/pump.h"
 #include "core/ssh.h"
 #include "util/log.h"
+#include "util/mem.h"
 
 #define SCRIPT_MAX	8192
 #define KEXED		"version\nexpect-version\nkex\n"
@@ -580,6 +586,568 @@ TEST(idle)
 	close(gone[0]);
 }
 
+/* A channel's owner with a pump, as the session and forwards have. */
+struct pumped {
+	struct loop_owner own;
+	struct pump p;
+	bool opened, closed;
+};
+
+static int pumped_event(struct loop *l, void *arg, struct channel *ch,
+			int ev)
+{
+	struct pumped *u = arg;
+	int err;
+
+	if (ev == CHANNEL_OPENED) {
+		u->opened = true;
+		pump_start(&u->p);
+	}
+
+	err = pump_event(&u->p, ev);
+	if (err || (ev != CHANNEL_CLOSED && ev != CHANNEL_REFUSED))
+		return err;
+
+	/* The pump is still a part of the loop, without its channel. */
+	u->closed = true;
+	loop_release(l);
+
+	return channel_free(ch);
+}
+
+static const struct loop_owner_ops pumped_ops = { .event = pumped_event };
+
+/* A session channel through a pump on @o, until the server closes it. */
+static int run_pump(struct run *r, struct pumped *u, const struct pump_opts *o,
+		    const char *prefix)
+{
+	struct channel *ch;
+	int err;
+
+	CHECK_EQ(channel_open_session(&r->c.chans, &ch), 0);
+	memset(u, 0, sizeof(*u));
+	u->own = (struct loop_owner){ &pumped_ops, u };
+	loop_own(ch, &u->own);
+	CHECK_EQ(pump_init(&u->p, &r->l, ch, o), 0);
+
+	if (prefix)
+		CHECK_EQ(pump_put(&u->p, prefix, strlen(prefix)), 0);
+
+	loop_hold(&r->l);
+	err = loop_run(&r->l);
+	pump_fini(&u->p);
+
+	return err;
+}
+
+/* What @fd has, up to its end, into @buf. */
+static size_t slurp(int fd, char *buf, size_t size)
+{
+	size_t n = 0;
+	ssize_t got;
+
+	while (n < size && (got = read(fd, buf + n, size - n)) > 0)
+		n += got;
+
+	return n;
+}
+
+#define CONFIRM_HEX(window, max) \
+	"expect 90 " SESSION_HEX " 00000000\n" \
+	"packet 5b 00000000 00000005 " window " " max "\n"
+
+/* Both ways, within a small window and packet size, then the ends. */
+TEST(pump_both_ways)
+{
+	int in[2], out[2], err[2];
+	struct pumped u;
+	struct run r;
+	char got[64];
+	size_t n;
+
+	CHECK(!pipe(in) && !pipe(out) && !pipe(err));
+	CHECK_EQ(write(in[1], "hello!", 6), 6);
+	close(in[1]);
+	CHECK_EQ(start(&r, KEXED CONFIRM_HEX("00000005", "00000003")
+		"expect 94 00000005 00000003 68656c\n"
+		"expect 94 00000005 00000002 6c6f\n"
+		"packet 5d 00000000 00000010\n"
+		"expect 94 00000005 00000001 21\n"
+		"expect 96 00000005\n"
+		"packet 5e 00000000 00000003 6f7574\n"
+		"packet 5f 00000000 00000001 00000003 657272\n"
+		"packet 60 00000000\n"
+		"packet 61 00000000\n"
+		"expect 97 00000005\n"
+		"sleep 500\n"), 0);
+	CHECK_EQ(run_pump(&r, &u, &(struct pump_opts){
+		.in = in[0], .out = out[1], .err = err[1] }, NULL), 0);
+	CHECK(u.opened && u.closed);
+	close(out[1]);
+	close(err[1]);
+	n = slurp(out[0], got, sizeof(got));
+	CHECK(n == 3 && !memcmp(got, "out", 3));
+	n = slurp(err[0], got, sizeof(got));
+	CHECK(n == 3 && !memcmp(got, "err", 3));
+	stop(&r);
+	close(in[0]);
+	close(out[0]);
+	close(err[0]);
+}
+
+/* Its reader gone: what comes is dropped, and the channel closed. */
+TEST(pump_gone)
+{
+	struct pumped u;
+	struct run r;
+	int out[2];
+
+	CHECK_EQ(pipe(out), 0);
+	close(out[0]);
+	CHECK_EQ(start(&r, KEXED CONFIRM_HEX("00001000", "00001000")
+		"packet 5e 00000000 00000001 78\n"
+		"expect 97 00000005\n"
+		"packet 5e 00000000 00000001 79\n"
+		"packet 61 00000000\n"
+		"sleep 500\n"), 0);
+	CHECK_EQ(run_pump(&r, &u, &(struct pump_opts){
+		.in = -1, .out = out[1], .err = -1, .close_if_gone = true },
+		NULL), 0);
+	CHECK(u.p.out_gone && u.closed);
+	stop(&r);
+	close(out[1]);
+}
+
+/*
+ * A socket both ways: its write side shut on the server's EOF, then
+ * ours sent at its end, and CLOSE once both ways have ended.
+ */
+TEST(pump_socket)
+{
+	struct pumped u;
+	struct run r;
+	char got[64];
+	int sv[2];
+	size_t n;
+
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	CHECK_EQ(write(sv[1], "xyz", 3), 3);
+	CHECK_EQ(shutdown(sv[1], SHUT_WR), 0);
+	CHECK_EQ(start(&r, KEXED CONFIRM_HEX("00001000", "00001000")
+		"expect 94 00000005 00000003 78797a\n"
+		"packet 5e 00000000 00000003 616263\n"
+		"packet 60 00000000\n"
+		"expect 96 00000005\n"
+		"expect 97 00000005\n"
+		"packet 61 00000000\n"
+		"sleep 500\n"), 0);
+	CHECK_EQ(run_pump(&r, &u, &(struct pump_opts){
+		.in = sv[0], .out = sv[0], .err = -1, .shut_out = true,
+		.close_at_end = true }, NULL), 0);
+	CHECK(u.closed && u.p.out_shut);
+
+	/* The data, and then the end, though our end is still open. */
+	n = recv(sv[1], got, sizeof(got), MSG_DONTWAIT);
+	CHECK(n == 3 && !memcmp(got, "abc", 3));
+	CHECK_EQ(recv(sv[1], got, sizeof(got), MSG_DONTWAIT), 0);
+	close(sv[0]);
+	stop(&r);
+	close(sv[1]);
+}
+
+/* Its input at an end, a pump waits for the server, without spinning. */
+TEST(pump_ended)
+{
+	int null = open("/dev/null", O_RDONLY);
+	struct pumped u;
+	struct run r;
+
+	CHECK(null >= 0);
+	CHECK_EQ(start(&r, KEXED CONFIRM_HEX("00001000", "00001000")
+		"expect 96 00000005\n"
+		"sleep 500\n"
+		"packet 61 00000000\n"
+		"sleep 500\n"), 0);
+	CHECK_EQ(run_pump(&r, &u, &(struct pump_opts){
+		.in = null, .out = -1, .err = -1 }, NULL), 0);
+	CHECK(u.closed);
+	CHECK(r.l.turns < 50);
+	stop(&r);
+	close(null);
+}
+
+/* Fill @fd, which does not block, until it takes no more. */
+static size_t fill(int fd)
+{
+	static const char zeros[1024];
+	size_t n = 0;
+	ssize_t put;
+
+	while ((put = write(fd, zeros, sizeof(zeros))) > 0)
+		n += put;
+
+	return n;
+}
+
+/*
+ * Output whose reader is slow goes once it reads, though the server says
+ * nothing more by then: to out, to err, and to a socket that is shut
+ * after, not before.
+ */
+TEST(pump_slow_reader)
+{
+	enum { OUT, ERR, SOCKET, WAYS };
+
+	for (int way = 0; way < WAYS; way++) {
+		struct pump_opts o = { .in = -1, .out = -1, .err = -1 };
+		int fds[2], status = -1;
+		struct pumped u;
+		struct run r;
+		size_t full;
+		pid_t pid;
+
+		if (way == SOCKET) {
+			CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+			o.shut_out = true;
+		} else {
+			CHECK_EQ(pipe(fds), 0);
+		}
+
+		CHECK_EQ(fcntl(fds[1], F_SETFL, O_NONBLOCK), 0);
+		full = fill(fds[1]);
+
+		if (way == ERR)
+			o.err = fds[1];
+		else
+			o.out = fds[1];
+
+		/* The reader is slow from when there is a connection. */
+		CHECK_EQ(start(&r, way == ERR ?
+			KEXED CONFIRM_HEX("00001000", "00001000")
+			"packet 5f 00000000 00000001 00000002 6869\n"
+			"packet 60 00000000\n"
+			"sleep 2500\npacket 61 00000000\nsleep 500\n" :
+			KEXED CONFIRM_HEX("00001000", "00001000")
+			"packet 5e 00000000 00000002 6869\n"
+			"packet 60 00000000\n"
+			"sleep 2500\npacket 61 00000000\nsleep 500\n"), 0);
+		fflush(stderr);
+		pid = fork();
+		CHECK(pid >= 0);
+
+		if (!pid) {
+			static char all[1 << 20];
+			struct timespec since;
+			size_t n = 0;
+			ssize_t got;
+
+			close(fds[1]);
+			usleep(400000);
+			clock_gettime(CLOCK_MONOTONIC, &since);
+
+			while (n < full + 2 &&
+			       (got = read(fds[0], all + n, full + 2 - n)) > 0)
+				n += got;
+
+			/* All of it, long before the server's next word. */
+			_exit(n == full + 2 && !memcmp(all + full, "hi", 2) &&
+			      ms_since(&since) < 2000 ? 0 : EXIT_FAILURE);
+		}
+
+		close(fds[0]);
+		CHECK_EQ(run_pump(&r, &u, &o, NULL), 0);
+		CHECK_EQ(u.p.out_shut, way == SOCKET);
+		CHECK_EQ(waitpid(pid, &status, 0), pid);
+		CHECK_EQ(status, 0);
+		stop(&r);
+		close(fds[1]);
+	}
+}
+
+/* A channel that never opens takes no input: it is left to be read. */
+TEST(pump_refused)
+{
+	struct pumped u;
+	struct run r;
+	char got[8];
+	int in[2];
+
+	CHECK_EQ(pipe(in), 0);
+	CHECK_EQ(write(in[1], "kept", 4), 4);
+	CHECK_EQ(start(&r, KEXED
+		"expect 90 " SESSION_HEX " 00000000\n"
+		"sleep 200\n"
+		"packet 5c 00000000 00000001 00000000 00000000\n"
+		"sleep 500\n"), 0);
+	CHECK_EQ(run_pump(&r, &u, &(struct pump_opts){
+		.in = in[0], .out = -1, .err = -1 }, NULL), 0);
+	CHECK(!u.opened);
+	CHECK_EQ(fcntl(in[0], F_SETFL, O_NONBLOCK), 0);
+	CHECK_EQ(read(in[0], got, sizeof(got)), 4);
+	stop(&r);
+	close(in[0]);
+	close(in[1]);
+}
+
+/* Output that cannot be written is said once, however much comes. */
+TEST(pump_full_disk)
+{
+	int full = open("/dev/full", O_WRONLY), saved = dup(STDERR_FILENO);
+	char said[1024], *first;
+	FILE *err = tmpfile();
+	struct pumped u;
+	struct run r;
+	int ret;
+
+	CHECK(full >= 0 && saved >= 0 && err);
+	CHECK_EQ(start(&r, KEXED CONFIRM_HEX("00001000", "00001000")
+		"packet 5e 00000000 00000001 78\n"
+		"sleep 100\n"
+		"packet 5e 00000000 00000001 79\n"
+		"sleep 100\n"
+		"packet 61 00000000\n"
+		"sleep 500\n"), 0);
+	fflush(stderr);
+	dup2(fileno(err), STDERR_FILENO);
+	ret = run_pump(&r, &u, &(struct pump_opts){
+		.in = -1, .out = full, .err = -1, .out_name = "stdout" },
+		       NULL);
+	fflush(stderr);
+	dup2(saved, STDERR_FILENO);
+	close(saved);
+	rewind(err);
+	said[fread(said, 1, sizeof(said) - 1, err)] = '\0';
+	fclose(err);
+	CHECK_EQ(ret, 0);
+	CHECK(u.closed && u.p.out_gone);
+	CHECK(strstr(said, "stdout: No space left on device"));
+	first = strstr(said, strerror(ENOSPC));
+	CHECK(first && !strstr(first + 1, strerror(ENOSPC)));
+	stop(&r);
+	close(full);
+}
+
+/* The most data in one message, and chunks of it that wait in a file. */
+#define CHUNK		CHANNEL_PACKET
+#define BIG_WINDOW	"7fffffff"
+#define BIG_MAX		"00008000"
+
+/* Two pumps, started together once both channels are open. */
+struct pair {
+	struct pumped u[2];
+	int opened;
+};
+
+static struct pair pair;
+
+static int pair_event(struct loop *l, void *arg, struct channel *ch, int ev)
+{
+	struct pumped *u = arg;
+
+	if (ev == CHANNEL_OPENED && ++pair.opened == 2) {
+		pump_start(&pair.u[0].p);
+		pump_start(&pair.u[1].p);
+	}
+
+	return pump_event(&u->p, ev);
+}
+
+static const struct loop_owner_ops pair_ops = { .event = pair_event };
+
+/* A file of @n chunks to read. */
+static int chunks(int n)
+{
+	static const uint8_t chunk[CHUNK];
+	char path[TEST_DIR_MAX + 8];
+	int fd;
+
+	snprintf(path, sizeof(path), "%s/in", dir);
+	fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	CHECK(fd >= 0);
+
+	for (int i = 0; i < n; i++)
+		CHECK_EQ(write(fd, chunk, sizeof(chunk)),
+			 (ssize_t)sizeof(chunk));
+
+	CHECK_EQ(lseek(fd, 0, SEEK_SET), 0);
+
+	return fd;
+}
+
+/*
+ * What a pump could not send for want of room in the output goes once
+ * that has gone, with nothing else to wake the loop: a server that
+ * reads late, and whose window never needs an adjust.
+ */
+TEST(pump_resumes)
+{
+	int fd = chunks(64);
+	char script[2048];
+	struct pumped u;
+	struct run r;
+	size_t at;
+
+	at = snprintf(script, sizeof(script), "%s", KEXED
+		      CONFIRM_HEX(BIG_WINDOW, BIG_MAX) "sleep 500\n");
+
+	for (int i = 0; i < 64; i++)
+		at += snprintf(script + at, sizeof(script) - at,
+			       "expect 94 00000005 00008000\n");
+
+	snprintf(script + at, sizeof(script) - at,
+		 "expect 96 00000005\npacket 61 00000000\nsleep 500\n");
+	CHECK_EQ(start(&r, script), 0);
+	CHECK_EQ(run_pump(&r, &u, &(struct pump_opts){
+		.in = fd, .out = -1, .err = -1 }, NULL), 0);
+	CHECK(u.closed);
+
+	/* And it waited for that rather than tried again and again. */
+	CHECK(r.l.turns < 1000);
+	stop(&r);
+	close(fd);
+}
+
+/*
+ * Two channels share the output: once the first has filled it, the
+ * second goes next, whether the first has more to send or not.
+ */
+TEST(pump_turns)
+{
+	static const int waiting[] = { 1, 8 };
+
+	for (size_t c = 0; c < ARRAY_SIZE(waiting); c++) {
+		int fd = chunks(waiting[c]), hello[2];
+		char script[2048];
+		struct run r;
+		size_t at;
+
+		at = snprintf(script, sizeof(script), "%s", KEXED
+			      "expect 90 " SESSION_HEX " 00000000\n"
+			      "expect 90 " SESSION_HEX " 00000001\n"
+			      "packet 5b 00000000 00000005 " BIG_WINDOW " "
+			      BIG_MAX "\n"
+			      "packet 5b 00000001 00000006 " BIG_WINDOW " "
+			      BIG_MAX "\n"
+			      "expect 94 00000005 00008000\n");
+
+		/* The end of a file is seen only after its last chunk. */
+		at += snprintf(script + at, sizeof(script) - at,
+			       "expect 94 00000006 00000005 68656c6c6f\n");
+
+		for (int i = 1; i < waiting[c]; i++)
+			at += snprintf(script + at, sizeof(script) - at,
+				       "expect 94 00000005 00008000\n");
+
+		snprintf(script + at, sizeof(script) - at,
+			 "expect 96 00000005\n"
+			 "packet 50 " DONE_REQ_HEX " 00\nsleep 500\n");
+		CHECK_EQ(start(&r, script), 0);
+		CHECK_EQ(loop_on_request(&r.l, DONE_REQ, done_request, NULL),
+			 0);
+		CHECK_EQ(pipe(hello), 0);
+		CHECK_EQ(write(hello[1], "hello", 5), 5);
+		memset(&pair, 0, sizeof(pair));
+
+		for (int i = 0; i < 2; i++) {
+			struct pumped *u = &pair.u[i];
+			struct channel *ch;
+
+			CHECK_EQ(channel_open_session(&r.c.chans, &ch), 0);
+			u->own = (struct loop_owner){ &pair_ops, u };
+			loop_own(ch, &u->own);
+			CHECK_EQ(pump_init(&u->p, &r.l, ch,
+					   &(struct pump_opts){
+				.in = i ? hello[0] : fd, .out = -1,
+				.err = -1 }), 0);
+		}
+
+		loop_hold(&r.l);
+		CHECK_EQ(loop_run(&r.l), 0);
+		pump_fini(&pair.u[0].p);
+		pump_fini(&pair.u[1].p);
+		stop(&r);
+		close(hello[0]);
+		close(hello[1]);
+		close(fd);
+	}
+}
+
+/* The x11 handler for a socket: its pump goes at once. */
+struct x11_pump {
+	struct pumped u;
+	int fd;
+};
+
+static int pump_x11(struct loop *l, void *arg, struct channel *ch)
+{
+	struct x11_pump *x = arg;
+	int err;
+
+	/* Taken while our key exchange runs, which this is about. */
+	CHECK(kex_busy(&l->c->k));
+	x->u.own = (struct loop_owner){ &pumped_ops, &x->u };
+	loop_own(ch, &x->u.own);
+	err = channel_accept(ch);
+	if (!err)
+		err = pump_init(&x->u.p, l, ch, &(struct pump_opts){
+			.in = x->fd, .out = x->fd, .err = -1,
+			.shut_out = true, .close_at_end = true });
+
+	pump_start(&x->u.p);
+
+	return err;
+}
+
+/*
+ * A server's open taken during our key exchange, whose local end is
+ * closed already: our answer, EOF and CLOSE go after the exchange.
+ */
+TEST(open_in_exchange)
+{
+	struct x11_pump x = { 0 };
+	struct run r;
+	int sv[2];
+
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	close(sv[1]);
+	x.fd = sv[0];
+	CHECK_EQ(start(&r, KEXED "sleep 300\n"
+		"packet 5a " X11_HEX " 00000009 00001000 00001000\n"
+		"kex\n"
+		"expect 91 00000009 00000000\n"
+		"expect 96 00000009\n"
+		"packet 60 00000000\n"
+		"expect 97 00000009\n"
+		"packet 61 00000000\n"
+		"sleep 500\n"), 0);
+	CHECK_EQ(loop_on_open(&r.l, "x11", pump_x11, &x), 0);
+	CHECK_EQ(kex_rekey(&r.c.k), 0);
+
+	/* pumped_event() lets go once the channel is closed. */
+	loop_hold(&r.l);
+	CHECK_EQ(loop_run(&r.l), 0);
+	CHECK(x.u.closed);
+	pump_fini(&x.u.p);
+	stop(&r);
+	close(sv[0]);
+}
+
+/* Bytes read before the pump came go first. */
+TEST(pump_put)
+{
+	struct pumped u;
+	struct run r;
+
+	CHECK_EQ(start(&r, KEXED CONFIRM_HEX("00001000", "00001000")
+		"expect 94 00000005 00000003 707265\n"
+		"packet 61 00000000\n"
+		"sleep 500\n"), 0);
+	CHECK_EQ(run_pump(&r, &u, &(struct pump_opts){
+		.in = -1, .out = -1, .err = -1 }, "pre"), 0);
+	CHECK(u.closed && !u.p.in.len);
+	stop(&r);
+}
+
 int main(int argc, char **argv)
 {
 	char *slash = strrchr(argv[0], '/');
@@ -587,6 +1155,9 @@ int main(int argc, char **argv)
 	/* The peer is built next to this test. */
 	snprintf(peer_path, sizeof(peer_path), "%.*smacssh-peer",
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+
+	/* A reader gone is for write() to say. */
+	signal(SIGPIPE, SIG_IGN);
 	test_tmpdir(dir, sizeof(dir), "test_loop");
 	snprintf(known, sizeof(known), "%s/known_hosts", dir);
 
@@ -602,6 +1173,17 @@ int main(int argc, char **argv)
 	RUN(no_owner);
 	RUN(parts);
 	RUN(idle);
+	RUN(pump_both_ways);
+	RUN(pump_gone);
+	RUN(pump_socket);
+	RUN(pump_ended);
+	RUN(pump_slow_reader);
+	RUN(pump_refused);
+	RUN(pump_full_disk);
+	RUN(pump_resumes);
+	RUN(pump_turns);
+	RUN(open_in_exchange);
+	RUN(pump_put);
 	crypto_exit();
 
 	return test_result();
