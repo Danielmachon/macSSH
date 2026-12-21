@@ -139,6 +139,12 @@ int packet_feed(struct packet *p, const uint8_t *data, size_t len);
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len);
 
 /*
+ * The sequence number of the message packet_next() returned last, as
+ * UNIMPLEMENTED names it (RFC 4253 section 11.4); never a NEWKEYS.
+ */
+uint32_t packet_recv_seq(const struct packet *p);
+
+/*
  * Make a packet of the @len bytes at @payload, to be sent, or hold it
  * while keys are renewed. -ENOBUFS if too much waits to be sent
  * already: hand that to the transport first. -ENOSPC, which ends the

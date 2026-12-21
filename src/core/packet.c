@@ -302,6 +302,12 @@ static bool rekey_send_ok(uint8_t type)
 	       type != SSH_MSG_SERVICE_ACCEPT;
 }
 
+/* Counted on as each came in, so one past the message taken last. */
+uint32_t packet_recv_seq(const struct packet *p)
+{
+	return p->recv_seq - 1;
+}
+
 /*
  * Keep a message to send once the new send key is set. A full queue
  * cannot drain before then, so it ends the layer.

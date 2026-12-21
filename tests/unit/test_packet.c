@@ -835,6 +835,32 @@ TEST(strict_send)
 }
 
 /* Bytes of whole packets are counted each way, from 0 at each NEWKEYS. */
+/* The number of the message last returned, from 0 after NEWKEYS. */
+TEST(recv_seq)
+{
+	struct packet a, b;
+	const uint8_t *pl;
+	size_t len;
+
+	after_kex_init(&a);
+	after_kex_init(&b);
+	for (uint32_t i = 0; i < 3; i++) {
+		CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
+		carry(&a, &b, PACKET_OUT_MAX);
+		CHECK_EQ(packet_next(&b, &pl, &len), 0);
+		CHECK_EQ(packet_recv_seq(&b), i);
+	}
+	CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_CHANNEL_DATA), 0);
+	carry(&a, &b, PACKET_OUT_MAX);
+	CHECK_EQ(packet_next(&b, &pl, &len), 0);
+	CHECK_EQ(packet_next(&b, &pl, &len), 0);
+	CHECK_EQ(pl[0], SSH_MSG_CHANNEL_DATA);
+	CHECK_EQ(packet_recv_seq(&b), 0);
+	packet_free(&a);
+	packet_free(&b);
+}
+
 TEST(byte_count)
 {
 	struct packet a, b;
@@ -1098,6 +1124,7 @@ int main(void)
 	RUN(strict_send);
 	RUN(disconnect);
 	RUN(strict_server);
+	RUN(recv_seq);
 	RUN(byte_count);
 	RUN(no_wrap);
 	RUN(terrapin);
