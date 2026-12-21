@@ -270,7 +270,9 @@ static int run_login(struct login *l, struct userauth *ua)
 			break;
 		case USERAUTH_PASS:
 			/* OpenSSH sends EXT_INFO again before success. */
-			if (pl[0] != SSH_MSG_EXT_INFO)
+			if (pl[0] == SSH_MSG_EXT_INFO)
+				ret = kex_ext_info(&l->c->k, pl, len);
+			else
 				ret = -EPROTO;
 			break;
 		}
