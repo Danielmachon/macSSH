@@ -765,6 +765,18 @@ TEST(output_lost)
 	full_stderr = false;
 }
 
+/* One server under two spellings of its address has one key. */
+TEST(host_spelling)
+{
+	struct result r;
+
+	put_file(known, line_for("::1"));
+	MACSSH(&r, "-F", "none", "-o", proxy, "-o",
+	       "StrictHostKeyChecking yes", "--probe", "0:0:0:0:0:0:0:1");
+	CHECK_EQ(r.status, 0);
+	has(r.err, "(known, ");
+}
+
 /*
  * The server's words as text in a UTF-8 locale, but for what could
  * reorder or end the line; in any other, escaped.
@@ -992,6 +1004,7 @@ int main(int argc, char **argv)
 	RUN(proxy_loop);
 	RUN(output_lost);
 	RUN(utf8);
+	RUN(host_spelling);
 	RUN(changed);
 	RUN(user);
 	RUN(levels);
