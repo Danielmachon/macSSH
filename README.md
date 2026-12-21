@@ -77,20 +77,22 @@ macSSH 0.1 is the first release. Its supported features are below.
 - A configuration file in `ssh_config` syntax, with Host blocks; see
   Use for its keywords. Keywords that would choose algorithms, and
   StrictHostKeyChecking `no`, are refused.
+- `-G` prints the configuration for a host as `ssh -G` does, so that
+  git and other tools that probe with it treat macSSH as OpenSSH.
 - One line on stderr for each connection says what protected it.
   Refusals say what the server offers instead, and what that means,
   such as an OpenSSH release too old for ML-KEM.
 - Exit status 1 for a server refused by policy, 255 for other errors.
 
-### Not in 0.1
+### Not yet
 
 Classical algorithms of any kind (curve25519, Ed25519, ECDSA, RSA,
 sntrup761); password and keyboard-interactive login; port, agent and
 X11 forwarding; jump hosts (`-J`); escape sequences (`~.`); connection
 sharing; sftp and scp; OpenSSH certificates; compression; rekeying
-after a time; `-G`; `ssh://` addresses; reading key files with a
-passphrase. Most of these are planned after 0.1, each within the
-post-quantum rule.
+after a time; `ssh://` addresses; reading key files with a passphrase.
+Most of these are planned after 0.1, each within the post-quantum
+rule.
 
 ## Servers
 
@@ -120,15 +122,14 @@ contributions.
 
 ## Use
 
-    macssh [-qtTv] [-F file] [-l user] [-o option] [-p port] [--probe]
+    macssh [-GqtTv] [-F file] [-l user] [-o option] [-p port] [--probe]
            [user@]host [command]
 
 As with `ssh`: a command is run, or a shell on a pseudo-terminal;
 stdin, stdout, stderr and the exit status are the command's. git works
-over it with `GIT_SSH_COMMAND=macssh` and `GIT_SSH_VARIANT=ssh` (or
-`git config ssh.variant ssh`), so that git passes ports and protocol
-version 2 as it does to OpenSSH: macssh has no `-G` for git to probe
-with yet.
+over it with `GIT_SSH_COMMAND=macssh`: git probes it with `macssh -G`,
+and then passes ports and protocol version 2 as it does to OpenSSH.
+`macssh -G host` prints the configuration for a host, as `ssh -G` does.
 
 You log in with an `ssh-mldsa44-ed25519` key, made by OpenSSH 10.6's
 `ssh-keygen -t mldsa44-ed25519`: from ssh-agent, or from

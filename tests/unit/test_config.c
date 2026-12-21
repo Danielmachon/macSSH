@@ -493,7 +493,8 @@ TEST(defaults)
 	CHECK_EQ(c.connect_timeout, 0);
 	CHECK_EQ(c.strict, CONFIG_STRICT_ASK);
 	CHECK_EQ(c.hash_known_hosts, 0);
-	CHECK_EQ(c.log_level, LOG_INFO);
+	CHECK_EQ(c.log_level, CONFIG_LOG_INFO);
+	CHECK_EQ(config_log_level(c.log_level), LOG_INFO);
 	check_files(&c.user_known_hosts, user, ARRAY_SIZE(user));
 	check_files(&c.global_known_hosts, global, ARRAY_SIZE(global));
 	config_free(&c);
@@ -517,11 +518,12 @@ TEST(values)
 		{ "HashKnownHosts false", UNSET, 0, UNSET },
 		{ "HashKnownHosts true", UNSET, 1, UNSET },
 		{ "HashKnownHosts NO", UNSET, 0, UNSET },
-		{ "LogLevel quiet", UNSET, UNSET, LOG_ERR },
-		{ "LogLevel ERROR", UNSET, UNSET, LOG_ERR },
-		{ "LogLevel INFO", UNSET, UNSET, LOG_INFO },
-		{ "LogLevel VERBOSE", UNSET, UNSET, LOG_DEBUG },
-		{ "LogLevel DEBUG3", UNSET, UNSET, LOG_TRACE },
+		{ "LogLevel quiet", UNSET, UNSET, CONFIG_LOG_QUIET },
+		{ "LogLevel ERROR", UNSET, UNSET, CONFIG_LOG_ERROR },
+		{ "LogLevel INFO", UNSET, UNSET, CONFIG_LOG_INFO },
+		{ "LogLevel VERBOSE", UNSET, UNSET, CONFIG_LOG_VERBOSE },
+		{ "LogLevel DEBUG", UNSET, UNSET, CONFIG_LOG_DEBUG1 },
+		{ "LogLevel DEBUG3", UNSET, UNSET, CONFIG_LOG_DEBUG3 },
 	};
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
@@ -566,7 +568,7 @@ TEST(first_and_active)
 	CHECK(!strcmp(c.proxy_command, "first"));
 	CHECK_EQ(c.strict, CONFIG_STRICT_ACCEPT_NEW);
 	CHECK_EQ(c.hash_known_hosts, 1);
-	CHECK_EQ(c.log_level, LOG_ERR);
+	CHECK_EQ(c.log_level, CONFIG_LOG_ERROR);
 	config_free(&c);
 }
 
@@ -603,6 +605,99 @@ TEST(not_options)
 	option(&c, "Host x", -EINVAL, "Host is not an option");
 	option(&c, "", 0, NULL);
 	option(&c, "# x", 0, NULL);
+	config_free(&c);
+}
+
+/* What each LogLevel shows: macSSH has fewer levels than OpenSSH. */
+TEST(log_levels)
+{
+	static const enum log_level want[] = {
+		[CONFIG_LOG_QUIET] = LOG_ERR,
+		[CONFIG_LOG_FATAL] = LOG_ERR,
+		[CONFIG_LOG_ERROR] = LOG_ERR,
+		[CONFIG_LOG_INFO] = LOG_INFO,
+		[CONFIG_LOG_VERBOSE] = LOG_DEBUG,
+		[CONFIG_LOG_DEBUG1] = LOG_DEBUG,
+		[CONFIG_LOG_DEBUG2] = LOG_TRACE,
+		[CONFIG_LOG_DEBUG3] = LOG_TRACE,
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(want); i++)
+		CHECK_EQ(config_log_level(i), want[i]);
+}
+
+/* -G's lines, in OpenSSH's order and words, for a finished config. */
+TEST(dump)
+{
+	static const char want[] =
+		"host h\n"
+		"user someone\n"
+		"hostname real\n"
+		"port 2222\n"
+		"compression no\n"
+		"fingerprinthash SHA256\n"
+		"hashknownhosts yes\n"
+		"requesttty false\n"
+		"stricthostkeychecking true\n"
+		"updatehostkeys false\n"
+		"serveralivecountmax 5\n"
+		"serveraliveinterval 30\n"
+		"ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com\n"
+		"hostkeyalgorithms ssh-mldsa44-ed25519\n"
+		"identityagent none\n"
+		"kexalgorithms mlkem768x25519-sha256\n"
+		"loglevel DEBUG3\n"
+		"pubkeyacceptedalgorithms ssh-mldsa44-ed25519\n"
+		"identityfile /k/a\n"
+		"identityfile /home/u/b\n"
+		"globalknownhostsfile none\n"
+		"userknownhostsfile /kh/1 /kh/2\n"
+		"sendenv LANG\n"
+		"sendenv LC_*\n"
+		"connecttimeout 10\n"
+		"proxycommand nc real 2222\n";
+	struct config c;
+	char out[2048];
+	size_t n;
+	FILE *f;
+
+	config_init(&c);
+	parse(&c, "HostName real\nPort 2222\nUser someone\n"
+		  "HashKnownHosts yes\nRequestTTY no\n"
+		  "StrictHostKeyChecking yes\nUpdateHostKeys no\n"
+		  "ServerAliveCountMax 5\nServerAliveInterval 30\n"
+		  "IdentityAgent none\nLogLevel DEBUG3\n"
+		  "IdentityFile /k/a\nIdentityFile ~/b\n"
+		  "GlobalKnownHostsFile none\nUserKnownHostsFile /kh/1 /kh/2\n"
+		  "SendEnv LANG LC_*\nConnectTimeout 10\n"
+		  "ProxyCommand nc %h %p\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	f = tmpfile();
+	CHECK(f);
+
+	if (!f)
+		return;
+
+	CHECK_EQ(config_dump(&c, "h", f), 0);
+	rewind(f);
+	n = fread(out, 1, sizeof(out) - 1, f);
+	out[n] = '\0';
+	fclose(f);
+
+	if (strcmp(out, want))
+		fprintf(stderr, "-G printed:\n%s", out);
+
+	CHECK(!strcmp(out, want));
+
+	/* A stream that cannot be written. */
+	f = fopen("/dev/full", "w");
+	CHECK(f);
+
+	if (f) {
+		CHECK_EQ(config_dump(&c, "h", f), -EIO);
+		fclose(f);
+	}
+
 	config_free(&c);
 }
 
@@ -790,6 +885,8 @@ int main(void)
 	RUN(not_options);
 	RUN(read);
 	RUN(session);
+	RUN(dump);
+	RUN(log_levels);
 
 	return test_result();
 }

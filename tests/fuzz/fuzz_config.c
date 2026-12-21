@@ -5,7 +5,8 @@
  * the input, which is also given as an -o option first.
  *
  * Nothing may crash or leak; a mistake must say where it is; what is
- * filled in must be complete and within its limits.
+ * filled in must be complete and within its limits, and -G prints it
+ * starting with the host.
  */
 
 #include <assert.h>
@@ -52,6 +53,26 @@ static void check_filled(const struct config *c)
 	assert(c->alive_interval >= 0 && c->alive_count_max >= 0);
 }
 
+/* -G's output, which must begin with the host. */
+static void check_dumped(const struct config *c, const char *host)
+{
+	size_t n = strlen("host ");
+	static char out[1 << 16];
+	FILE *f;
+
+	f = fmemopen(out, sizeof(out), "w");
+
+	check_filled(c);
+	assert(f);
+
+	/* A full buffer is a failed write. */
+	if (!config_dump(c, host, f))
+		assert(!strncmp(out, "host ", n) &&
+		       !strncmp(out + n, host, strlen(host)));
+
+	fclose(f);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
 	char *text, *first = NULL;
@@ -91,7 +112,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	if (err == -EINVAL)
 		assert(c.err[0]);
 	else if (!err)
-		check_filled(&c);
+		check_dumped(&c, host);
 	else
 		assert(err == -ENOMEM);
 

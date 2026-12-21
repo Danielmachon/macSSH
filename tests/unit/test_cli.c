@@ -201,7 +201,7 @@ TEST(usage)
 
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
-	has(r.err, "usage: macssh [-qtTv]");
+	has(r.err, "usage: macssh [-GqtTv]");
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
@@ -248,6 +248,51 @@ TEST(usage)
 	MACSSH(&r, "-V");
 	CHECK_EQ(r.status, 0);
 	has(r.out, "macssh " MACSSH_VERSION "\n");
+}
+
+/* -G prints the configuration as OpenSSH's does, and connects nowhere. */
+TEST(dump)
+{
+	char path[2 * PATH_SIZE];
+	struct result r;
+
+	/* As git's variant probe runs it: ssh -G [-p port] [-o ...] host. */
+	MACSSH(&r, "-F", "none", "-G", "-p", "2200", "-o",
+	       "SendEnv=GIT_PROTOCOL", "-o", "ProxyCommand=false", "u@h");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strncmp(r.out, "host h\nuser u\nhostname h\nport 2200\n",
+		       strlen("host h\nuser u\nhostname h\nport 2200\n")));
+	has(r.out, "\nsendenv GIT_PROTOCOL\n");
+	has(r.out, "\nproxycommand false\n");
+	has(r.out, "\nkexalgorithms mlkem768x25519-sha256\n");
+	CHECK(!r.err[0]);
+
+	/* Options after the host, -t and -v, as the command line set them. */
+	MACSSH(&r, "-F", "none", "h", "-G", "-tt", "-v");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nrequesttty force\n");
+	has(r.out, "\nloglevel DEBUG\n");
+
+	/* The file, and its mistakes. */
+	snprintf(path, sizeof(path), "%s/dump.cfg", dir);
+	put_file(path, "Host h\nHostName real.%h\n");
+	MACSSH(&r, "-F", path, "-G", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nhostname real.h\n");
+	put_file(path, "Bogus 1\n");
+	MACSSH(&r, "-F", path, "-G", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "unknown keyword Bogus");
+	CHECK(!r.out[0]);
+	MACSSH(&r, "-G");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "usage: macssh");
+	full_stdout = true;
+	MACSSH(&r, "-F", "none", "-G", "h");
+	full_stdout = false;
+	CHECK_EQ(r.status, 255);
+	has(r.err, "cannot print the configuration");
+	unlink(path);
 }
 
 TEST(config_errors)
@@ -629,6 +674,7 @@ int main(int argc, char **argv)
 
 	RUN(usage);
 	RUN(config_errors);
+	RUN(dump);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(utf8);

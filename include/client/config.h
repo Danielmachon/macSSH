@@ -18,6 +18,9 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
+
+#include "util/log.h"
 
 #define CONFIG_FILES_MAX	4
 #define CONFIG_LINE_MAX		8192
@@ -45,6 +48,18 @@ enum config_strict {
 	CONFIG_STRICT_ASK,		/* about a new host key */
 	CONFIG_STRICT_YES,		/* refuse a new host key */
 	CONFIG_STRICT_ACCEPT_NEW,	/* add a new host key */
+};
+
+/* LogLevel, with OpenSSH's levels, which -G names. */
+enum config_log {
+	CONFIG_LOG_QUIET,
+	CONFIG_LOG_FATAL,
+	CONFIG_LOG_ERROR,
+	CONFIG_LOG_INFO,
+	CONFIG_LOG_VERBOSE,
+	CONFIG_LOG_DEBUG1,
+	CONFIG_LOG_DEBUG2,
+	CONFIG_LOG_DEBUG3,
 };
 
 /* RequestTTY. */
@@ -80,7 +95,7 @@ struct config {
 	struct config_files user_known_hosts, global_known_hosts;
 	int strict;			/* an enum config_strict */
 	int hash_known_hosts;
-	int log_level;			/* an enum log_level */
+	int log_level;			/* an enum config_log */
 	struct config_list identities;	/* IdentityFile */
 	struct config_list send_env;	/* SendEnv patterns */
 	/* IdentityAgent: a socket, CONFIG_AGENT_FROM_ENV, NULL for none. */
@@ -96,6 +111,9 @@ struct config {
 
 void config_init(struct config *c);
 void config_free(struct config *c);
+
+/* What log.c shows at LogLevel @level, an enum config_log. */
+enum log_level config_log_level(int level);
 
 /* The name of keyword @i, in the order they are kept; NULL past them. */
 const char *config_keyword(size_t i);
@@ -133,5 +151,13 @@ int config_read(struct config *c, const char *path, const char *host,
  */
 int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login);
+
+/*
+ * Print @c, once finished, to @f as OpenSSH's ssh -G prints its
+ * configuration, for the @host the command line gave: a line for each
+ * keyword, lowercase, with its value, in OpenSSH's order. The fixed
+ * algorithms are given as macSSH uses them. -EIO if @f fails.
+ */
+int config_dump(const struct config *c, const char *host, FILE *f);
 
 #endif
