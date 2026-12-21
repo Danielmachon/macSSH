@@ -143,15 +143,15 @@ says on stderr what protected it, in one line (`-q` hides it).
 
 The configuration is `~/.config/macssh/config` (or `-F file`), in
 `ssh_config` syntax, with Host blocks. It takes HostName, Port, User,
-ProxyCommand, ConnectTimeout, UserKnownHostsFile, GlobalKnownHostsFile,
-StrictHostKeyChecking (ask, yes, accept-new), HashKnownHosts,
-UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent, SendEnv,
-RefuseConnection, RemoteCommand, RequestTTY, ServerAliveInterval,
-ServerAliveCountMax and IgnoreUnknown,
-and the values that OpenSSH's scp and sftp pass to turn off what
-macssh does not do yet (ForwardAgent, ForwardX11 and -x,
-PermitLocalCommand, ControlMaster no; ClearAllForwardings). Keywords
-that choose algorithms are refused.
+BatchMode, ProxyCommand, ConnectTimeout, UserKnownHostsFile,
+GlobalKnownHostsFile, StrictHostKeyChecking (ask, yes, accept-new),
+HashKnownHosts, UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent,
+SendEnv, RefuseConnection, RemoteCommand, RequestTTY,
+ServerAliveInterval, ServerAliveCountMax and IgnoreUnknown, and the
+values that OpenSSH's scp and sftp pass to turn off what macssh does not
+do yet (ForwardAgent, ForwardX11 and -x, PermitLocalCommand,
+ControlMaster no; ClearAllForwardings). Keywords that choose algorithms
+are refused.
 
 The exit status is the remote command's; otherwise 1 when a server is
 refused before login, by what it offers or by its host key, and 255

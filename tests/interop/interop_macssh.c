@@ -377,6 +377,16 @@ TEST(first_contact)
 	CHECK_EQ(r.status, 255);
 	CHECK(keygen_finds(HOST));
 
+	/* BatchMode asks nothing, though there is a terminal. */
+	put_known("");
+	MACSSH_PTY(&r, "yes\n", "-o", proxy("first-batch", NULL, log), "-o",
+		   "BatchMode yes", HOST);
+	CHECK_EQ(r.status, 1);
+	CHECK(!strstr(r.out, "authenticity"));
+	has(r.out, "BatchMode asks nothing");
+	read_file(known, text, sizeof(text));
+	CHECK(!text[0]);
+
 	/* no: refused, and sshd is told the key could not be verified. */
 	put_known("");
 	MACSSH_PTY(&r, "no\n", "-o", proxy("first-no", NULL, log), HOST);

@@ -211,6 +211,18 @@ static int new_host(struct conn *c, const char *fp)
 	if (c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW)
 		return add_key(c, fp);
 
+	/* As OpenSSH's confirm(): BatchMode's answer is no. */
+	if (c->cfg->batch_mode) {
+		if (c->kh.other)
+			say_other_type(c);
+
+		log_err("%s: the host key %s is not known, and BatchMode asks "
+			"nothing; macssh --probe %s shows the line to add to "
+			"known_hosts once the key is checked", c->name, fp,
+			c->cfg->host_name);
+		return refuse(c);
+	}
+
 	answer = ask(c, fp);
 	if (answer == PROMPT_YES)
 		return add_key(c, fp);

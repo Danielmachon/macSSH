@@ -813,6 +813,14 @@ TEST(off_values)
 	config_init(&c);
 	CHECK_EQ(finish(&c, "h"), 0);
 	CHECK_EQ(c.clear_forwardings, 0);
+	CHECK_EQ(c.batch_mode, 0);
+	config_free(&c);
+
+	/* As scp -B and sftp -b pass it. */
+	config_init(&c);
+	option(&c, "Batchmode=yes", 0, NULL);
+	option(&c, "batchmode no", 0, NULL);
+	CHECK_EQ(c.batch_mode, 1);
 	config_free(&c);
 
 	for (size_t i = 0; i < ARRAY_SIZE(refused); i++) {
@@ -912,6 +920,7 @@ TEST(dump)
 		"user someone\n"
 		"hostname real\n"
 		"port 2222\n"
+		"batchmode no\n"
 		"compression no\n"
 		"controlmaster false\n"
 		"clearallforwardings no\n"

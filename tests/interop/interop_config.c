@@ -273,7 +273,8 @@ TEST(command_line)
 	compare(text, (const char *const[]){
 		"-oForwardX11 no", "-oPermitLocalCommand no",
 		"-oClearAllForwardings yes", "-oControlMaster no",
-		"-oForwardAgent no", "-oCompression no", "b", NULL },
+		"-oForwardAgent no", "-oCompression no", "-obatchmode yes", "b",
+		NULL },
 		"forwardx11 no");
 }
 

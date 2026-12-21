@@ -200,6 +200,7 @@ struct keyword {
  * and in dump_special().
  */
 static const struct keyword keywords[] = {
+	FLAG("BatchMode", batch_mode, 0),
 	FIXED("CASignatureAlgorithms", NULL),
 	FIXED("Ciphers", KEX_AES256_GCM "," KEX_CHACHA20),
 	FLAG("ClearAllForwardings", clear_forwardings, 0),

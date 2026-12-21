@@ -452,6 +452,10 @@ TEST(outcomes)
 	MACSSH(&r, "-F", "none", "-o", proxy, "testhost");
 	CHECK_EQ(r.status, 1);
 	has(r.err, "no terminal to ask on");
+	MACSSH(&r, "-F", "none", "-o", proxy, "-o", "BatchMode yes",
+	       "testhost");
+	CHECK_EQ(r.status, 1);
+	has(r.err, "BatchMode asks nothing");
 	MACSSH(&r, "-F", "none", "-o", proxy, "-o",
 	       "StrictHostKeyChecking yes", "--probe", "testhost");
 	CHECK_EQ(r.status, 0);

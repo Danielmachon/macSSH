@@ -184,6 +184,10 @@ sign.
 .B none
 for TCP.
 .TP
+.BR BatchMode " yes | no"
+Never ask anything: a host key that is not known is then refused, as
+if there were no terminal to ask on. Default no.
+.TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange;
 .BR none ,

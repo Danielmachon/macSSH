@@ -303,6 +303,7 @@ TEST(port)
 TEST(refused)
 {
 	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
+	static const char *const batch[] = { "BatchMode yes", NULL };
 	static const char *const accept_new[] = {
 		"StrictHostKeyChecking accept-new", NULL,
 	};
@@ -365,6 +366,11 @@ TEST(refused)
 	run(&r, KEXED, yes, false);
 	CHECK_EQ(r.err, -EPERM);
 	check_said("known with a ssh-ed25519 key in");
+	done(&r);
+	run(&r, KEXED, batch, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("known with a ssh-ed25519 key in");
+	check_said("BatchMode asks nothing");
 	done(&r);
 }
 
