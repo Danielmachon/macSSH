@@ -516,6 +516,83 @@ TEST(opening)
 	teardown(&s);
 }
 
+/*
+ * Each message the channel takes, whole, cut short anywhere after its
+ * type or with a byte too many: whole it is taken, else -EBADMSG.
+ */
+TEST(malformed)
+{
+	enum { OPENING, OPEN, ASKED };
+	static const struct {
+		const char *hex;	/* the message, type first */
+		int state;
+		size_t read;		/* bytes looked at, if not all */
+		int whole;		/* what it gives if taken, if < 0 */
+	} msgs[] = {
+		/* OPEN_CONFIRMATION: server's id, window, packet size. */
+		{ .hex = "5b 00000000 00000007 00000064 00000028" },
+		/* OPEN_FAILURE: reason, description, language. */
+		{ .hex = "5c 00000000 00000001 00000001 78 00000000",
+		  .whole = -ECONNREFUSED },
+		/* WINDOW_ADJUST, DATA, EXTENDED_DATA (stderr). */
+		{ .hex = "5d 00000000 00000010", .state = OPEN },
+		{ .hex = "5e 00000000 00000001 64", .state = OPEN },
+		{ .hex = "5f 00000000 00000001 00000001 64", .state = OPEN },
+		/* exit-status and exit-signal, no reply wanted. */
+		{ .hex = "62 00000000 0000000b 657869742d737461747573 00"
+			 " 00000000", .state = OPEN },
+		{ .hex = "62 00000000 0000000b 657869742d7369676e616c 00"
+			 " 00000004 5445524d 00 00000000 00000000",
+		  .state = OPEN },
+		/* Replies to our exec. */
+		{ .hex = "63 00000000", .state = ASKED },
+		{ .hex = "64 00000000", .state = ASKED },
+		/* From the server: refused once kind and sender are read. */
+		{ .hex = "5a 00000003 783131 00000005 000003e8 000003e8",
+		  .state = OPEN, .read = 12 },
+	};
+
+	for (size_t m = 0; m < ARRAY_SIZE(msgs); m++) {
+		char hex[MSG_MAX];
+		uint8_t pl[MSG_MAX];
+		size_t len, read, h = 0;
+
+		for (const char *c = msgs[m].hex; *c; c++)
+			if (*c != ' ')
+				hex[h++] = *c;
+		hex[h] = '\0';
+		len = test_hex(hex, pl, sizeof(pl) - 1);
+		read = msgs[m].read ? msgs[m].read : len;
+
+		/* Cut short, whole, with a zero byte more. */
+		for (size_t n = 1; n <= len + 1; n++) {
+			struct side s;
+			bool taken;
+			int ret, want;
+
+			if (msgs[m].state == OPENING) {
+				setup(&s);
+				CHECK_EQ(channel_open(&s.ch, &s.p), 0);
+			} else {
+				opened(&s);
+				if (msgs[m].state == ASKED)
+					CHECK_EQ(channel_exec(&s.ch, "x"), 0);
+				drain(&s);
+			}
+			pl[len] = 0;
+			ret = channel_recv(&s.ch, pl, n);
+			taken = msgs[m].read ? n >= read : n == len;
+			want = taken ? msgs[m].whole : -EBADMSG;
+			if (want < 0 ? ret != want : ret < 0) {
+				fprintf(stderr, "message %zu, %zu bytes: %d\n",
+					m, n, ret);
+				CHECK(0);
+			}
+			teardown(&s);
+		}
+	}
+}
+
 int main(void)
 {
 	RUN(requests);
@@ -523,6 +600,7 @@ int main(void)
 	RUN(receiving);
 	RUN(exit_and_close);
 	RUN(opening);
+	RUN(malformed);
 
 	return test_result();
 }
