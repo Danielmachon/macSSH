@@ -293,8 +293,11 @@ static int sign(const struct crypto_sig_key *k, int deterministic,
 	if (err)
 		goto out;
 
-	/* A faulty signature must not leave the process. */
-	if (verify_keys(k->mldsa, k->ed25519, mp, sig))
+	/*
+	 * A faulty signature must not leave the process: it is checked as
+	 * the server will, against the public key we send.
+	 */
+	if (crypto_sig_verify(k->pub, sizeof(k->pub), msg, n, sig, len))
 		err = -EIO;
 out:
 	if (err)
