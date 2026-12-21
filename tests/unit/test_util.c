@@ -5,6 +5,7 @@
 
 #include "test.h"
 #include "util/log.h"
+#include "util/match.h"
 #include "util/mem.h"
 
 TEST(mem_wipe)
@@ -173,6 +174,54 @@ TEST(log_utf8)
 	CHECK(!strcmp(capture(LOG_INFO, "S\xc3\xb8"), "macssh: S\\xc3\\xb8\n"));
 }
 
+/* Pattern lists as OpenSSH's match_pattern_list() takes them. */
+TEST(match_list)
+{
+	char *list = malloc(MATCH_PATTERN_MAX + 1 + sizeof(",*"));
+	static const struct {
+		const char *list, *s;
+		bool fold;
+		enum match_list want;
+	} cases[] = {
+		{ "a,b", "b", false, MATCH_FOUND },
+		{ "a,b", "c", false, MATCH_NONE },
+		{ "*,!b", "b", false, MATCH_NEGATED },
+		{ "!b,*", "a", false, MATCH_FOUND },
+		{ "use*", "UseKeychain", false, MATCH_NONE },
+		{ "use*", "UseKeychain", true, MATCH_FOUND },
+		{ "a,", "", false, MATCH_NONE },
+		{ ",a", "", false, MATCH_FOUND },
+		{ "", "", false, MATCH_NONE },
+		{ "!", "", false, MATCH_NEGATED },
+		{ "?b*", "ab", false, MATCH_FOUND },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		enum match_list got = match_list(cases[i].list, cases[i].s,
+						 cases[i].fold);
+
+		if (got != cases[i].want)
+			fprintf(stderr, "%s for %s: %d\n", cases[i].list,
+				cases[i].s, got);
+
+		CHECK_EQ(got, cases[i].want);
+	}
+
+	/* The longest pattern OpenSSH takes, then one more byte. */
+	CHECK(list);
+
+	if (!list)
+		return;
+
+	memset(list, 'a', MATCH_PATTERN_MAX);
+	strcpy(list + MATCH_PATTERN_MAX, ",*");
+	CHECK_EQ(match_list(list, "x", false), MATCH_FOUND);
+	memset(list, 'a', MATCH_PATTERN_MAX + 1);
+	strcpy(list + MATCH_PATTERN_MAX + 1, ",*");
+	CHECK_EQ(match_list(list, "x", false), MATCH_NONE);
+	free(list);
+}
+
 int main(void)
 {
 	RUN(mem_wipe);
@@ -180,6 +229,7 @@ int main(void)
 	RUN(log_levels);
 	RUN(log_escapes);
 	RUN(log_utf8);
+	RUN(match_list);
 
 	return test_result();
 }
