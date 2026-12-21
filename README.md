@@ -17,9 +17,10 @@ You need a C compiler, make and OpenSSL 3.5 or newer with its headers.
     make
     make check
 
-`make interop` builds OpenSSH 10.6p2 from its signed sources under
-`tests/ext/build` and runs macSSH against its sshd. See `doc/design.md`
-for the design and the rules for contributions.
+`make interop` builds OpenSSH 10.6p2 and Dropbear 2026.95 from their
+signed sources under `tests/ext/build` and runs macSSH against their
+servers. See `doc/design.md` for the design and the rules for
+contributions.
 
 ## Use
 

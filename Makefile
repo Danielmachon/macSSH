@@ -4,7 +4,8 @@
 # make check           build and run the unit tests and macssh --selftest
 # make SAN=1 check     the same with AddressSanitizer and UBSan, in build-san/
 # make fuzz            build the fuzzers with clang and run each for FUZZ_TIME s
-# make interop         build OpenSSH under tests/ext/build and test against it
+# make interop         build OpenSSH and Dropbear under tests/ext/build and
+#                      test against them
 # make checkpatch      run the kernel's checkpatch.pl on master..HEAD
 # make V=1             show the full commands
 
@@ -154,6 +155,7 @@ $(O)/interop/%: $(O)/tests/interop/%.o $(TLIB_OBJS) $(CLIENT_LIB) $(LIB)
 interop: $(INTEROPS) $(PEER) $(O)/macssh
 	$(call quiet,EXT,$(EXT))
 	$(Q)tests/ext/openssh.sh $(EXT)
+	$(Q)tests/ext/dropbear.sh $(EXT)
 	@fail=0; for t in $(INTEROPS); do \
 		if $$t $(abspath $(EXT)); then printf '  %-7s %s\n' PASS $$t; \
 		else printf '  %-7s %s\n' FAIL $$t; fail=1; fi; \
