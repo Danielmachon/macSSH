@@ -926,6 +926,30 @@ TEST(not_yet)
 	config_free(&c);
 }
 
+/* LogVerbose: the words of the first line that applies, or none. */
+TEST(log_verbose)
+{
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "Host other\nLogVerbose o\nHost *\n"
+		  "LogVerbose kex.c:*:100,*:conn_*():* packet.c:*\n"
+		  "LogVerbose later\n", "h", 0, NULL);
+	CHECK_EQ(c.log_verbose.n, 2);
+	CHECK(!strcmp(c.log_verbose.item[0], "kex.c:*:100,*:conn_*():*"));
+	CHECK(!strcmp(c.log_verbose.item[1], "packet.c:*"));
+	config_free(&c);
+	config_init(&c);
+	parse(&c, "LogVerbose None\nLogVerbose x\n", "h", 0, NULL);
+	CHECK(c.log_verbose.set);
+	CHECK_EQ(c.log_verbose.n, 0);
+	parse(&c, "LogVerbose a none\n", "h", -EINVAL, "none must stand alone");
+	parse(&c, "LogVerbose none a\n", "h", -EINVAL, "none must stand alone");
+	parse(&c, "LogVerbose a \"\"\n", "h", -EINVAL, "an empty argument");
+	parse(&c, "LogVerbose\n", "h", -EINVAL, "LogVerbose needs an");
+	config_free(&c);
+}
+
 /* -G's lines, in OpenSSH's order and words, for a finished config. */
 TEST(dump)
 {
@@ -960,6 +984,7 @@ TEST(dump)
 		"userknownhostsfile /kh/1 /kh/2\n"
 		"sendenv LANG\n"
 		"sendenv LC_*\n"
+		"logverbose none\n"
 		"forwardagent no\n"
 		"connecttimeout 10\n"
 		"syslogfacility USER\n"
@@ -1198,6 +1223,7 @@ int main(void)
 	RUN(log_levels);
 	RUN(ignore_unknown);
 	RUN(not_yet);
+	RUN(log_verbose);
 	RUN(off_values);
 	RUN(remote_command);
 

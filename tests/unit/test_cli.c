@@ -783,6 +783,12 @@ TEST(levels)
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-vv", "testhost");
 	has(r.err, "known_hosts:1: malformed, skipped");
 
+	/* LogVerbose: from where it names, without -v, saying where. */
+	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-o",
+	       "LogVerbose knownhosts.c:*", "testhost");
+	has(r.err, "debug1: knownhosts.c:");
+	has(r.err, "known_hosts:1: malformed, skipped");
+
 	/* -E: all of it in the file, none on stderr. */
 	snprintf(path, sizeof(path), "%s/log", dir);
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-v", "-E", path,

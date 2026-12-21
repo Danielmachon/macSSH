@@ -50,6 +50,9 @@
 /* "Port " and a port number. */
 #define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
 
+_Static_assert(CONFIG_LIST_MAX <= LOG_VERBOSE_MAX,
+	       "log_set_verbose() takes all LogVerbose may have");
+
 enum {
 	OPT_SELFTEST = UCHAR_MAX + 1,
 	OPT_PROBE,
@@ -628,6 +631,11 @@ static int run(const struct args *a)
 
 	if (a->level < 0)
 		log_set_level(config_log_level(cfg.log_level));
+
+	if (log_set_verbose(cfg.log_verbose.item, cfg.log_verbose.n)) {
+		log_err("LogVerbose: %s", strerror(ENOMEM));
+		goto out;
+	}
 
 	/* Once SyslogFacility is known; mistakes so far were on stderr. */
 	if (a->syslog)

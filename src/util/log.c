@@ -5,11 +5,13 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "util/log.h"
 #include "util/logsys.h"
+#include "util/match.h"
 #include "util/mem.h"
 
 /* A log file of -E, if it is new: as OpenSSH makes it. */
@@ -18,6 +20,9 @@
 #define LOG_LINE_MAX	1024
 #define LOG_CUT		"..."
 #define LOG_PROGRAM	"macssh: "
+/* A place, "file:function():line", as OpenSSH cuts it. */
+#define LOG_PLACE_FMT	"%.48s:%.48s():%d"
+#define LOG_PLACE_MAX	128
 /* Room for the longest of log_prefix. */
 #define LOG_PREFIX_MAX	sizeof("warning: ")
 /* What the system log names us. */
@@ -71,6 +76,9 @@ static bool log_utf8;
 /* Where messages go instead of stderr; -1 for stderr. */
 static int log_fd = -1;
 static bool log_syslog;
+/* LogVerbose's pattern lists. */
+static char *log_verbose[LOG_VERBOSE_MAX];
+static size_t log_n_verbose;
 
 static const char *const log_prefix[] = {
 	[LOG_ERR]	= "error: ",
@@ -129,6 +137,49 @@ int log_to_file(const char *path)
 	log_fd = fd;
 
 	return 0;
+}
+
+int log_set_verbose(char *const *lists, size_t n)
+{
+	char *copy[LOG_VERBOSE_MAX];
+
+	if (n > LOG_VERBOSE_MAX)
+		return -EINVAL;
+
+	for (size_t i = 0; i < n; i++) {
+		copy[i] = strdup(lists[i]);
+		if (!copy[i]) {
+			while (i)
+				free(copy[--i]);
+
+			return -ENOMEM;
+		}
+	}
+
+	for (size_t i = 0; i < log_n_verbose; i++)
+		free(log_verbose[i]);
+
+	memcpy(log_verbose, copy, n * sizeof(copy[0]));
+	log_n_verbose = n;
+
+	return 0;
+}
+
+/* Whether a LogVerbose list matches @place, which is then put there. */
+static bool forced(char place[LOG_PLACE_MAX], const char *file,
+		   const char *func, int line)
+{
+	const char *base = strrchr(file, '/');
+
+	snprintf(place, LOG_PLACE_MAX, LOG_PLACE_FMT, base ? base + 1 : file,
+		 func, line);
+
+	for (size_t i = 0; i < log_n_verbose; i++) {
+		if (match_list(log_verbose[i], place, false) == MATCH_FOUND)
+			return true;
+	}
+
+	return false;
 }
 
 void log_to_syslog(enum logsys_facility facility)
@@ -237,27 +288,36 @@ void log_show(const char *text, size_t len)
 	fputc('\n', stderr);
 }
 
-void log_msg(enum log_level level, const char *fmt, ...)
+void log_msg(enum log_level level, const char *file, const char *func,
+	     int at, const char *fmt, ...)
 {
 	/* Each byte escaped, then the cut mark, a newline and a NUL. */
 	char line[LOG_ESC_LEN * LOG_LINE_MAX + sizeof(LOG_CUT) + 1];
-	char msg[LOG_LINE_MAX];
+	char msg[LOG_LINE_MAX], place[LOG_PLACE_MAX];
+	size_t n, start = 0;
 	va_list ap;
-	size_t n;
 	int len;
 
-	if (level > log_level)
+	if (level > log_level && !log_n_verbose)
+		return;
+
+	/* As OpenSSH: a message LogVerbose wants says where it is from. */
+	if (log_n_verbose && forced(place, file, func, at))
+		start = snprintf(msg, sizeof(msg), "%s: ", place);
+	else if (level > log_level)
 		return;
 
 	if (level > LOG_DEBUG3)
 		level = LOG_DEBUG3;
 
 	va_start(ap, fmt);
-	len = vsnprintf(msg, sizeof(msg), fmt, ap);
+	len = vsnprintf(msg + start, sizeof(msg) - start, fmt, ap);
 	va_end(ap);
 
 	if (len < 0)
-		msg[0] = '\0';
+		msg[start] = '\0';
+
+	len += start;
 
 	n = log_escape(line, msg);
 

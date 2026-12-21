@@ -61,7 +61,7 @@ static const char *capture(int level, const char *msg)
 	if (level == SHOW)
 		log_show(msg, strlen(msg));
 	else
-		log_msg(level, "%s", msg);
+		LOG_AT(level, "%s", msg);
 
 	fflush(stderr);
 	CHECK(dup2(saved, STDERR_FILENO) >= 0);
@@ -149,6 +149,44 @@ TEST(log_file)
 		      "macssh: three\n"));
 	CHECK_EQ(stat(path, &st), 0);
 	CHECK_EQ(st.st_mode & 0777, 0600);
+}
+
+/* LogVerbose: messages from places a pattern names, whatever the level. */
+TEST(log_verbose)
+{
+	char *lists[2] = { "other.c:*", "test_util.c:test_log_verbose():*" };
+	static const char place[] = "test_util.c:capture():";
+	char *bad[LOG_VERBOSE_MAX + 1] = { 0 };
+	/* Fits, but not with where it comes from. */
+	char big[1010] = "";
+	const char *got;
+
+	/* capture() logs from its own place, which no pattern names. */
+	CHECK_EQ(log_set_verbose(lists, ARRAY_SIZE(lists)), 0);
+	CHECK(!strcmp(capture(LOG_DEBUG, "hidden"), ""));
+
+	/* This one does, and the message says where it comes from. */
+	lists[1] = "test_util.c:capture():*";
+	CHECK_EQ(log_set_verbose(lists, ARRAY_SIZE(lists)), 0);
+	got = capture(LOG_DEBUG3, "shown");
+	CHECK(!strncmp(got, "macssh: debug3: ", strlen("macssh: debug3: ")));
+	CHECK(strstr(got, place) && strstr(got, ": shown\n"));
+
+	/* A message shown anyway says it too, as in OpenSSH. */
+	CHECK(strstr(capture(LOG_INFO, "info"), place));
+
+	/* With its place it may be too long, and is cut as others are. */
+	memset(big, 'x', sizeof(big) - 1);
+	CHECK(strstr(capture(LOG_INFO, big), "x...\n"));
+	CHECK_EQ(log_set_verbose(bad, ARRAY_SIZE(bad)), -EINVAL);
+	CHECK(capture(LOG_DEBUG, "kept")[0]);
+
+	/* A !pattern takes a place out of its list. */
+	lists[1] = "test_util.c:*,!*:capture():*";
+	CHECK_EQ(log_set_verbose(lists, ARRAY_SIZE(lists)), 0);
+	CHECK(!strcmp(capture(LOG_DEBUG, "not here"), ""));
+	CHECK_EQ(log_set_verbose(NULL, 0), 0);
+	CHECK(!strcmp(capture(LOG_DEBUG, "gone"), ""));
 }
 
 TEST(log_escapes)
@@ -303,6 +341,7 @@ int main(void)
 	RUN(array_size);
 	RUN(log_levels);
 	RUN(log_file);
+	RUN(log_verbose);
 	RUN(log_escapes);
 	RUN(log_utf8);
 	RUN(match_list);

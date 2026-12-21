@@ -273,6 +273,20 @@ before, as in OpenSSH.
 Unlike OpenSSH's, QUIET and FATAL still say what went wrong, as ERROR
 does.
 .TP
+.BI LogVerbose " pattern" , ...
+Show the messages from the places the patterns match, whatever
+.B LogLevel
+says, each saying where it comes from, as OpenSSH does: a place is
+.IR file : function (): line ,
+such as
+.BR "conn.c:*" ,
+.B "*:kex_*():*"
+or
+.BR "knownhosts.c:*:120" .
+The words of the first line count;
+.B none
+for none.
+.TP
 .BI IdentityFile " file"
 A private key to log in with; adds up, at most 16.
 Default

@@ -41,12 +41,26 @@ int log_to_file(const char *path);
 /* From now on, send messages to the system log's @facility, as -y. */
 void log_to_syslog(enum logsys_facility facility);
 
+/* Most LogVerbose pattern lists kept. */
+#define LOG_VERBOSE_MAX	16
+
 /*
- * Print one line to stderr; a trailing newline is added. Text is shown
- * as log_escape() puts it.
+ * Show every message from a place one of the @n pattern lists at @lists
+ * matches, whatever the level, as OpenSSH's LogVerbose: the place is
+ * "file:function():line", the file without its directory, and goes
+ * before the message. Replaces any given before. 0, -EINVAL past
+ * LOG_VERBOSE_MAX, or -ENOMEM.
  */
-void log_msg(enum log_level level, const char *fmt, ...)
-	__attribute__((format(printf, 2, 3)));
+int log_set_verbose(char *const *lists, size_t n);
+
+/*
+ * Print one line to stderr, or where log_to_file() or log_to_syslog()
+ * said; a trailing newline is added. Text is shown as log_escape() puts
+ * it. @file, @func and @line say where it comes from, for LogVerbose.
+ */
+void log_msg(enum log_level level, const char *file, const char *func,
+	     int line, const char *fmt, ...)
+	__attribute__((format(printf, 5, 6)));
 
 /*
  * Put @in at @out as messages show it, with a NUL after it: printable
@@ -64,12 +78,14 @@ size_t log_escape(char *out, const char *in);
  */
 void log_show(const char *text, size_t len);
 
-#define log_err(...)	log_msg(LOG_ERR, __VA_ARGS__)
-#define log_warn(...)	log_msg(LOG_WARN, __VA_ARGS__)
-#define log_info(...)	log_msg(LOG_INFO, __VA_ARGS__)
-#define log_verbose(...)	log_msg(LOG_VERBOSE, __VA_ARGS__)
-#define log_debug(...)	log_msg(LOG_DEBUG, __VA_ARGS__)
-#define log_debug2(...)	log_msg(LOG_DEBUG2, __VA_ARGS__)
-#define log_debug3(...)	log_msg(LOG_DEBUG3, __VA_ARGS__)
+#define LOG_AT(level, ...) \
+	log_msg(level, __FILE__, __func__, __LINE__, __VA_ARGS__)
+#define log_err(...)		LOG_AT(LOG_ERR, __VA_ARGS__)
+#define log_warn(...)		LOG_AT(LOG_WARN, __VA_ARGS__)
+#define log_info(...)		LOG_AT(LOG_INFO, __VA_ARGS__)
+#define log_verbose(...)	LOG_AT(LOG_VERBOSE, __VA_ARGS__)
+#define log_debug(...)		LOG_AT(LOG_DEBUG, __VA_ARGS__)
+#define log_debug2(...)		LOG_AT(LOG_DEBUG2, __VA_ARGS__)
+#define log_debug3(...)		LOG_AT(LOG_DEBUG3, __VA_ARGS__)
 
 #endif
