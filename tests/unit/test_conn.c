@@ -693,6 +693,67 @@ TEST(debug)
 	done(&r);
 }
 
+/* At the end, at VERBOSE, what went each way, as OpenSSH says it. */
+TEST(statistics)
+{
+	char path[sizeof(dir) + 16], text[4096] = "";
+	unsigned long long sent = 0, got = 0;
+	const char *opts[2] = { 0 }, *p;
+	char ok[sizeof(dir) + 16];
+	struct run r;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/log", dir);
+	unlink(path);
+	put_known(line_for("testhost", pub), 0600);
+	opts[0] = peer_then_ok("version\nexpect-version\nhostkey " SEED_HEX
+			       "\nchunk 1000 2\nkex\nsleep 100\n", ok);
+	run(&r, "", opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(log_to_file(path), 0);
+	log_set_level(LOG_VERBOSE);
+	done(&r);
+	log_set_level(LOG_INFO);
+	CHECK_EQ(log_to_file(NULL), 0);
+	f = fopen(path, "r");
+	CHECK(f);
+
+	if (f) {
+		text[fread(text, 1, sizeof(text) - 1, f)] = '\0';
+		fclose(f);
+	}
+
+	p = strstr(text, "macssh: Transferred: sent ");
+	CHECK(p);
+
+	if (p)
+		CHECK_EQ(sscanf(p, "macssh: Transferred: sent %llu, received "
+				"%llu bytes, in ", &sent, &got), 2);
+
+	/*
+	 * A key exchange's worth each way: KEXINIT and the ML-KEM keys, and
+	 * from the server its host key and signature, in several parts.
+	 */
+	CHECK(sent > 1000 && got > 4500);
+	CHECK(strstr(text, "macssh: Bytes per second: sent "));
+	CHECK(!strstr(text, "key exchanges"));
+
+	/* None if there were never any keys. */
+	unlink(path);
+	run(&r, "version\nexpect-version\nclose\n", NULL, false);
+	CHECK(r.err);
+	CHECK_EQ(log_to_file(path), 0);
+	log_set_level(LOG_VERBOSE);
+	done(&r);
+	log_set_level(LOG_INFO);
+	CHECK_EQ(log_to_file(NULL), 0);
+	f = fopen(path, "r");
+	CHECK(f && fgetc(f) == EOF);
+
+	if (f)
+		fclose(f);
+}
+
 /* keepalive@openssh.com, wanting a reply, as the peer expects it. */
 #define KEEPALIVE_HEX	"00000015 6b656570616c697665406f70656e7373682e636f6d 01"
 
@@ -1271,6 +1332,7 @@ int main(int argc, char **argv)
 	RUN(goodbye);
 	RUN(unimplemented);
 	RUN(debug);
+	RUN(statistics);
 	RUN(keepalive);
 	RUN(replies);
 	RUN(comments);

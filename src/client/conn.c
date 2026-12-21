@@ -329,6 +329,7 @@ int conn_open(struct conn *c, const struct config *cfg,
 	}
 
 	set_deadline(c);
+	c->opened_at = now_ms();
 	err = version_put(&c->v, &c->p.out);
 	if (!err)
 		err = start_transport(c);
@@ -354,6 +355,8 @@ static int write_out(struct conn *c)
 	if (n < 0)
 		return n;
 
+	c->out_bytes += n;
+
 	return packet_out_done(&c->p, n);
 }
 
@@ -375,6 +378,8 @@ static int read_in(struct conn *c)
 
 	if (n < 0)
 		return n;
+
+	c->in_bytes += n;
 
 	/* Heard from: the next keepalive is an interval away. */
 	if (c->cfg->alive_interval > 0)
@@ -820,8 +825,27 @@ static uint32_t failure_code(const struct conn *c)
 	return SSH_DISCONNECT_KEY_EXCHANGE_FAILED;
 }
 
+/* What went over the connection, said as OpenSSH's client_loop() says it. */
+static void say_statistics(const struct conn *c)
+{
+	double secs = (double)(now_ms() - c->opened_at) / MS_PER_SEC;
+
+	log_verbose("Transferred: sent %llu, received %llu bytes, in %.1f "
+		    "seconds", (unsigned long long)c->out_bytes,
+		    (unsigned long long)c->in_bytes, secs);
+
+	if (secs > 0)
+		log_verbose("Bytes per second: sent %.1f, received %.1f",
+			    c->out_bytes / secs, c->in_bytes / secs);
+
+	log_debug("%u key exchanges", c->k.done);
+}
+
 void conn_close(struct conn *c)
 {
+	if (c->k.done)
+		say_statistics(c);
+
 	/* Goodbye if keyed; if the exchange failed, say so. */
 	if (c->t && !c->disconnected && c->k.done && !c->k.err)
 		say_goodbye(c, SSH_DISCONNECT_BY_APPLICATION);

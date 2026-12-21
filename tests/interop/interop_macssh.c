@@ -721,6 +721,9 @@ TEST(session)
 	       HOST, "true");
 	CHECK_EQ(r.status, 0);
 	has(r.err, "debug1: " HOST " says: ");
+
+	/* And at the end, what went each way. */
+	has(r.err, "macssh: Transferred: sent ");
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
 	       "true");
 	CHECK(!strstr(r.err, " says: "));
