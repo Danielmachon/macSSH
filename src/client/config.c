@@ -40,7 +40,7 @@ enum type {
 	T_FIXED,	/* refused: macSSH's algorithms are fixed */
 	T_FLAG,		/* yes or no, 1 or 0 in an int */
 	T_NUMBER,	/* a decimal number from min to max, in an int */
-	T_SECONDS,	/* seconds up to CONFIG_TIMEOUT_MAX, none for 0 */
+	T_SECONDS,	/* seconds up to CONFIG_TIMEOUT_MAX, or none: unset */
 	T_SPECIAL,	/* a case of its own in special() */
 	T_STRING,	/* one word, in a char * */
 };
@@ -165,7 +165,7 @@ static const struct keyword keywords[] = {
 	FIXED("CASignatureAlgorithms", NULL),
 	FIXED("Ciphers", KEX_AES256_GCM "," KEX_CHACHA20),
 	FIXED("Compression", "no"),
-	SECONDS("ConnectTimeout", connect_timeout, 0),
+	SECONDS("ConnectTimeout", connect_timeout, CONFIG_UNSET),
 	FIXED("FingerprintHash", "SHA256"),
 	SPECIAL("GlobalKnownHostsFile", S_GLOBAL_KNOWN_HOSTS),
 	FLAG("HashKnownHosts", hash_known_hosts, 0),
@@ -698,9 +698,12 @@ static int typed(struct config *c, const struct keyword *k,
 		err = get_number(c, l->w, k->name, s, k->min, k->max, &v);
 		break;
 	case T_SECONDS:
-		if (strcasecmp(s, "none"))
-			err = get_number(c, l->w, k->name, s, 0,
-					 CONFIG_TIMEOUT_MAX, &v);
+		/* none leaves it unset, for a later line. */
+		if (!strcasecmp(s, "none"))
+			return 0;
+
+		err = get_number(c, l->w, k->name, s, 0, CONFIG_TIMEOUT_MAX,
+				 &v);
 		break;
 	case T_STRING:
 		return *l->active ? set_string(string_field(c, k), s) : 0;
@@ -1315,7 +1318,7 @@ static void dump_keyword(FILE *f, const char *name, const struct config *c,
 		fprintf(f, "%s %d\n", name, int_value(c, k));
 		break;
 	case T_SECONDS:
-		if (int_value(c, k))
+		if (int_value(c, k) >= 0)
 			fprintf(f, "%s %d\n", name, int_value(c, k));
 		else
 			fprintf(f, "%s none\n", name);
