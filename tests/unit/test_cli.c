@@ -5,6 +5,9 @@
  * terminal.
  */
 
+#define _GNU_SOURCE	/* memmem() */
+
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -16,7 +19,10 @@
 #include "../lib/tmpdir.h"
 #include "client/hostkey.h"
 #include "client/knownhosts.h"
+#include "core/kex.h"
+#include "core/packet.h"
 #include "crypto/crypto.h"
+#include "util/buf.h"
 #include "util/mem.h"
 
 /* The peer's fixed host key: 32 bytes of ML-DSA seed, 32 of Ed25519. */
@@ -28,6 +34,15 @@
 			"\nkex\nexpect 1\n"
 #define NO_STRICT	"version\nexpect-version\nkex no-strict\nsleep 2000\n"
 #define SIG_FLIP	"version\nexpect-version\nkex sig-flip\nsleep 2000\n"
+
+/* What -Q answers. */
+#define QUERY_KEX	"mlkem768x25519-sha256\n"
+#define QUERY_CIPHERS	"aes256-gcm@openssh.com\n" \
+			"chacha20-poly1305@openssh.com\n"
+#define QUERY_KEYS	"ssh-mldsa44-ed25519\n"
+#define QUERY_HELP	"cipher\ncipher-auth\ncompression\nkex\nkey\n" \
+			"key-cert\nkey-plain\nkey-sig\nmac\n" \
+			"protocol-version\nsig\n"
 
 #define ARGS_MAX	32
 #define PATH_SIZE	(TEST_DIR_MAX + 64)
@@ -330,6 +345,116 @@ TEST(dump)
 	CHECK_EQ(r.status, 255);
 	has(r.err, "cannot print the configuration");
 	unlink(path);
+}
+
+/* Whether @names, one a line, are a list in the KEXINIT we send. */
+static bool sent(const char *names)
+{
+	char list[PATH_SIZE];
+	struct buf msg, want;
+	bool found;
+
+	snprintf(list, sizeof(list), "%.*s", (int)strlen(names) - 1, names);
+
+	for (char *p = list; *p; p++)
+		if (*p == '\n')
+			*p = ',';
+
+	buf_init(&msg, PACKET_LEN_MAX);
+	buf_init(&want, sizeof(list) + BUF_U32_LEN);
+	CHECK_EQ(kex_put_kexinit(&msg, false, false), 0);
+	CHECK_EQ(buf_put_cstring(&want, list), 0);
+	found = memmem(msg.data, msg.len, want.data, want.len);
+	buf_free(&want);
+	buf_free(&msg);
+
+	return found;
+}
+
+/* -Q: what macSSH offers, a name a line, as ssh -Q answers. */
+TEST(query)
+{
+	static const struct {
+		const char *query, *answer;
+	} cases[] = {
+		{ "kex", QUERY_KEX },
+		{ "KEXALGORITHMS", QUERY_KEX },
+		{ "cipher", QUERY_CIPHERS },
+		{ "cipher-auth", QUERY_CIPHERS },
+		{ "Ciphers", QUERY_CIPHERS },
+		{ "key", QUERY_KEYS },
+		{ "key-plain", QUERY_KEYS },
+		{ "key-sig", QUERY_KEYS },
+		{ "sig", QUERY_KEYS },
+		{ "HostKeyAlgorithms", QUERY_KEYS },
+		{ "HostbasedAcceptedAlgorithms", QUERY_KEYS },
+		{ "HostbasedAcceptedKeyTypes", QUERY_KEYS },
+		{ "HostbasedKeyTypes", QUERY_KEYS },
+		{ "PubkeyAcceptedAlgorithms", QUERY_KEYS },
+		{ "pubkeyacceptedkeytypes", QUERY_KEYS },
+		{ "hostkeyalgorithms", QUERY_KEYS },
+		{ "key-cert", "" },
+		{ "key-ca-sign", "" },
+		{ "CASignatureAlgorithms", "" },
+		{ "mac", "" },
+		{ "MACs", "" },
+		{ "macs", "" },
+		{ "compression", "none\n" },
+		{ "protocol-version", "2\n" },
+	};
+	struct result r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		MACSSH(&r, "-Q", cases[i].query);
+		CHECK_EQ(r.status, 0);
+
+		if (strcmp(r.out, cases[i].answer))
+			fprintf(stderr, "-Q %s: %s\n", cases[i].query, r.out);
+
+		CHECK(!strcmp(r.out, cases[i].answer));
+	}
+
+	CHECK(sent(QUERY_KEX));
+	CHECK(sent(QUERY_CIPHERS));
+	CHECK(sent(QUERY_KEYS));
+
+	/* Each line of the help is a query, only as it is written. */
+	MACSSH(&r, "-Q", "help");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, QUERY_HELP));
+
+	for (char *p = r.out, *end; (end = strchr(p, '\n')); p = end + 1) {
+		struct result q;
+
+		*end = '\0';
+		MACSSH(&q, "-Q", p);
+		CHECK_EQ(q.status, 0);
+
+		for (char *c = p; *c; c++)
+			*c = toupper(*c);
+
+		MACSSH(&q, "-Q", p);
+		CHECK_EQ(q.status, 255);
+	}
+
+	/* The first one is answered, and nothing after it is read. */
+	MACSSH(&r, "-Q", "kex", "-Q", "bogus", "-p", "0", "-V", "-?");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, QUERY_KEX));
+	MACSSH(&r, "--probe", "testhost", "-Q", "kex", "-p", "0");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, QUERY_KEX));
+
+	MACSSH(&r, "-Q", "KEX");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "unsupported query \"KEX\"");
+	MACSSH(&r, "-Q");
+	CHECK_EQ(r.status, 255);
+	full_stdout = true;
+	MACSSH(&r, "-Q", "kex");
+	full_stdout = false;
+	CHECK_EQ(r.status, 255);
+	has(r.err, "cannot write the answer: No space left on device");
 }
 
 TEST(config_errors)
@@ -767,6 +892,7 @@ int main(int argc, char **argv)
 	RUN(usage);
 	RUN(config_errors);
 	RUN(dump);
+	RUN(query);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(proxy_loop);
