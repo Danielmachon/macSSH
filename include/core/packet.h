@@ -89,6 +89,8 @@ struct packet {
 	uint64_t recv_bytes, send_bytes;
 	/* Whether the initial key exchange is over, each way. */
 	bool recv_kex_done, send_kex_done;
+	/* The next packet is the peer's wrong guess, to be dropped. */
+	bool drop_guess;
 	/* From a KEXINIT renewing keys to the new send key: others wait. */
 	bool holding;
 	struct buf held;
@@ -137,6 +139,14 @@ int packet_feed(struct packet *p, const uint8_t *data, size_t len);
  * as soon as it is in, before the tag can be.
  */
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len);
+
+/*
+ * Drop the next packet received: the wrong guess of a KEXINIT with
+ * first_kex_packet_follows (RFC 4253 section 7). It must be a message
+ * of a method, 30 to 49, else -EPROTO ends the layer; strict KEX does
+ * not count it as the exchange's message, but its sequence number is.
+ */
+void packet_drop_guess(struct packet *p);
 
 /*
  * The sequence number of the message packet_next() returned last, as

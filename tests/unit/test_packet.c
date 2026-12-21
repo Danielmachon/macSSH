@@ -861,6 +861,46 @@ TEST(recv_seq)
 	packet_free(&b);
 }
 
+/*
+ * A wrong guess is dropped unseen if it is a method's message, also
+ * where strict KEX takes none, and its number is counted.
+ */
+TEST(drop_guess)
+{
+	struct packet a, b;
+	const uint8_t *pl;
+	size_t len;
+
+	after_kex_init(&a);
+	packet_init(&b);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_INIT), 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_REPLY), 0);
+	carry(&a, &b, PACKET_OUT_MAX);
+	CHECK_EQ(packet_next(&b, &pl, &len), 0);
+	CHECK_EQ(pl[0], SSH_MSG_KEXINIT);
+	packet_drop_guess(&b);
+	CHECK_EQ(packet_next(&b, &pl, &len), 0);
+	CHECK_EQ(pl[0], SSH_MSG_KEX_HYBRID_REPLY);
+	CHECK_EQ(packet_recv_seq(&b), 2);
+	CHECK(!b.drop_guess);
+	packet_free(&a);
+	packet_free(&b);
+
+	/* Anything else is no guess. */
+	for (int i = 0; i < 2; i++) {
+		after_kex_init(&a);
+		after_kex_init(&b);
+		CHECK_EQ(send_msg(&a, i ? SSH_MSG_USERAUTH_REQUEST :
+				  SSH_MSG_NEWKEYS), 0);
+		carry(&a, &b, PACKET_OUT_MAX);
+		packet_drop_guess(&b);
+		CHECK_EQ(packet_next(&b, &pl, &len), -EPROTO);
+		packet_free(&a);
+		packet_free(&b);
+	}
+}
+
 TEST(byte_count)
 {
 	struct packet a, b;
@@ -1125,6 +1165,7 @@ int main(void)
 	RUN(disconnect);
 	RUN(strict_server);
 	RUN(recv_seq);
+	RUN(drop_guess);
 	RUN(byte_count);
 	RUN(no_wrap);
 	RUN(terrapin);

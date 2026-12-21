@@ -17,6 +17,10 @@
 #define PACKET_PAD_OFF		PACKET_LENGTH_LEN
 #define PACKET_PAYLOAD_OFF	(PACKET_PAD_OFF + 1)
 
+/* The numbers of a key exchange method's own messages (RFC 4250 4.1.2). */
+#define METHOD_MSG_FIRST	30
+#define METHOD_MSG_LAST		49
+
 /* Room for the longest packet that may come in. */
 #define PACKET_IN_MAX \
 	(PACKET_LENGTH_LEN + PACKET_LEN_MAX + CRYPTO_AEAD_TAG_LEN)
@@ -227,6 +231,27 @@ static int recv_check(struct packet *p, uint8_t type)
 	return 0;
 }
 
+void packet_drop_guess(struct packet *p)
+{
+	p->drop_guess = true;
+}
+
+/* The wrong guess of @type, @used bytes in: gone, and the next taken. */
+static int skip_guess(struct packet *p, uint8_t type, size_t used,
+		      const uint8_t **payload, size_t *len)
+{
+	p->drop_guess = false;
+	if (type < METHOD_MSG_FIRST || type > METHOD_MSG_LAST)
+		return packet_fail(p, -EPROTO);
+	if (p->recv_seq == UINT32_MAX)
+		return packet_fail(p, -EOVERFLOW);
+	p->recv_seq++;
+	p->recv_bytes += used;
+	p->in_used = used;
+
+	return packet_next(p, payload, len);
+}
+
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 {
 	size_t tag = p->recv_aead ? CRYPTO_AEAD_TAG_LEN : 0;
@@ -266,6 +291,9 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 	pad = in[PACKET_PAD_OFF];
 	if (pad < PADDING_MIN || pad > plen - 1 - 1)
 		return packet_fail(p, -EBADMSG);
+	if (p->drop_guess)
+		return skip_guess(p, in[PACKET_PAYLOAD_OFF],
+				  PACKET_LENGTH_LEN + plen + tag, payload, len);
 	err = recv_check(p, in[PACKET_PAYLOAD_OFF]);
 	if (err)
 		return packet_fail(p, err);
