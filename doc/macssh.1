@@ -1,0 +1,299 @@
+.\" SPDX-License-Identifier: GPL-3.0-or-later
+.TH MACSSH 1 2026-12-21 "macSSH 0.1" "User Commands"
+.SH NAME
+macssh \- strictly post-quantum SSH client
+.SH SYNOPSIS
+.B macssh
+.RB [ \-qtTv ]
+.RB [ \-F
+.IR file ]
+.RB [ \-l
+.IR user ]
+.RB [ \-o
+.IR option ]
+.RB [ \-p
+.IR port ]
+.RB [ \-\-probe ]
+.RI [ user @] host
+.RI [ command ]
+.br
+.B macssh
+.RB [ \-h ]
+.RB [ \-V ]
+.RB [ \-\-selftest ]
+.SH DESCRIPTION
+.B macssh
+logs in to
+.I host
+and runs
+.IR command ,
+or a shell if there is none.
+It connects only when the connection is protected by post-quantum key
+exchange (mlkem768x25519-sha256) and the server proves its identity with
+a post-quantum host key (ssh-mldsa44-ed25519).
+Ciphers are aes256-gcm@openssh.com and chacha20-poly1305@openssh.com,
+and strict key exchange is required.
+There is no other mode and no option to weaken this: a server that
+cannot do all of it is refused, with a message saying what it lacks.
+In practice that means OpenSSH 10.6 or newer with an ML-DSA host key.
+.PP
+Each connection is reported on stderr in one line: what protected it,
+the host key's fingerprint and where it is listed in known_hosts.
+.PP
+Logins are by public key only: ssh-mldsa44-ed25519 keys from ssh-agent,
+then from the identity files the agent does not hold.
+Keys with a passphrase are used through ssh-agent, added with
+.BR ssh-add (1).
+Make a key with
+.BR "ssh-keygen \-t mldsa44-ed25519" ,
+from OpenSSH 10.6 or newer.
+.PP
+Options may come before or after
+.IR host ,
+as with
+.BR ssh (1).
+For options given more than once, and for configuration values, the
+first one counts, except that
+.B \-l
+or
+.IR user @
+always beats
+.BR "\-o User" .
+.PP
+For git, set
+.B GIT_SSH_COMMAND=macssh
+and
+.B GIT_SSH_VARIANT=ssh
+(or
+.BR "git config ssh.variant ssh" ):
+git then passes ports and
+.B "\-o SendEnv=GIT_PROTOCOL"
+as it does to OpenSSH.
+macssh has no
+.B \-G
+for git to tell it apart by.
+.SH OPTIONS
+.TP
+.BI \-F " file"
+Read the configuration from
+.I file
+only;
+.B none
+reads none.
+.TP
+.B \-h
+Print a short usage message.
+.TP
+.BI \-l " user"
+Log in as
+.IR user .
+.TP
+.BI \-o " option"
+A configuration line, as in the file, such as
+.BR "\-o 'Port 2222'" .
+.TP
+.BI \-p " port"
+Connect to
+.IR port .
+.TP
+.B \-q
+Say only errors: no connection line, no warnings.
+.TP
+.B \-t
+Ask for a pseudo-terminal even with a command, if stdin is a terminal.
+Twice, ask for one even if it is not.
+.TP
+.B \-T
+Never ask for a pseudo-terminal.
+.TP
+.B \-v
+Say more: debug messages; twice, more still.
+.TP
+.B \-V
+Print the version.
+.TP
+.B \-\-probe
+Connect, check the host key and stop, asking nothing and writing
+nothing.
+For a new or known key, its known_hosts line is printed on stdout,
+so that it can be checked by other means and added.
+.TP
+.B \-\-selftest
+Run the built-in self-tests of the cryptography and print each with
+its result and time.
+They also run at every start, and macssh refuses to run if one fails.
+.SH CONFIGURATION
+The configuration is read from
+.BR \-F 's
+file, or else
+.IR $XDG_CONFIG_HOME/macssh/config ,
+or else
+.IR ~/.config/macssh/config .
+It is not
+.IR ~/.ssh/config ,
+whose keywords macssh would mostly have to refuse.
+The syntax is that of
+.BR ssh_config (5):
+.B Host
+blocks with patterns and
+.BR ! ,
+one keyword and its values a line, the first value counting.
+An unknown keyword is an error, with its file and line.
+.TP
+.BI Host " pattern ..."
+The lines that follow apply to hosts that match.
+.TP
+.BI HostName " name"
+The real host name;
+.B %h
+is the name given and
+.B %%
+a percent sign.
+.TP
+.BI Port " port"
+Default 22.
+.TP
+.BI User " name"
+Default: the local user's name.
+.TP
+.BI ProxyCommand " command"
+Run
+.I command
+by the shell and talk SSH over its stdin and stdout, instead of TCP.
+.BR %h ,
+.BR %n ,
+.BR %p ,
+.B %r
+and
+.B %%
+are the host name, the name given, the port, the user and a percent
+sign.
+.B none
+for TCP.
+.TP
+.BI ConnectTimeout " seconds"
+How long to wait for the connection and its key exchange; 0, the
+default, for no limit.
+.TP
+.BI UserKnownHostsFile " file ..."
+Default
+.IR "~/.ssh/known_hosts ~/.ssh/known_hosts2" ,
+shared with OpenSSH; new keys are added to the first.
+.B none
+for none.
+.TP
+.BI GlobalKnownHostsFile " file ..."
+Default
+.IR "/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2" .
+.TP
+.BR StrictHostKeyChecking " ask | yes | accept-new"
+What to do with a host whose key is not known:
+.B ask
+on the terminal (the default),
+.B yes
+to refuse it, or
+.B accept-new
+to add it.
+A changed or revoked key is always refused.
+A host known only with other key types is never accepted without
+asking.
+.B no
+is refused: macssh always checks host keys.
+.TP
+.BR HashKnownHosts " yes | no"
+Hash the host names it adds to known_hosts. Default no.
+.TP
+.BR UpdateHostKeys " yes | no"
+Take the host keys the server lists after login and proves it holds,
+and remove from known_hosts the host's ML-DSA keys it no longer lists.
+Only for a host whose key came from the user's known_hosts, on lines
+that name it alone; lines with other key types are never touched.
+Default yes, unless
+.B UserKnownHostsFile
+names other files than
+.I ~/.ssh/known_hosts
+alone.
+.TP
+.BI LogLevel " level"
+QUIET, FATAL, ERROR, INFO (the default), VERBOSE, DEBUG, DEBUG1,
+DEBUG2 or DEBUG3.
+.TP
+.BI IdentityFile " file"
+A private key to log in with; adds up, at most 16.
+Default
+.IR ~/.ssh/id_mldsa44_ed25519 .
+Files of other key types are passed over; a file with a passphrase is
+used through ssh-agent.
+.TP
+.BI IdentityAgent " socket"
+The agent's socket:
+.B SSH_AUTH_SOCK
+(the default) for the one that variable names,
+.B none
+for no agent.
+.TP
+.BI SendEnv " pattern ..."
+Send the variables whose names match; adds up.
+The server must accept them, as sshd's
+.B AcceptEnv
+does for git's
+.BR GIT_PROTOCOL .
+.TP
+.BR RequestTTY " auto | yes | no | force"
+As
+.BR \-t ,
+.B \-tt
+and
+.BR \-T ;
+.BR auto ,
+the default, asks for a pseudo-terminal for a shell on a terminal.
+.TP
+.BI ServerAliveInterval " seconds"
+After this long with nothing from the server, send it a keepalive
+that wants a reply. Default 0, none.
+.TP
+.BI ServerAliveCountMax " count"
+How many keepalives may go unanswered before the connection is taken
+as lost. Default 3.
+.PP
+Keywords that choose algorithms, such as
+.BR Ciphers ,
+.BR KexAlgorithms ,
+.BR HostKeyAlgorithms ,
+.B MACs
+or
+.BR Compression ,
+are refused: macssh's algorithms are fixed.
+.SH EXIT STATUS
+The remote command's exit status, or:
+.TP
+.B 0
+.B \-\-probe
+reached the server.
+.TP
+.B 1
+The server was refused before login: for what it offers, such as no
+post-quantum key exchange, no ML-DSA host key, no common cipher or no
+strict key exchange, or for its host key, changed, revoked or not
+accepted.
+.TP
+.B 255
+Any other error: usage, configuration, the connection, login, or the
+remote command ended by a signal.
+.SH FILES
+.TP
+.I ~/.config/macssh/config
+The configuration.
+.TP
+.I ~/.ssh/known_hosts
+Host keys, shared with OpenSSH, which reads macssh's lines from 10.6.
+.TP
+.I ~/.ssh/id_mldsa44_ed25519
+The default private key.
+.SH SEE ALSO
+.BR ssh (1),
+.BR ssh-agent (1),
+.BR ssh-add (1),
+.BR ssh-keygen (1),
+.BR ssh_config (5),
+.BR sshd (8)
