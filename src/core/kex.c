@@ -535,10 +535,11 @@ static int recv_ext_info(struct kex *k, const uint8_t *payload, size_t len)
 		if (err)
 			break;
 		if (name_len == strlen(EXT_SERVER_SIG_ALGS) &&
-		    !memcmp(name, EXT_SERVER_SIG_ALGS, name_len))
+		    !memcmp(name, EXT_SERVER_SIG_ALGS, name_len)) {
+			k->ext_sig_algs = true;
 			k->ext_sig_alg = name_list_has(value, value_len,
 						       KEX_HOST_KEY_ALG);
-		else if (name_len == strlen(EXT_PING) &&
+		} else if (name_len == strlen(EXT_PING) &&
 			 !memcmp(name, EXT_PING, name_len))
 			k->ext_ping = value_len == 1 && value[0] == '0';
 	}

@@ -219,7 +219,8 @@ struct kex {
 	 */
 	bool ext_info_next;
 	bool ext_info;		/* one came */
-	bool ext_sig_alg;	/* server-sig-algs has ssh-mldsa44-ed25519 */
+	bool ext_sig_algs;	/* with server-sig-algs */
+	bool ext_sig_alg;	/* which lists ssh-mldsa44-ed25519 */
 	bool ext_ping;		/* ping@openssh.com */
 	enum kex_refusal why;
 	int err;

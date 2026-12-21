@@ -552,7 +552,8 @@ TEST(ext_info)
 	CHECK_EQ(first_kex(&c), 0);
 	srv_ext_info_with(&c.s, "1", false);
 	CHECK_EQ(run(&c), 0);
-	CHECK(c.k.ext_info && c.k.ext_sig_alg && !c.k.ext_ping);
+	CHECK(c.k.ext_info && c.k.ext_sig_algs && c.k.ext_sig_alg &&
+	      !c.k.ext_ping);
 	conn_free(&c);
 	conn_init(&c, NULL);
 	c.s.ext_info = false;

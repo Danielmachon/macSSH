@@ -47,6 +47,7 @@ static void setup(struct side *s, const char *user)
 	s->peer.send_kex_done = true;
 	s->peer.recv_kex_done = true;
 	memset(s->k.session_id, 0x5e, sizeof(s->k.session_id));
+	s->k.ext_sig_algs = true;
 	s->k.ext_sig_alg = true;
 	CHECK_EQ(userauth_setup(&s->ua, &s->p, &s->k, user, sign, s), 0);
 }
@@ -469,9 +470,17 @@ TEST(setup_and_signing)
 
 	/* server-sig-algs, seen once a key is tried, lacked our algorithm. */
 	to_ready(&s, "u");
+	s.k.ext_sig_algs = true;
 	s.k.ext_sig_alg = false;
 	CHECK_EQ(userauth_try(&s.ua, pub_a), -ENOTSUP);
 	CHECK_EQ(recv_hex(&s, "34"), -ENOTSUP);
+	teardown(&s);
+
+	/* Without server-sig-algs, the key is tried (RFC 8308 3.1). */
+	to_ready(&s, "u");
+	s.k.ext_sig_algs = false;
+	s.k.ext_sig_alg = false;
+	CHECK_EQ(userauth_try(&s.ua, pub_a), 0);
 	teardown(&s);
 
 	/* The signer fails: so does the login, for good. */

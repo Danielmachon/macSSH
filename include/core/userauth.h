@@ -79,8 +79,8 @@ int userauth_start(struct userauth *ua);
 
 /*
  * Try the key @pub, once userauth_recv() has said USERAUTH_NEXT_KEY.
- * -EACCES if the server takes no public keys at all, -ENOTSUP if its
- * server-sig-algs does not list ssh-mldsa44-ed25519.
+ * -EACCES if the server takes no public keys at all, -ENOTSUP if it
+ * sent a server-sig-algs without ssh-mldsa44-ed25519.
  */
 int userauth_try(struct userauth *ua, const uint8_t pub[CRYPTO_SIG_PUB_LEN]);
 

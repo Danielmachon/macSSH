@@ -217,7 +217,11 @@ int userauth_try(struct userauth *ua, const uint8_t pub[CRYPTO_SIG_PUB_LEN])
 		return ua->err;
 	if (ua->state != USERAUTH_READY)
 		return -EINVAL;
-	if (!ua->k->ext_sig_alg)
+	/*
+	 * RFC 8308 section 3.1: a server-sig-algs that lacks ours is a
+	 * refusal; without one, the server is just tried.
+	 */
+	if (ua->k->ext_sig_algs && !ua->k->ext_sig_alg)
 		return fail(ua, -ENOTSUP);
 	memcpy(ua->pub, pub, sizeof(ua->pub));
 	buf_init(&b, PACKET_PAYLOAD_MAX);
