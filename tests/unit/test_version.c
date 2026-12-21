@@ -95,6 +95,43 @@ TEST(local)
 	buf_free(&b);
 }
 
+/* Comments after a space, printable ASCII, the line's length kept. */
+TEST(comments)
+{
+	char room[VERSION_LINE_MAX + 2], own[VERSION_LINE_MAX + 1];
+	static const char *const bad[] = {
+		"a\r", "a\nb", "\x1b[m", "a\tb", "\x7f", "\xc3\xa6",
+	};
+	struct version v;
+	size_t n;
+
+	version_init(&v);
+	strcpy(own, v.local);
+	CHECK_EQ(version_set_comments(&v, ""), 0);
+	CHECK(!strcmp(v.local, own));
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		CHECK_EQ(version_set_comments(&v, bad[i]), -EINVAL);
+		CHECK(!strcmp(v.local, own));
+	}
+
+	/* As many as fit, then one more. */
+	n = VERSION_LINE_MAX - strlen(own) - 1;
+	memset(room, '~', n + 1);
+	room[n + 1] = '\0';
+	CHECK_EQ(version_set_comments(&v, room), -EMSGSIZE);
+	CHECK(!strcmp(v.local, own));
+	room[n] = '\0';
+	CHECK_EQ(version_set_comments(&v, room), 0);
+	CHECK_EQ(strlen(v.local), VERSION_LINE_MAX);
+
+	/* A minus sign and spaces may be in them. */
+	version_init(&v);
+	CHECK_EQ(version_set_comments(&v, "a-b c"), 0);
+	CHECK(!strncmp(v.local, own, strlen(own)));
+	CHECK(!strcmp(v.local + strlen(own), " a-b c"));
+}
+
 TEST(accepted)
 {
 	static const struct {
@@ -242,6 +279,7 @@ TEST(limits)
 int main(void)
 {
 	RUN(local);
+	RUN(comments);
 	RUN(accepted);
 	RUN(refused);
 	RUN(limits);

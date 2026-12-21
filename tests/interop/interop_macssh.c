@@ -734,6 +734,14 @@ TEST(session)
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "sftp\n"));
 
+	/* VersionAddendum, in the line sshd hashes and logs. */
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-o",
+	       "VersionAddendum from the-tests", HOST, "echo ok");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "ok\n"));
+	read_log(log, r.out, sizeof(r.out));
+	has(r.out, " from the-tests");
+
 	/* Ended by a signal. */
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
 	       "kill -TERM $$");

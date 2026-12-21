@@ -171,6 +171,22 @@ Default 22.
 .BI User " name"
 Default: the local user's name.
 .TP
+.BI VersionAddendum " text"
+Put
+.I text
+after a space at the end of the identification line macssh sends, which
+the server sees before any encryption: the rest of the line as it is,
+with
+.BR %h ,
+.BR %n ,
+.BR %p ,
+.B %r
+and
+.BR %% ;
+.B none
+for none.
+Printable ASCII only, and the whole line has room for 255 bytes.
+.TP
 .BI ProxyCommand " command"
 Run
 .I command

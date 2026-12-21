@@ -872,9 +872,9 @@ TEST(remote_command)
 
 	config_init(&c);
 	parse(&c, "RemoteCommand\n", "h", -EINVAL,
-	      "RemoteCommand needs a command");
+	      "RemoteCommand needs an argument");
 	parse(&c, "RemoteCommand = =\n", "h", -EINVAL,
-	      "RemoteCommand needs a command");
+	      "RemoteCommand needs an argument");
 	parse(&c, "RemoteCommand echo %u\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), -EINVAL);
 	CHECK(strstr(c.err, "RemoteCommand: unknown token %u"));
@@ -919,6 +919,27 @@ TEST(not_yet)
 	       "RefuseConnection takes one argument");
 	option(&c, "RefuseConnection='down for now'", -EINVAL,
 	       "RefuseConnection: down for now");
+	config_free(&c);
+}
+
+/* VersionAddendum: the rest of the line too, # and all, as OpenSSH. */
+TEST(version_addendum)
+{
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "VersionAddendum at %h # \"1\"\nVersionAddendum x\n", "h",
+	      0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK(!strcmp(c.version_addendum, "at h # \"1\""));
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "VersionAddendum None\nVersionAddendum x\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK(!c.version_addendum);
+	parse(&c, "VersionAddendum\n", "h", -EINVAL,
+	      "VersionAddendum needs an argument");
 	config_free(&c);
 }
 
@@ -1193,6 +1214,7 @@ int main(void)
 	RUN(log_levels);
 	RUN(ignore_unknown);
 	RUN(not_yet);
+	RUN(version_addendum);
 	RUN(off_values);
 	RUN(remote_command);
 

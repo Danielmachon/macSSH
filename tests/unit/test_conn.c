@@ -173,6 +173,33 @@ TEST(known)
 }
 
 /*
+ * VersionAddendum in our line, which both sides hash: the server's
+ * signature would not verify if ours were not the line as sent.
+ */
+TEST(version_addendum)
+{
+	char text[VERSION_LINE_MAX + sizeof("VersionAddendum ")];
+	const char *opts[2] = { "VersionAddendum on %h" };
+	struct run r;
+
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK(strstr(r.c.v.local, " on testhost"));
+	done(&r);
+
+	memset(text, 'a', sizeof(text) - 1);
+	text[sizeof(text) - 1] = '\0';
+	memcpy(text, "VersionAddendum ", strlen("VersionAddendum "));
+	opts[0] = text;
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EMSGSIZE);
+	check_said("error: VersionAddendum: too long");
+	conn_explain(&r.c, r.err);
+	done(&r);
+}
+
+/*
  * Our KEXINIT waits for the server's line: GitHub's server closes the
  * connection on one that arrives before it has sent its own.
  */
@@ -1132,6 +1159,7 @@ int main(int argc, char **argv)
 	make_key(NULL, other, other_fp);
 	CHECK_EQ(mkdir(ssh_dir, 0700), 0);
 	RUN(known);
+	RUN(version_addendum);
 	RUN(waits_for_line);
 	RUN(accept_new);
 	RUN(files);

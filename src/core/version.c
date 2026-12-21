@@ -12,6 +12,9 @@
 /* The protoversions taken: 1.99 means 2.0 (RFC 4253 section 5.1). */
 #define PROTO_2		"2.0"
 #define PROTO_1_99	"1.99"
+/* What comments may hold: printable US-ASCII, the space too. */
+#define ASCII_FIRST	' '
+#define ASCII_LAST	'~'
 
 /* Ours must fit, without being cut short. */
 _Static_assert(sizeof(LOCAL_PREFIX "macSSH_" MACSSH_VERSION) - 1 <=
@@ -28,6 +31,27 @@ void version_init(struct version *v)
 		if (*p == '-' || *p == ' ')
 			*p = '.';
 	}
+}
+
+int version_set_comments(struct version *v, const char *comments)
+{
+	size_t len = strlen(v->local), n = strlen(comments);
+
+	if (!n)
+		return 0;
+
+	for (size_t i = 0; i < n; i++) {
+		if (comments[i] < ASCII_FIRST || comments[i] > ASCII_LAST)
+			return -EINVAL;
+	}
+
+	if (n > VERSION_LINE_MAX - 1 - len)
+		return -EMSGSIZE;
+
+	v->local[len] = ' ';
+	memcpy(v->local + len + 1, comments, n + 1);
+
+	return 0;
 }
 
 int version_put(const struct version *v, struct buf *out)

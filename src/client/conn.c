@@ -320,6 +320,19 @@ int conn_open(struct conn *c, const struct config *cfg,
 	packet_init(&c->p);
 	kex_setup(&c->k, &c->p, &c->v, check_host_key, c);
 	buf_init(&c->kexinit, PACKET_LEN_MAX);
+
+	if (cfg->version_addendum) {
+		err = version_set_comments(&c->v, cfg->version_addendum);
+		if (err) {
+			log_err("VersionAddendum: %s", err == -EMSGSIZE ?
+				"too long: our identification line has room "
+				"for 255 bytes" :
+				"only printable ASCII may be in our "
+				"identification line");
+			return err;
+		}
+	}
+
 	err = kh_name(c->name, cfg->host_name, cfg->port);
 	if (err) {
 		log_err("%s: not a host name macSSH can check", cfg->host_name);

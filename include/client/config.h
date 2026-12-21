@@ -107,6 +107,7 @@ struct config {
 	int update_host_keys;
 	char *ignore_unknown;		/* IgnoreUnknown's patterns */
 	char *remote_command;		/* NULL for none */
+	char *version_addendum;		/* NULL for none */
 	int batch_mode;			/* never ask anything */
 	/*
 	 * What tools such as scp turn off, which macSSH does not do yet:
