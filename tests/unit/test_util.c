@@ -76,11 +76,19 @@ TEST(log_levels)
 	CHECK(!strcmp(capture(LOG_INFO, "hi"), "macssh: hi\n"));
 	CHECK(!strcmp(capture(LOG_DEBUG, "quiet"), ""));
 
-	log_set_level(LOG_TRACE);
-	CHECK(!strcmp(capture(LOG_TRACE, "x"), "macssh: trace: x\n"));
+	/* OpenSSH's words, a level each. */
+	log_set_level(LOG_DEBUG2);
+	CHECK(!strcmp(capture(LOG_VERBOSE, "v"), "macssh: v\n"));
+	CHECK(!strcmp(capture(LOG_DEBUG, "x"), "macssh: debug1: x\n"));
+	CHECK(!strcmp(capture(LOG_DEBUG2, "y"), "macssh: debug2: y\n"));
+	CHECK(!strcmp(capture(LOG_DEBUG3, "z"), ""));
+	log_set_level(LOG_DEBUG3);
+	CHECK(!strcmp(capture(LOG_DEBUG3, "z"), "macssh: debug3: z\n"));
+	log_set_level(LOG_INFO);
+	CHECK(!strcmp(capture(LOG_VERBOSE, "v"), ""));
 
-	log_set_level(LOG_TRACE + 5);
-	CHECK_EQ(log_get_level(), LOG_TRACE);
+	log_set_level(LOG_DEBUG3 + 5);
+	CHECK_EQ(log_get_level(), LOG_DEBUG3);
 
 	log_set_level(LOG_ERR);
 	CHECK(!strcmp(capture(LOG_WARN, "w"), ""));

@@ -615,9 +615,9 @@ TEST(levels)
 
 	put_file(known, "garbage\n");
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "testhost");
-	CHECK(!strstr(r.err, "debug:"));
+	CHECK(!strstr(r.err, "debug1:"));
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-v", "testhost");
-	has(r.err, "debug: ");
+	has(r.err, "debug1: ");
 	has(r.err, "known_hosts:1: malformed, skipped");
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-vv", "testhost");
 	has(r.err, "known_hosts:1: malformed, skipped");

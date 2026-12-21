@@ -113,7 +113,8 @@ that is resized.
 Never ask for a pseudo-terminal.
 .TP
 .B \-v
-Say more: debug messages; twice, more still.
+Say more: debug messages, marked debug1, as LogLevel DEBUG1 shows them;
+twice, debug2 as well; three times, debug3.
 .TP
 .B \-V
 Print the version.
@@ -239,8 +240,11 @@ names other files than
 alone.
 .TP
 .BI LogLevel " level"
-QUIET, FATAL, ERROR, INFO (the default), VERBOSE, DEBUG, DEBUG1,
-DEBUG2 or DEBUG3.
+QUIET, FATAL, ERROR, INFO (the default), VERBOSE, DEBUG (the same as
+DEBUG1), DEBUG1, DEBUG2 or DEBUG3, each saying more than the one
+before, as in OpenSSH.
+Unlike OpenSSH's, QUIET and FATAL still say what went wrong, as ERROR
+does.
 .TP
 .BI IdentityFile " file"
 A private key to log in with; adds up, at most 16.

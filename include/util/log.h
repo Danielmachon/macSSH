@@ -8,12 +8,15 @@
 /* A byte that is not shown as itself is \xNN. */
 #define LOG_ESC_LEN	4
 
+/* OpenSSH's levels, but for a warning of our own and no QUIET or FATAL. */
 enum log_level {
 	LOG_ERR,
 	LOG_WARN,
 	LOG_INFO,
-	LOG_DEBUG,
-	LOG_TRACE,
+	LOG_VERBOSE,
+	LOG_DEBUG,	/* -v, DEBUG1 */
+	LOG_DEBUG2,	/* -vv */
+	LOG_DEBUG3,	/* -vvv */
 };
 
 /* Messages above @level are dropped. The default is LOG_INFO. */
@@ -45,7 +48,9 @@ size_t log_escape(char *out, const char *in);
 #define log_err(...)	log_msg(LOG_ERR, __VA_ARGS__)
 #define log_warn(...)	log_msg(LOG_WARN, __VA_ARGS__)
 #define log_info(...)	log_msg(LOG_INFO, __VA_ARGS__)
+#define log_verbose(...)	log_msg(LOG_VERBOSE, __VA_ARGS__)
 #define log_debug(...)	log_msg(LOG_DEBUG, __VA_ARGS__)
-#define log_trace(...)	log_msg(LOG_TRACE, __VA_ARGS__)
+#define log_debug2(...)	log_msg(LOG_DEBUG2, __VA_ARGS__)
+#define log_debug3(...)	log_msg(LOG_DEBUG3, __VA_ARGS__)
 
 #endif

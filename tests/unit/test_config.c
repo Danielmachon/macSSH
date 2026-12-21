@@ -707,7 +707,7 @@ TEST(not_options)
 	config_free(&c);
 }
 
-/* What each LogLevel shows: macSSH has fewer levels than OpenSSH. */
+/* What each LogLevel shows: QUIET and FATAL show errors, as ERROR. */
 TEST(log_levels)
 {
 	static const enum log_level want[] = {
@@ -715,10 +715,10 @@ TEST(log_levels)
 		[CONFIG_LOG_FATAL] = LOG_ERR,
 		[CONFIG_LOG_ERROR] = LOG_ERR,
 		[CONFIG_LOG_INFO] = LOG_INFO,
-		[CONFIG_LOG_VERBOSE] = LOG_DEBUG,
+		[CONFIG_LOG_VERBOSE] = LOG_VERBOSE,
 		[CONFIG_LOG_DEBUG1] = LOG_DEBUG,
-		[CONFIG_LOG_DEBUG2] = LOG_TRACE,
-		[CONFIG_LOG_DEBUG3] = LOG_TRACE,
+		[CONFIG_LOG_DEBUG2] = LOG_DEBUG2,
+		[CONFIG_LOG_DEBUG3] = LOG_DEBUG3,
 	};
 
 	for (size_t i = 0; i < ARRAY_SIZE(want); i++)

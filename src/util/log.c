@@ -62,14 +62,17 @@ static const char *const log_prefix[] = {
 	[LOG_ERR]	= "error: ",
 	[LOG_WARN]	= "warning: ",
 	[LOG_INFO]	= "",
-	[LOG_DEBUG]	= "debug: ",
-	[LOG_TRACE]	= "trace: ",
+	[LOG_VERBOSE]	= "",
+	/* As OpenSSH's, for those who look for them. */
+	[LOG_DEBUG]	= "debug1: ",
+	[LOG_DEBUG2]	= "debug2: ",
+	[LOG_DEBUG3]	= "debug3: ",
 };
 
 void log_set_level(enum log_level level)
 {
-	if (level > LOG_TRACE)
-		level = LOG_TRACE;
+	if (level > LOG_DEBUG3)
+		level = LOG_DEBUG3;
 
 	log_level = level;
 }
@@ -168,8 +171,8 @@ void log_msg(enum log_level level, const char *fmt, ...)
 	if (level > log_level)
 		return;
 
-	if (level > LOG_TRACE)
-		level = LOG_TRACE;
+	if (level > LOG_DEBUG3)
+		level = LOG_DEBUG3;
 
 	va_start(ap, fmt);
 	len = vsnprintf(msg, sizeof(msg), fmt, ap);

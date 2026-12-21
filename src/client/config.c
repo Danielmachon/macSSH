@@ -396,11 +396,13 @@ enum log_level config_log_level(int level)
 	case CONFIG_LOG_ERROR:
 		return LOG_ERR;
 	case CONFIG_LOG_VERBOSE:
+		return LOG_VERBOSE;
 	case CONFIG_LOG_DEBUG1:
 		return LOG_DEBUG;
 	case CONFIG_LOG_DEBUG2:
+		return LOG_DEBUG2;
 	case CONFIG_LOG_DEBUG3:
-		return LOG_TRACE;
+		return LOG_DEBUG3;
 	default:
 		return LOG_INFO;
 	}
