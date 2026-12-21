@@ -202,6 +202,7 @@ struct keyword {
  * and in dump_special().
  */
 static const struct keyword keywords[] = {
+	FLAG("BatchMode", batch_mode, 0),
 	LATER("CanonicalDomains"),
 	LATER("CanonicalizeHostname"),
 	FIXED("CASignatureAlgorithms", NULL),

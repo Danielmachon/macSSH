@@ -573,8 +573,12 @@ TEST(damaged_and_more)
 TEST(refused)
 {
 	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
+	static const char *const batch[] = { "BatchMode yes", NULL };
 	static const char *const accept_new[] = {
 		"StrictHostKeyChecking accept-new", NULL,
+	};
+	static const char *const batch_new[] = {
+		"BatchMode yes", "StrictHostKeyChecking accept-new", NULL,
 	};
 	char text[2 * KH_ENTRY_MAX];
 	struct run r;
@@ -636,6 +640,30 @@ TEST(refused)
 	CHECK_EQ(r.err, -EPERM);
 	check_said("known with a ssh-ed25519 key in");
 	done(&r);
+	run(&r, KEXED, batch, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("known with a ssh-ed25519 key in");
+	check_said("BatchMode asks nothing");
+	done(&r);
+	put_known("testhost " BAD_KEY "\n", 0600);
+	run(&r, KEXED, batch, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said(":1" UNREADABLE);
+	check_said("BatchMode asks nothing");
+	done(&r);
+
+	/* A new host is refused, but not by accept-new, which asks nothing. */
+	put_known("", 0600);
+	run(&r, KEXED, batch, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("BatchMode asks nothing");
+	done(&r);
+	CHECK(!known_text()[0]);
+	run(&r, KEXED, batch_new, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
+	done(&r);
+	CHECK(!strcmp(known_text(), line_for("testhost", pub)));
 }
 
 TEST(probe)
