@@ -769,6 +769,16 @@ TEST(session)
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "sent along\n"));
 
+	/* The DEBUG messages of the server, which are not for all: with -v. */
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-v",
+	       HOST, "true");
+	CHECK_EQ(r.status, 0);
+	has(r.err, HOST " says: ");
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
+	       "true");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strstr(r.err, " says: "));
+
 	/* Ended by a signal. */
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
 	       "kill -TERM $$");

@@ -31,8 +31,10 @@
 			"202122232425262728292a2b2c2d2e2f" \
 			"303132333435363738393a3b3c3d3e3f"
 
-#define KEXED		"version\nexpect-version\nhostkey " SEED_HEX \
-			"\nkex\nexpect 1\n"
+#define PEER_KEXED	"version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+#define KEXED		PEER_KEXED "expect 1\n"
+/* As much of a DEBUG message as is shown. */
+#define DEBUG_SHOWN	900
 
 /* The type and key of a line that was cut. */
 #define BAD_KEY		KEX_HOST_KEY_ALG " AAAA"
@@ -106,6 +108,34 @@ static const char *line_for(const char *name, const uint8_t *key)
 	return line;
 }
 
+/* stderr while it goes to said: from hear() to heard(). */
+struct hearing {
+	FILE *tmp;
+	int saved;
+};
+
+static void hear(struct hearing *h)
+{
+	h->tmp = tmpfile();
+	h->saved = dup(STDERR_FILENO);
+	CHECK(h->tmp && h->saved >= 0);
+	fflush(stderr);
+	dup2(fileno(h->tmp), STDERR_FILENO);
+}
+
+static void heard(struct hearing *h)
+{
+	size_t n;
+
+	fflush(stderr);
+	dup2(h->saved, STDERR_FILENO);
+	close(h->saved);
+	rewind(h->tmp);
+	n = fread(said, 1, sizeof(said) - 1, h->tmp);
+	said[n] = '\0';
+	fclose(h->tmp);
+}
+
 /*
  * Connect to the peer running @script as host "testhost", with the -o
  * options in @opts (NULL-terminated), until keyed. stderr goes to said.
@@ -116,12 +146,8 @@ static void run(struct run *r, const char *script, const char *const *opts,
 	struct conn_opts o = {
 		.probe = probe, .ssh_dir = ssh_dir, .tty = ask_tty,
 	};
-	FILE *tmp = tmpfile();
+	struct hearing h;
 	char cmd[8192];
-	int saved;
-	size_t n;
-
-	saved = dup(STDERR_FILENO);
 
 	config_init(&r->cfg);
 
@@ -138,20 +164,12 @@ static void run(struct run *r, const char *script, const char *const *opts,
 		CHECK(r->cfg.proxy_command);
 	}
 
-	CHECK(tmp && saved >= 0);
-	fflush(stderr);
-	dup2(fileno(tmp), STDERR_FILENO);
+	hear(&h);
 	r->err = conn_open(&r->c, &r->cfg, &o);
 	if (!r->err)
 		r->err = conn_keyed(&r->c);
 
-	fflush(stderr);
-	dup2(saved, STDERR_FILENO);
-	close(saved);
-	rewind(tmp);
-	n = fread(said, 1, sizeof(said) - 1, tmp);
-	said[n] = '\0';
-	fclose(tmp);
+	heard(&h);
 }
 
 static void done(struct run *r)
@@ -1091,6 +1109,113 @@ TEST(unimplemented)
 	CHECK(!access(ok, F_OK));
 }
 
+/* Take messages until an error, and return it: what @level shows is in said. */
+static int take_all(struct run *r, enum log_level level)
+{
+	const uint8_t *pl;
+	struct hearing h;
+	int err = 0;
+	size_t len;
+
+	log_set_level(level);
+	hear(&h);
+
+	for (int i = 0; i < 50 && !err; i++) {
+		err = conn_take(&r->c, &pl, &len);
+		if (err == -EAGAIN)
+			err = conn_wait(&r->c, NULL, 0, WAIT_MS);
+		else if (!err)
+			CHECK(!"no message passed");
+	}
+
+	heard(&h);
+	log_set_level(LOG_INFO);
+
+	return err;
+}
+
+/*
+ * The server's DEBUG messages (RFC 4253 section 11.3): shown when it
+ * says always_display, any non-zero value being TRUE, else only with
+ * -v; line by line, CR LF taken as a line's end, and escaped.
+ */
+TEST(debug)
+{
+	static const char script[] = PEER_KEXED
+		/* "first\r\nsecond", always shown. */
+		"packet 04 01 0000000d 66697273740d0a7365636f6e64 00000000\n"
+		/* "hidden", shown with -v. */
+		"packet 04 00 00000006 68696464656e 00000000\n"
+		/* "two", with always_display 2. */
+		"packet 04 02 00000003 74776f 00000002 656e\n"
+		/* "a", ESC "[31mb". */
+		"packet 04 01 00000007 611b5b33316d62 00000000\n"
+		/* "\nthird". */
+		"packet 04 01 00000006 0a7468697264 00000000\n"
+		/* "x", a NUL and "y". */
+		"packet 04 01 00000003 780079 00000000\n"
+		"sleep 100\n";
+	char ok[sizeof(dir) + 16], text[4096];
+	static const char *const bad[] = {
+		PEER_KEXED "packet 04 01 00000005 6162\nsleep 1000\n",
+		PEER_KEXED "packet 04 01 00000002 6162 00000002 65\n"
+			   "sleep 1000\n",
+	};
+	const char *opts[2] = { 0 }, *p;
+	struct run r;
+	int n;
+
+	put_known(line_for("testhost", pub), 0600);
+
+	for (int verbose = 0; verbose < 2; verbose++) {
+		opts[0] = peer_then_ok(script, ok);
+		run(&r, "", opts, false);
+		CHECK_EQ(r.err, 0);
+		CHECK_EQ(take_all(&r, verbose ? LOG_DEBUG : LOG_INFO),
+			 -ECONNRESET);
+		done(&r);
+		check_said("macssh: testhost says: first\n"
+			   "macssh: testhost says: second\n");
+		check_said("macssh: testhost says: two\n");
+		check_said("testhost says: a\\x1b[31mb\n");
+		check_said("testhost says:\x20\n"
+			   "macssh: testhost says: third\n");
+		check_said("macssh: testhost says: x\n"
+			   "macssh: testhost says: y\n");
+		CHECK(!strstr(said, "\x1b"));
+		CHECK(!strstr(said, "\\x0d"));
+		CHECK(!strstr(said, "testhost says: hidden\n") == !verbose);
+	}
+
+	/* No more of one than 900 bytes. */
+	n = snprintf(text, sizeof(text), PEER_KEXED "packet 04 01 %08x ",
+		     DEBUG_SHOWN + 1);
+
+	for (int i = 0; i < DEBUG_SHOWN; i++)
+		n += snprintf(text + n, sizeof(text) - n, "%02x", 'y');
+
+	snprintf(text + n, sizeof(text) - n, "%02x 00000000\nsleep 100\n",
+		 'z');
+	opts[0] = peer_then_ok(text, ok);
+	run(&r, "", opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(take_all(&r, LOG_INFO), -ECONNRESET);
+	done(&r);
+	p = strstr(said, "says: ");
+	p = p ? p + strlen("says: ") : "";
+	CHECK_EQ(strspn(p, "y"), DEBUG_SHOWN);
+	CHECK(p[strspn(p, "y")] == '\n');
+
+	/* One cut short, in its text or its language, ends the connection. */
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		opts[0] = peer_then_ok(bad[i], ok);
+		run(&r, "", opts, false);
+		CHECK_EQ(r.err, 0);
+		CHECK_EQ(take_all(&r, LOG_INFO), -EBADMSG);
+		done(&r);
+	}
+}
+
 /* keepalive@openssh.com, wanting a reply, as the peer expects it. */
 #define KEEPALIVE_HEX	"00000015 6b656570616c697665406f70656e7373682e636f6d 01"
 
@@ -1728,6 +1853,7 @@ int main(int argc, char **argv)
 	RUN(says_why_and_resets);
 	RUN(goodbye);
 	RUN(unimplemented);
+	RUN(debug);
 	RUN(keepalive);
 	RUN(alive_held_up);
 	RUN(alive_trickle);
