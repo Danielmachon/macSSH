@@ -36,7 +36,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:Ghl:o:p:qtTvV"
+#define SHORT_OPTS	"+:F:Ghl:o:p:qtTvVx"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -45,6 +45,8 @@
 #define CONFIG_HOME	".config"
 #define CONFIG_FILE	"macssh/config"
 #define SSH_DIR		".ssh"
+/* What -x stands for. */
+#define NO_X11_OPT	"ForwardX11 no"
 /* "Port " and a port number. */
 #define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
 
@@ -69,7 +71,7 @@ struct opt {
 
 /* What the command line asks for. */
 struct args {
-	bool help, version, selftest, probe, dump;
+	bool help, version, selftest, probe, dump, no_x11;
 	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
 	const char *user;	/* -l or user@, whichever came first */
@@ -83,7 +85,7 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-GqtTv] [-F file] [-l user] [-o option] "
+	fprintf(f, "usage: macssh [-GqtTvx] [-F file] [-l user] [-o option] "
 		"[-p port] [--probe] [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
@@ -253,6 +255,13 @@ static int parse_opts(int argc, char **argv, struct args *a)
 			break;
 		case 'V':
 			a->version = true;
+			break;
+		/* Once: an argument may group many, and opts has argc. */
+		case 'x':
+			if (!a->no_x11)
+				a->opts[a->n_opts++].text = NO_X11_OPT;
+
+			a->no_x11 = true;
 			break;
 		case OPT_SELFTEST:
 			a->selftest = true;
