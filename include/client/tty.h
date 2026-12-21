@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef MACSSH_CLIENT_TTY_H
+#define MACSSH_CLIENT_TTY_H
+
+/*
+ * What a session changes of the process, and puts back however it
+ * ends: the terminal's mode, the descriptors it makes non-blocking, and
+ * the signals that would end us, which put both back first. SIGWINCH
+ * comes as a descriptor to poll. This is the process's state, not a
+ * session's: there is one session at a time.
+ */
+
+/* stdin, stdout and stderr, in this order. */
+#define TTY_STD_FDS	3
+
+/*
+ * Catch the signals that end us, but those our caller ignores, make the
+ * descriptor for SIGWINCH, and make @fds non-blocking where they are
+ * not terminals. tty_end() is called after, also after an error.
+ */
+int tty_start(const int fds[TTY_STD_FDS]);
+
+/* Put the terminal @fd in raw mode, if it is one. */
+void tty_enter_raw(int fd);
+
+/*
+ * Put back the terminal's mode and the descriptors' flags. A signal
+ * handler calls this too.
+ */
+void tty_restore(void);
+
+/* Readable once SIGWINCH has come; and taking what it holds. */
+int tty_winch_fd(void);
+void tty_winch_clear(void);
+
+/* tty_restore(), the signals as they were, and the descriptor closed. */
+void tty_end(void);
+
+#endif

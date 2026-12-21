@@ -4,8 +4,6 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
-#include <fcntl.h>
-#include <signal.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +14,7 @@
 #include "client/explain.h"
 #include "client/hostkeys.h"
 #include "client/session.h"
+#include "client/tty.h"
 #include "client/ttymodes.h"
 #include "core/channel.h"
 #include "core/ssh.h"
@@ -27,8 +26,6 @@
 #define ENV_MAX		64
 /* The requests sent when the channel opens: a pty, variables, the command. */
 #define REQUESTS_MAX	(1 + ENV_MAX + 1)
-/* Wake-ups taken from SIGWINCH's pipe at once. */
-#define WINCH_DRAIN	16
 /* Exit status 255 aside, the low byte of the remote's is ours. */
 #define EXIT_BYTE	0xff
 /*
@@ -46,14 +43,8 @@ enum {
 	SLOT_IN, SLOT_OUT, SLOT_ERR, STD_SLOTS,
 	SLOT_WINCH = STD_SLOTS, LOCAL_FDS,
 };
-/* The ends of a pipe(2). */
-enum { PIPE_READ, PIPE_WRITE, PIPE_ENDS };
-
 /* What the session's requests were, so that each reply can be read. */
 enum request { REQ_PTY, REQ_ENV, REQ_COMMAND };
-
-/* Signals that end us, after we put back what we changed. */
-static const int fatal[] = { SIGHUP, SIGTERM, SIGQUIT, SIGINT };
 
 struct run {
 	struct conn *c;
@@ -73,127 +64,6 @@ struct run {
 	enum request requests[REQUESTS_MAX];
 	size_t n_requests, n_replies;
 };
-
-/*
- * Signals are the process's, not the session's: the terminal and the
- * descriptors to put back when one ends us, and the pipe that wakes us
- * for SIGWINCH.
- */
-static struct termios saved_tio;
-static int saved_tio_fd = -1;
-/* stdin, stdout and stderr where we made them non-blocking, else -1. */
-static int nonblocked[STD_SLOTS] = { -1, -1, -1 };
-/* What each of fatal did before the session, put back after it. */
-static struct sigaction fatal_saved[ARRAY_SIZE(fatal)];
-static int winch_pipe[PIPE_ENDS] = { -1, -1 };
-
-/* What a signal handler may call as well. */
-static void restore(void)
-{
-	if (saved_tio_fd >= 0)
-		tcsetattr(saved_tio_fd, TCSADRAIN, &saved_tio);
-	saved_tio_fd = -1;
-	for (int i = 0; i < STD_SLOTS; i++) {
-		int fd = nonblocked[i], flags;
-
-		nonblocked[i] = -1;
-		flags = fd >= 0 ? fcntl(fd, F_GETFL) : -1;
-		if (flags >= 0)
-			fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
-	}
-}
-
-static void on_fatal(int sig)
-{
-	restore();
-	signal(sig, SIG_DFL);
-	raise(sig);
-}
-
-static void on_winch(int sig)
-{
-	int saved = errno;
-
-	/* A full pipe has a wake-up waiting already. */
-	if (write(winch_pipe[PIPE_WRITE], "", 1) < 0)
-		errno = saved;
-	errno = saved;
-}
-
-/* Raw mode, as OpenSSH's enter_raw_mode() makes it. */
-static void raw_tty(int fd)
-{
-	struct termios t;
-
-	if (tcgetattr(fd, &saved_tio))
-		return;
-	t = saved_tio;
-	t.c_iflag |= IGNPAR;
-	t.c_iflag &= ~(ISTRIP | INLCR | IGNCR | ICRNL | IXON | IXANY | IXOFF);
-	t.c_lflag &= ~(ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHONL | IEXTEN);
-	t.c_oflag &= ~OPOST;
-	t.c_cc[VMIN] = 1;
-	t.c_cc[VTIME] = 0;
-	if (!tcsetattr(fd, TCSADRAIN, &t))
-		saved_tio_fd = fd;
-}
-
-/* A pipe that never blocks, and is closed for programs we run. */
-static int make_pipe(int fds[PIPE_ENDS])
-{
-	if (pipe(fds))
-		return -errno;
-	for (int i = 0; i < PIPE_ENDS; i++) {
-		if (fcntl(fds[i], F_SETFL, O_NONBLOCK) ||
-		    fcntl(fds[i], F_SETFD, FD_CLOEXEC))
-			return -errno;
-	}
-
-	return 0;
-}
-
-/*
- * As OpenSSH: a terminal is shared with the shell and others, so it is
- * left blocking; anything else is made non-blocking if it was not, and
- * noted in @slot of nonblocked. Descriptors may share one file: only
- * the first counts.
- */
-static int nonblock(int fd, int slot)
-{
-	int flags;
-
-	if (isatty(fd))
-		return 0;
-	flags = fcntl(fd, F_GETFL);
-	if (flags < 0)
-		return -errno;
-	if (flags & O_NONBLOCK)
-		return 0;
-	if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
-		return -errno;
-	nonblocked[slot] = fd;
-
-	return 0;
-}
-
-static void catch_fatal(void)
-{
-	struct sigaction sa = { .sa_handler = on_fatal };
-
-	sigemptyset(&sa.sa_mask);
-	for (size_t i = 0; i < ARRAY_SIZE(fatal); i++) {
-		sigaction(fatal[i], NULL, &fatal_saved[i]);
-		/* As OpenSSH: one our caller ignores stays ignored. */
-		if (fatal_saved[i].sa_handler != SIG_IGN)
-			sigaction(fatal[i], &sa, NULL);
-	}
-}
-
-static void uncatch_fatal(void)
-{
-	for (size_t i = 0; i < ARRAY_SIZE(fatal); i++)
-		sigaction(fatal[i], &fatal_saved[i], NULL);
-}
 
 static bool busy(const struct run *r)
 {
@@ -421,10 +291,8 @@ static int read_in(struct run *r)
 static int window_changed(struct run *r)
 {
 	struct winsize ws;
-	char drain[WINCH_DRAIN];
 
-	while (read(winch_pipe[PIPE_READ], drain, sizeof(drain)) > 0)
-		;
+	tty_winch_clear();
 	if (!r->o->tty || !r->started || r->ch.state != CHANNEL_OPEN ||
 	    ioctl(r->o->in, TIOCGWINSZ, &ws))
 		return 0;
@@ -474,7 +342,7 @@ static int loop(struct run *r)
 			[SLOT_IN] = { -1, POLLIN, 0 },
 			[SLOT_OUT] = { -1, POLLOUT, 0 },
 			[SLOT_ERR] = { -1, POLLOUT, 0 },
-			[SLOT_WINCH] = { winch_pipe[PIPE_READ], POLLIN, 0 },
+			[SLOT_WINCH] = { tty_winch_fd(), POLLIN, 0 },
 		};
 
 		while (!(err = conn_take(r->c, &pl, &len))) {
@@ -535,32 +403,24 @@ static int status(const struct run *r)
 
 int session_run(struct conn *c, const struct session_opts *o)
 {
-	const int std[STD_SLOTS] = {
-		[SLOT_IN] = o->in, [SLOT_OUT] = o->out, [SLOT_ERR] = o->err,
-	};
+	const int std[TTY_STD_FDS] = { o->in, o->out, o->err };
 	struct run r = { .c = c, .o = o };
 	int err, ret = SESSION_EXIT_ERROR;
 
 	buf_init(&r.out, CHANNEL_WINDOW);
 	buf_init(&r.err, CHANNEL_WINDOW);
-	/* Before anything is changed that they must put back. */
-	catch_fatal();
-	err = make_pipe(winch_pipe);
-	for (int i = 0; !err && i < STD_SLOTS; i++)
-		err = nonblock(std[i], i);
+	err = tty_start(std);
 	if (err) {
 		log_err("cannot set up the session: %s", strerror(-err));
 		goto out;
 	}
-	signal(SIGWINCH, on_winch);
 	if (o->tty)
-		raw_tty(o->in);
+		tty_enter_raw(o->in);
 	err = channel_open(&r.ch, &c->p);
 	if (!err)
 		err = loop(&r);
 	/* The terminal back first, for what is said now. */
-	restore();
-	signal(SIGWINCH, SIG_DFL);
+	tty_restore();
 	if (err == -ECONNREFUSED)
 		log_err("%s would not open a session: %s", c->name, r.ch.text);
 	else if (err)
@@ -568,12 +428,7 @@ int session_run(struct conn *c, const struct session_opts *o)
 	else
 		ret = status(&r);
 out:
-	restore();
-	uncatch_fatal();
-	for (int i = 0; i < PIPE_ENDS; i++) {
-		close(winch_pipe[i]);
-		winch_pipe[i] = -1;
-	}
+	tty_end();
 	buf_free(&r.out);
 	buf_free(&r.err);
 
