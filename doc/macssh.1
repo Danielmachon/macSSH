@@ -42,6 +42,12 @@ In practice that means OpenSSH 10.6 or newer with an ML-DSA host key.
 Each connection is reported on stderr in one line: what protected it,
 the host key's fingerprint and where it is listed in known_hosts.
 .PP
+Messages the server sends as SSH DEBUG messages are shown, as
+.I host
+.BR says: ,
+when it marks them to be shown, and otherwise only with
+.BR \-v .
+.PP
 Logins are by public key only: ssh-mldsa44-ed25519 keys from ssh-agent,
 then from the identity files the agent does not hold.
 Keys with a passphrase are used through ssh-agent, added with

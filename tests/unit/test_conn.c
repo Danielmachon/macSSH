@@ -23,6 +23,9 @@
 /* The peer's fixed host key: 32 bytes of ML-DSA seed, 32 of Ed25519. */
 /* How long a test waits for the peer at most. */
 #define WAIT_MS		5000
+/* How much of a DEBUG message is shown, and what one has beyond it. */
+#define DEBUG_SHOWN	900
+#define DEBUG_CUT	600
 #define SEED_HEX	"000102030405060708090a0b0c0d0e0f" \
 			"101112131415161718191a1b1c1d1e1f" \
 			"202122232425262728292a2b2c2d2e2f" \
@@ -563,6 +566,131 @@ TEST(unimplemented)
 	CHECK_EQ(err, -ECONNRESET);
 	done(&r);
 	CHECK(!access(ok, F_OK));
+}
+
+/* Take messages until an error, with the log in @log_path: that error. */
+static int take_all(struct run *r, const char *log_path)
+{
+	const uint8_t *pl;
+	int err = 0;
+	size_t len;
+
+	CHECK_EQ(log_to_file(log_path), 0);
+
+	for (int i = 0; i < 50 && !err; i++) {
+		err = conn_take(&r->c, &pl, &len);
+		if (err == -EAGAIN)
+			err = conn_wait(&r->c, NULL, 0, WAIT_MS);
+		else if (!err)
+			CHECK(!"no message passed");
+	}
+
+	CHECK_EQ(log_to_file(NULL), 0);
+
+	return err;
+}
+
+/*
+ * The server's DEBUG messages (RFC 4253 section 11.3): shown when it
+ * says always_display, any non-zero value being TRUE, else only with
+ * -v; line by line, CR LF taken as a line's end, and escaped.
+ */
+TEST(debug)
+{
+	char path[sizeof(dir) + 16], text[4096] = "";
+	static const int beyond[] = { 1, DEBUG_CUT };
+	const char *opts[2] = { 0 }, *p;
+	static const char script[] =
+		"version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		/* "first\r\nsecond", always shown. */
+		"packet 04 01 0000000d 66697273740d0a7365636f6e64 00000000\n"
+		/* "hidden", shown with -v. */
+		"packet 04 00 00000006 68696464656e 00000000\n"
+		/* "two", with always_display 2. */
+		"packet 04 02 00000003 74776f 00000002 656e\n"
+		/* "a", ESC "[31mb". */
+		"packet 04 01 00000007 611b5b33316d62 00000000\n"
+		/* "\nthird". */
+		"packet 04 01 00000006 0a7468697264 00000000\n"
+		"sleep 100\n";
+	char ok[sizeof(dir) + 16];
+	struct run r;
+	FILE *f;
+	int n;
+
+	snprintf(path, sizeof(path), "%s/log", dir);
+	put_known(line_for("testhost", pub), 0600);
+
+	for (int verbose = 0; verbose < 2; verbose++) {
+		unlink(path);
+		opts[0] = peer_then_ok(script, ok);
+		run(&r, "", opts, false);
+		CHECK_EQ(r.err, 0);
+		log_set_level(verbose ? LOG_DEBUG : LOG_INFO);
+		CHECK_EQ(take_all(&r, path), -ECONNRESET);
+		log_set_level(LOG_INFO);
+		done(&r);
+		f = fopen(path, "r");
+		CHECK(f);
+
+		if (f) {
+			text[fread(text, 1, sizeof(text) - 1, f)] = '\0';
+			fclose(f);
+		}
+
+		CHECK(strstr(text, "macssh: testhost says: first\n"
+			      "macssh: testhost says: second\n"));
+		CHECK(strstr(text, "macssh: testhost says: two\n"));
+		CHECK(strstr(text, "testhost says: a\\x1b[31mb\n"));
+		CHECK(strstr(text, "testhost says:\x20\n"
+			      "macssh: testhost says: third\n"));
+		CHECK(!strstr(text, "\x1b"));
+		CHECK(!strstr(text, "\\x0d"));
+		CHECK(!strstr(text, "hidden") == !verbose);
+
+		if (verbose)
+			CHECK(strstr(text, "debug1: testhost says: hidden\n"));
+	}
+
+	/* No more of one is shown than OpenSSH shows, 900 bytes. */
+	for (size_t i = 0; i < ARRAY_SIZE(beyond); i++) {
+		unlink(path);
+		n = snprintf(text, sizeof(text), "version\nexpect-version\n"
+			     "hostkey " SEED_HEX "\nkex\npacket 04 01 %08x ",
+			     DEBUG_SHOWN + beyond[i]);
+
+		for (int k = 0; k < DEBUG_SHOWN + beyond[i]; k++)
+			n += snprintf(text + n, sizeof(text) - n, "%02x",
+				      k < DEBUG_SHOWN ? 'y' : 'z');
+
+		snprintf(text + n, sizeof(text) - n, " 00000000\nsleep 100\n");
+		opts[0] = peer_then_ok(text, ok);
+		run(&r, "", opts, false);
+		CHECK_EQ(r.err, 0);
+		CHECK_EQ(take_all(&r, path), -ECONNRESET);
+		done(&r);
+		f = fopen(path, "r");
+		CHECK(f);
+
+		if (f) {
+			text[fread(text, 1, sizeof(text) - 1, f)] = '\0';
+			fclose(f);
+		}
+
+		p = strstr(text, "says: ");
+		p = p ? p + strlen("says: ") : "";
+		CHECK_EQ(strspn(p, "y"), DEBUG_SHOWN);
+		CHECK(p[strspn(p, "y")] == '\n');
+	}
+
+	/* One cut short ends the connection. */
+	opts[0] = peer_then_ok("version\nexpect-version\nhostkey " SEED_HEX
+			       "\nkex\npacket 04 01 00000005 6162\n"
+			       "sleep 1000\n", ok);
+	run(&r, "", opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(take_all(&r, path), -EBADMSG);
+	done(&r);
 }
 
 /* keepalive@openssh.com, wanting a reply, as the peer expects it. */
@@ -1142,6 +1270,7 @@ int main(int argc, char **argv)
 	RUN(disconnect);
 	RUN(goodbye);
 	RUN(unimplemented);
+	RUN(debug);
 	RUN(keepalive);
 	RUN(replies);
 	RUN(comments);

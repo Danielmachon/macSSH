@@ -716,6 +716,15 @@ TEST(session)
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "sent along\n"));
 
+	/* sshd's DEBUG messages, not marked always_display: with -v. */
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-v",
+	       HOST, "true");
+	CHECK_EQ(r.status, 0);
+	has(r.err, "debug1: " HOST " says: ");
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
+	       "true");
+	CHECK(!strstr(r.err, " says: "));
+
 	/* RemoteCommand, which a command given here would conflict with. */
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-o",
 	       "RemoteCommand echo remote %r; exit 4", HOST);

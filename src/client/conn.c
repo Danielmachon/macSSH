@@ -26,6 +26,8 @@
 #define CONN_READ_MAX	16384
 /* Our DISCONNECT: message number, reason and two empty strings. */
 #define CONN_BYE_MAX	(1 + 3 * sizeof(uint32_t))
+/* The most of a server's DEBUG message shown, as much as OpenSSH shows. */
+#define CONN_DEBUG_TEXT_MAX	900
 /* For stderr and the terminal. */
 #define OTHER_TYPE_FMT	"%s is known with a %s key in %s:%lu, which macSSH " \
 			"cannot check this key against"
@@ -417,6 +419,45 @@ static bool known(uint8_t type)
 		type <= SSH_MSG_CHANNEL_FAILURE);
 }
 
+/*
+ * A DEBUG message, as RFC 4253 section 11.3 asks: shown if always_display
+ * is TRUE, else only with -v; line by line, with a CR before a line's
+ * end dropped, as the server's words.
+ */
+static int say_debug(const struct conn *c, const uint8_t *pl, size_t len)
+{
+	char text[CONN_DEBUG_TEXT_MAX + 1];
+	const uint8_t *msg, *lang;
+	size_t n, lang_len;
+	uint8_t type;
+	bool always;
+	struct rd r;
+
+	rd_init(&r, pl, len);
+	if (rd_u8(&r, &type) || rd_bool(&r, &always) ||
+	    rd_string(&r, &msg, &n) || rd_string(&r, &lang, &lang_len))
+		return -EBADMSG;
+
+	if (n > CONN_DEBUG_TEXT_MAX)
+		n = CONN_DEBUG_TEXT_MAX;
+
+	memcpy(text, msg, n);
+	text[n] = '\0';
+
+	for (const char *s = text; *s;) {
+		size_t end = strcspn(s, "\n"), shown = end;
+
+		if (shown && s[shown - 1] == '\r')
+			shown--;
+
+		LOG_AT(always ? LOG_INFO : LOG_DEBUG, "%s says: %.*s", c->name,
+		       (int)shown, s);
+		s += end + !!s[end];
+	}
+
+	return 0;
+}
+
 /* RFC 4253 section 11.4: name the message just taken, and go on. */
 static int unimplemented(struct conn *c)
 {
@@ -564,8 +605,13 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 			continue;
 
 		switch ((*pl)[0]) {
-		case SSH_MSG_IGNORE:
 		case SSH_MSG_DEBUG:
+			err = say_debug(c, *pl, *len);
+			if (err)
+				return err;
+
+			continue;
+		case SSH_MSG_IGNORE:
 		case SSH_MSG_UNIMPLEMENTED:
 			continue;
 		case SSH_MSG_REQUEST_SUCCESS:
