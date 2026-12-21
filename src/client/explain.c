@@ -223,6 +223,15 @@ void conn_explain(const struct conn *c, int err)
 		say_disconnect(c);
 		return;
 	}
+	if (c->alive_lost) {
+		log_err("%s did not answer for %lld s: the connection is taken "
+			"as lost (ServerAliveInterval %d, ServerAliveCountMax "
+			"%d)", c->name,
+			(c->cfg->alive_count_max + 1LL) *
+			c->cfg->alive_interval, c->cfg->alive_interval,
+			c->cfg->alive_count_max);
+		return;
+	}
 	switch (err) {
 	case -ETIMEDOUT:
 		log_err("%s: no answer within %d s (ConnectTimeout)", c->name,

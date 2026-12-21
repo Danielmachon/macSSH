@@ -716,8 +716,8 @@ static int local(struct run *r)
 static int loop(struct run *r)
 {
 	const uint8_t *pl;
+	int err, timeout;
 	size_t len;
-	int err;
 
 	for (;;) {
 		struct pollfd fds[LOCAL_FDS] = {
@@ -750,7 +750,9 @@ static int loop(struct run *r)
 			fds[SLOT_OUT].fd = r->o->out;
 		if (r->err.len)
 			fds[SLOT_ERR].fd = r->o->err;
-		err = conn_wait(r->c, fds, ARRAY_SIZE(fds), -1);
+		err = conn_alive(r->c, &timeout);
+		if (!err)
+			err = conn_wait(r->c, fds, ARRAY_SIZE(fds), timeout);
 		if (err)
 			return err;
 		/* An end or an error is for read() to say. */

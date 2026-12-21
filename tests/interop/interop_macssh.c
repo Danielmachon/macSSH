@@ -697,6 +697,23 @@ TEST(bulk)
 }
 
 /*
+ * ServerAliveInterval 1 while the command sleeps: sshd gets keepalives
+ * and answers them, and the session ends as the command does.
+ */
+TEST(keepalive)
+{
+	char log[PATH_SIZE];
+	struct result r;
+
+	MACSSH(&r, "-o", proxy("keepalive", NULL, log), "-o", identity, "-o",
+	       "ServerAliveInterval 1", HOST, "sleep 3; echo done");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "done\n"));
+	CHECK(grep_count(log, "rtype keepalive@openssh.com want_reply 1") >=
+	      2);
+}
+
+/*
  * Read what is shown on @master until it has shown @what, or until
  * @pid has ended if @what is NULL: whether it did, in WAIT_MS.
  */
@@ -1075,6 +1092,7 @@ int main(int argc, char **argv)
 	RUN(login);
 	RUN(session);
 	RUN(bulk);
+	RUN(keepalive);
 	RUN(terminal);
 	RUN(resize_rekey);
 	RUN(descriptors);

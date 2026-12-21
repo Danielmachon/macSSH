@@ -13,6 +13,7 @@
 
 #include "test.h"
 #include "client/conn.h"
+#include "client/explain.h"
 #include "client/hostkey.h"
 #include "core/ssh.h"
 #include "util/log.h"
@@ -513,6 +514,103 @@ TEST(unimplemented)
 	CHECK(!access(ok, F_OK));
 }
 
+/* keepalive@openssh.com, wanting a reply, as the peer expects it. */
+#define KEEPALIVE_HEX	"00000015 6b656570616c697665406f70656e7373682e636f6d 01"
+
+/*
+ * Take messages, with keepalives as the session sends them, until an
+ * error: that, and how many messages came through in @passed.
+ */
+static int keep_alive(struct run *r, int *passed)
+{
+	const uint8_t *pl;
+	size_t len;
+	int err = 0, timeout;
+
+	*passed = 0;
+	while (!err) {
+		err = conn_take(&r->c, &pl, &len);
+		if (!err) {
+			(*passed)++;
+			continue;
+		}
+		if (err != -EAGAIN)
+			break;
+		err = conn_alive(&r->c, &timeout);
+		if (!err)
+			err = conn_wait(&r->c, NULL, 0, timeout);
+	}
+
+	return err;
+}
+
+/*
+ * After ServerAliveInterval with nothing heard, a keepalive; replies
+ * are taken. Unanswered past ServerAliveCountMax, the connection is
+ * lost, and said so. A reply nobody asked for is the session's.
+ */
+TEST(keepalive)
+{
+	static const char *const opts[] = {
+		"ServerAliveInterval 1", "ServerAliveCountMax 2", NULL,
+	};
+	struct timespec a, b;
+	FILE *tmp = tmpfile();
+	int passed, saved;
+	struct run r;
+	long ms;
+
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"expect 80 " KEEPALIVE_HEX "\npacket 52\n"
+		"expect 80 " KEEPALIVE_HEX "\npacket 51\n"
+		"expect 80 " KEEPALIVE_HEX "\npacket 52\npacket 52\n"
+		"sleep 100\n", opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(keep_alive(&r, &passed), -ECONNRESET);
+	/* Three replies taken; the fourth, unasked for, came through. */
+	CHECK_EQ(passed, 1);
+	CHECK(!r.c.alive_lost);
+	CHECK_EQ(r.c.alive_replies, 0);
+	done(&r);
+
+	/* A server that keeps talking is not asked. */
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"packet 02 00000000\nsleep 300\npacket 02 00000000\nsleep 300\n"
+		"packet 02 00000000\nsleep 300\npacket 02 00000000\nsleep 300\n"
+		"packet 02 00000000\nsleep 300\npacket 02 00000000\nsleep 300\n"
+		"packet 02 00000000\nsleep 300\n", opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(keep_alive(&r, &passed), -ECONNRESET);
+	CHECK_EQ(r.c.alive_replies, 0);
+	done(&r);
+
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"expect 80 " KEEPALIVE_HEX "\nexpect 80 " KEEPALIVE_HEX "\n"
+		"sleep 10000\n", opts, false);
+	CHECK_EQ(r.err, 0);
+	clock_gettime(CLOCK_MONOTONIC, &a);
+	CHECK_EQ(keep_alive(&r, &passed), -ETIMEDOUT);
+	clock_gettime(CLOCK_MONOTONIC, &b);
+	ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+	CHECK(r.c.alive_lost);
+	CHECK(ms >= 2500 && ms < 4500);
+	CHECK(tmp);
+	saved = dup(STDERR_FILENO);
+	fflush(stderr);
+	dup2(fileno(tmp), STDERR_FILENO);
+	conn_explain(&r.c, -ETIMEDOUT);
+	fflush(stderr);
+	dup2(saved, STDERR_FILENO);
+	close(saved);
+	rewind(tmp);
+	said[fread(said, 1, sizeof(said) - 1, tmp)] = '\0';
+	fclose(tmp);
+	check_said("testhost did not answer for 3 s: the connection is taken "
+		   "as lost (ServerAliveInterval 1, ServerAliveCountMax 2)");
+	done(&r);
+}
+
 TEST(early_message)
 {
 	struct run r;
@@ -874,6 +972,7 @@ int main(int argc, char **argv)
 	RUN(disconnect);
 	RUN(goodbye);
 	RUN(unimplemented);
+	RUN(keepalive);
 	RUN(early_message);
 	RUN(timeout);
 	RUN(bad_name);

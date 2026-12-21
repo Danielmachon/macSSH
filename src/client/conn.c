@@ -18,6 +18,10 @@
 #define CONN_CLOSE_MS	1000
 #define MS_PER_SEC	1000
 #define NS_PER_MS	1000000
+/* What a keepalive asks for, as OpenSSH's do. */
+#define CONN_KEEPALIVE	"keepalive@openssh.com"
+#define CONN_KEEPALIVE_MAX \
+	(1 + BUF_U32_LEN + sizeof(CONN_KEEPALIVE) + 1)
 /* Bytes taken from the transport at a time. */
 #define CONN_READ_MAX	16384
 /* Our DISCONNECT: message number, reason and two empty strings. */
@@ -329,6 +333,10 @@ static int read_in(struct conn *c)
 		return -ECONNRESET;
 	if (n < 0)
 		return n;
+	/* Heard from: the next keepalive is an interval away. */
+	if (c->cfg->alive_interval > 0)
+		c->alive_at = now_ms() +
+			      (uint64_t)c->cfg->alive_interval * MS_PER_SEC;
 	if (!c->v.done) {
 		err = version_feed(&c->v, data, n, &used);
 		if (err != -EAGAIN && err)
@@ -457,6 +465,7 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 		}
 		if (err)
 			return err;
+		c->alive_missed = 0;
 		if ((*pl)[0] == SSH_MSG_DISCONNECT) {
 			note_disconnect(c, *pl, *len);
 			return -ECONNRESET;
@@ -471,6 +480,14 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 		case SSH_MSG_DEBUG:
 		case SSH_MSG_UNIMPLEMENTED:
 			continue;
+		case SSH_MSG_REQUEST_SUCCESS:
+		case SSH_MSG_REQUEST_FAILURE:
+			/* Replies to our keepalives, in their order. */
+			if (c->alive_replies) {
+				c->alive_replies--;
+				continue;
+			}
+			break;
 		}
 		if (!known((*pl)[0])) {
 			err = unimplemented(c);
@@ -485,6 +502,53 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 int conn_flush(struct conn *c)
 {
 	return write_out(c);
+}
+
+static int keepalive(struct conn *c)
+{
+	struct buf b;
+	int err;
+
+	buf_init(&b, CONN_KEEPALIVE_MAX);
+	err = buf_put_u8(&b, SSH_MSG_GLOBAL_REQUEST);
+	if (!err)
+		err = buf_put_cstring(&b, CONN_KEEPALIVE);
+	if (!err)
+		err = buf_put_bool(&b, true);
+	if (!err)
+		err = packet_send(&c->p, b.data, b.len);
+	buf_free(&b);
+
+	return err;
+}
+
+int conn_alive(struct conn *c, int *timeout_ms)
+{
+	uint64_t interval = (uint64_t)c->cfg->alive_interval * MS_PER_SEC;
+	uint64_t now;
+	int err;
+
+	*timeout_ms = -1;
+	if (!interval)
+		return 0;
+	now = now_ms();
+	if (!c->alive_at)
+		c->alive_at = now + interval;
+	if (now >= c->alive_at) {
+		if (++c->alive_missed > c->cfg->alive_count_max) {
+			c->alive_lost = true;
+			return -ETIMEDOUT;
+		}
+		/* During a rekey the packet layer holds it. */
+		err = keepalive(c);
+		if (err)
+			return err;
+		c->alive_replies++;
+		c->alive_at = now + interval;
+	}
+	*timeout_ms = c->alive_at - now;
+
+	return 0;
 }
 
 int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,

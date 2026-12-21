@@ -60,6 +60,11 @@ struct conn {
 	uint32_t disconnect_code;
 	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
 	uint64_t deadline;		/* in ms, 0 for none */
+	/* ServerAliveInterval: when the next keepalive is due, in ms. */
+	uint64_t alive_at;
+	int alive_missed;
+	unsigned int alive_replies;	/* replies still to come */
+	bool alive_lost;		/* too many went unanswered */
 };
 
 /*
@@ -88,6 +93,16 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len);
 
 /* Send what waits, as much as the transport takes now. */
 int conn_flush(struct conn *c);
+
+/*
+ * Keepalives, as OpenSSH sends them for ServerAliveInterval: once an
+ * interval has gone with nothing from the server, a keepalive@openssh.com
+ * global request that wants a reply. Any message from the server counts
+ * as an answer. Past ServerAliveCountMax unanswered, -ETIMEDOUT, with
+ * alive_lost set. @timeout_ms is how long to wait before the next call,
+ * -1 for ever.
+ */
+int conn_alive(struct conn *c, int *timeout_ms);
 
 /*
  * Send what waits, then wait at most @timeout_ms, or for ever if -1,
