@@ -303,7 +303,7 @@ static void srv_recv_init(struct server *s, const struct version *v,
 	srv_send(s, &newkeys, 1);
 	CHECK_EQ(kex_new_aead(&send, s->algs.cipher_s2c, false, key,
 			      sizeof(key), s->h, s->sid), 0);
-	packet_set_send_key(&s->p, send);
+	CHECK_EQ(packet_set_send_key(&s->p, send), 0);
 	crypto_aead_free(s->recv_next);
 	CHECK_EQ(kex_new_aead(&s->recv_next, s->algs.cipher_c2s, true, key,
 			      sizeof(key), s->h, s->sid), 0);

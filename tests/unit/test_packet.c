@@ -339,7 +339,7 @@ static void pair(struct packet *a, struct packet *b, int alg,
 	after_kex_init(b);
 	if (alg < 0)
 		return;
-	packet_set_send_key(a, aead(alg, seed));
+	CHECK_EQ(packet_set_send_key(a, aead(alg, seed)), 0);
 	packet_set_recv_key(b, aead(alg, seed));
 }
 
@@ -395,7 +395,7 @@ TEST(aead_round_trip)
 			CHECK_EQ(packet_send(&a, payload, 5), 0);
 			carry(&a, &b, chunks[c]);
 			CHECK_EQ(packet_next(&b, &pl, &len), 0);
-			packet_set_send_key(&a, aead(algs[i], 7));
+			CHECK_EQ(packet_set_send_key(&a, aead(algs[i], 7)), 0);
 			packet_set_recv_key(&b, aead(algs[i], 7));
 			for (size_t n = 0; n < ARRAY_SIZE(sizes); n++) {
 				size_t rounds = 0;
@@ -415,7 +415,7 @@ TEST(aead_round_trip)
 			CHECK_EQ(a.send_seq, ARRAY_SIZE(sizes) + 1);
 
 			/* New keys replace the old, as on rekeying. */
-			packet_set_send_key(&a, aead(algs[i], 8));
+			CHECK_EQ(packet_set_send_key(&a, aead(algs[i], 8)), 0);
 			packet_set_recv_key(&b, aead(algs[i], 8));
 			CHECK_EQ(packet_send(&a, payload, 100), 0);
 			carry(&a, &b, PACKET_OUT_MAX);
@@ -651,6 +651,8 @@ static int strict_recv_as(struct packet *b, bool server,
 	b->server = server;
 	for (size_t i = 0; i < n && !ret; i++) {
 		CHECK_EQ(send_msg(&a, types[i]), 0);
+		/* Past every rule: it holds nothing back. */
+		a.holding = false;
 		carry(&a, b, PACKET_OUT_MAX);
 		ret = packet_next(b, &pl, &len);
 		if (!ret)
@@ -913,7 +915,7 @@ static void sealed_after_kex(struct packet *a, struct packet *b,
 			b->recv_seq++;
 		CHECK_EQ(packet_next(b, &pl, &len), 0);
 	}
-	packet_set_send_key(a, aead(alg, 9));
+	CHECK_EQ(packet_set_send_key(a, aead(alg, 9)), 0);
 	packet_set_recv_key(b, aead(alg, 9));
 }
 
@@ -970,6 +972,113 @@ TEST(terrapin)
 	}
 }
 
+/* The type of each message @b has, in order, which must be @n. */
+static void expect_types(struct packet *b, const uint8_t *types, size_t n)
+{
+	const uint8_t *pl;
+	size_t len;
+
+	for (size_t i = 0; i < n; i++) {
+		CHECK_EQ(packet_next(b, &pl, &len), 0);
+		CHECK_EQ(pl[0], types[i]);
+	}
+	CHECK_EQ(packet_next(b, &pl, &len), -EAGAIN);
+}
+
+#define EXPECT_TYPES(b, ...)						\
+	expect_types(b, (const uint8_t[]){ __VA_ARGS__ },		\
+		     sizeof((const uint8_t[]){ __VA_ARGS__ }))
+
+/*
+ * From a KEXINIT renewing keys until the new send key, only messages
+ * of the transport and the exchange go (RFC 4253 section 7.1); others
+ * wait, and go in their order under the new key.
+ */
+TEST(rekey_holds)
+{
+	static const uint8_t held[] = {
+		SSH_MSG_SERVICE_REQUEST, SSH_MSG_SERVICE_ACCEPT,
+		SSH_MSG_USERAUTH_REQUEST, SSH_MSG_GLOBAL_REQUEST,
+		SSH_MSG_CHANNEL_DATA,
+	};
+	static const uint8_t one = SSH_MSG_REQUEST_FAILURE;
+	uint8_t big[PACKET_HELD_MAX / 4];
+	struct packet a, b;
+	const uint8_t *data;
+	size_t len, before;
+
+	for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
+		pair(&a, &b, algs[i], 10);
+		CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
+		packet_out(&a, &data, &before);
+		for (size_t j = 0; j < ARRAY_SIZE(held); j++)
+			CHECK_EQ(send_msg(&a, held[j]), 0);
+		packet_out(&a, &data, &len);
+		CHECK_EQ(len, before);
+		CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
+		CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_INIT), 0);
+		CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
+		/* After NEWKEYS, before the key: held too. */
+		CHECK_EQ(send_msg(&a, SSH_MSG_CHANNEL_EOF), 0);
+		carry(&a, &b, PACKET_OUT_MAX);
+		EXPECT_TYPES(&b, SSH_MSG_KEXINIT, SSH_MSG_IGNORE,
+			     SSH_MSG_KEX_HYBRID_INIT, SSH_MSG_NEWKEYS);
+		CHECK_EQ(packet_set_send_key(&a, aead(algs[i], 11)), 0);
+		packet_set_recv_key(&b, aead(algs[i], 11));
+		CHECK_EQ(send_msg(&a, SSH_MSG_CHANNEL_CLOSE), 0);
+		carry(&a, &b, PACKET_OUT_MAX);
+		EXPECT_TYPES(&b, SSH_MSG_SERVICE_REQUEST,
+			     SSH_MSG_SERVICE_ACCEPT, SSH_MSG_USERAUTH_REQUEST,
+			     SSH_MSG_GLOBAL_REQUEST, SSH_MSG_CHANNEL_DATA,
+			     SSH_MSG_CHANNEL_EOF, SSH_MSG_CHANNEL_CLOSE);
+
+		/* Again: what went is not sent twice; one byte is held too. */
+		CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
+		CHECK_EQ(packet_send(&a, &one, 1), 0);
+		CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
+		carry(&a, &b, PACKET_OUT_MAX);
+		EXPECT_TYPES(&b, SSH_MSG_KEXINIT, SSH_MSG_NEWKEYS);
+		CHECK_EQ(packet_set_send_key(&a, aead(algs[i], 12)), 0);
+		packet_set_recv_key(&b, aead(algs[i], 12));
+		carry(&a, &b, PACKET_OUT_MAX);
+		EXPECT_TYPES(&b, SSH_MSG_REQUEST_FAILURE);
+		packet_free(&a);
+		packet_free(&b);
+	}
+
+	/* At most PACKET_HELD_MAX is held; past it, the layer ends. */
+	after_kex_init(&a);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
+	fill(big, sizeof(big), 1);
+	for (int i = 0; i < 3; i++)
+		CHECK_EQ(packet_send(&a, big, sizeof(big)), 0);
+	CHECK_EQ(packet_send(&a, big, sizeof(big)), -ENOSPC);
+	CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), -ENOSPC);
+	packet_free(&a);
+
+	/* A full queue of the smallest messages, sealed, fits the bound. */
+	for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
+		pair(&a, &b, algs[i], 13);
+		CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
+		CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
+		packet_out(&a, &data, &before);
+		while (!a.err && a.held.len + BUF_U32_LEN + 1 <= a.held.max)
+			CHECK_EQ(packet_send(&a, &one, 1), 0);
+		CHECK_EQ(packet_set_send_key(&a, aead(algs[i], 14)), 0);
+		packet_out(&a, &data, &len);
+		CHECK(len - before <= PACKET_HELD_SENT_MAX);
+		packet_free(&a);
+		packet_free(&b);
+	}
+
+	/* The first exchange holds nothing: its rules refuse instead. */
+	packet_init(&a);
+	CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
+	CHECK_EQ(send_msg(&a, SSH_MSG_CHANNEL_DATA), -EINVAL);
+	CHECK(!a.held.len);
+	packet_free(&a);
+}
+
 int main(void)
 {
 	if (crypto_init())
@@ -992,6 +1101,7 @@ int main(void)
 	RUN(byte_count);
 	RUN(no_wrap);
 	RUN(terrapin);
+	RUN(rekey_holds);
 
 	return test_result();
 }

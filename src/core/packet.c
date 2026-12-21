@@ -10,7 +10,7 @@
 
 /* Without a cipher, whole packets are a multiple of 8 bytes. */
 #define PLAIN_BLOCK	8
-#define PADDING_MIN	4
+#define PADDING_MIN	PACKET_PADDING_MIN
 
 /* uint32 packet_length, byte padding_length, payload, padding. */
 #define PACKET_LENGTH_LEN	BUF_U32_LEN
@@ -33,12 +33,14 @@ void packet_init(struct packet *p)
 	memset(p, 0, sizeof(*p));
 	buf_init(&p->in, PACKET_IN_MAX);
 	buf_init(&p->out, PACKET_OUT_MAX);
+	buf_init(&p->held, PACKET_HELD_MAX);
 }
 
 void packet_free(struct packet *p)
 {
 	buf_free(&p->in);
 	buf_free(&p->out);
+	buf_free(&p->held);
 	crypto_aead_free(p->recv_aead);
 	crypto_aead_free(p->send_aead);
 	p->recv_aead = NULL;
@@ -50,11 +52,40 @@ static size_t block_of(const struct crypto_aead *aead)
 	return aead ? crypto_aead_block_len(crypto_aead_get_alg(aead)) : 0;
 }
 
-void packet_set_send_key(struct packet *p, struct crypto_aead *aead)
+static int packet_fail(struct packet *p, int err)
+{
+	p->err = err;
+
+	return err;
+}
+
+/* The messages held while keys were renewed, in their order. */
+static int release(struct packet *p)
+{
+	const uint8_t *pl;
+	size_t len;
+	struct rd r;
+	int err = 0;
+
+	rd_init(&r, p->held.data, p->held.len);
+	while (!err && rd_left(&r)) {
+		err = rd_string(&r, &pl, &len);
+		if (!err)
+			err = packet_send(p, pl, len);
+	}
+	buf_reset(&p->held);
+
+	return err ? packet_fail(p, err) : 0;
+}
+
+int packet_set_send_key(struct packet *p, struct crypto_aead *aead)
 {
 	crypto_aead_free(p->send_aead);
 	p->send_aead = aead;
 	p->send_block = block_of(aead);
+	p->holding = false;
+
+	return p->held.len ? release(p) : 0;
 }
 
 void packet_set_recv_key(struct packet *p, struct crypto_aead *aead)
@@ -62,13 +93,6 @@ void packet_set_recv_key(struct packet *p, struct crypto_aead *aead)
 	crypto_aead_free(p->recv_aead);
 	p->recv_aead = aead;
 	p->recv_block = block_of(aead);
-}
-
-static int packet_fail(struct packet *p, int err)
-{
-	p->err = err;
-
-	return err;
 }
 
 /*
@@ -267,6 +291,29 @@ static bool kex_send_ok(const struct packet *p, uint8_t type)
 	       type == SSH_MSG_NEWKEYS || type == SSH_MSG_DISCONNECT;
 }
 
+/*
+ * What may go while keys are renewed (RFC 4253 section 7.1): the
+ * transport's messages but the service ones, and the exchange's.
+ */
+static bool rekey_send_ok(uint8_t type)
+{
+	return type < SSH_MSG_USERAUTH_REQUEST &&
+	       type != SSH_MSG_SERVICE_REQUEST &&
+	       type != SSH_MSG_SERVICE_ACCEPT;
+}
+
+/*
+ * Keep a message to send once the new send key is set. A full queue
+ * cannot drain before then, so it ends the layer.
+ */
+static int hold(struct packet *p, const uint8_t *payload, size_t len)
+{
+	if (BUF_U32_LEN + len > p->held.max - p->held.len)
+		return packet_fail(p, -ENOSPC);
+
+	return buf_put_string(&p->held, payload, len);
+}
+
 int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 {
 	size_t block = p->send_aead ? p->send_block : PLAIN_BLOCK;
@@ -283,6 +330,8 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 		return -EINVAL;
 	if (!p->send_kex_done && !kex_send_ok(p, payload[0]))
 		return -EINVAL;
+	if (p->holding && !rekey_send_ok(payload[0]))
+		return hold(p, payload, len);
 	if (p->send_seq == UINT32_MAX && payload[0] != SSH_MSG_NEWKEYS)
 		return -EOVERFLOW;
 	pad = block - counted % block;
@@ -312,6 +361,8 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 		p->out.len -= total;
 		return packet_fail(p, err);
 	}
+	if (payload[0] == SSH_MSG_KEXINIT && p->send_kex_done)
+		p->holding = true;
 	if (payload[0] == SSH_MSG_NEWKEYS) {
 		p->send_kex_done = true;
 		p->send_seq = 0;

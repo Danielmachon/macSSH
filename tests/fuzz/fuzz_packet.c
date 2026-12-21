@@ -17,6 +17,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/packet.h"
@@ -123,8 +124,10 @@ static void fuzz_sealed(const uint8_t *data, size_t size, size_t chunk)
 	packet_init(&b);
 	after_kex(&a);
 	after_kex(&b);
-	packet_set_send_key(&a, fixed_aead(flip & 1 ? CRYPTO_AES256_GCM :
-					   CRYPTO_CHACHA20_POLY1305));
+	/* Nothing is held: it cannot fail. */
+	if (packet_set_send_key(&a, fixed_aead(flip & 1 ? CRYPTO_AES256_GCM :
+					       CRYPTO_CHACHA20_POLY1305)))
+		abort();
 	packet_set_recv_key(&b, fixed_aead(flip & 1 ? CRYPTO_AES256_GCM :
 					   CRYPTO_CHACHA20_POLY1305));
 	while (size && n < 64) {
@@ -134,6 +137,8 @@ static void fuzz_sealed(const uint8_t *data, size_t size, size_t chunk)
 		orig[n] = data;
 		olen[n] = len;
 		assert(packet_send(&a, data, len) == 0);
+		/* A sender past every rule: a KEXINIT holds nothing back. */
+		a.holding = false;
 		n++;
 		/* Nothing is taken after it. */
 		disconnect = data[0] == SSH_MSG_DISCONNECT;

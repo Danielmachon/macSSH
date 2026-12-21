@@ -29,6 +29,11 @@
  * and ends the layer. Each NEWKEYS resets the sequence number in its
  * direction to 0, and the count of bytes under the key. A sequence
  * number never wraps: keys must be renewed first.
+ *
+ * Between a KEXINIT sent to renew keys and our NEWKEYS, only messages
+ * of the transport and the exchange may go (RFC 4253 section 7.1):
+ * others are held, as OpenSSH holds them, and sent in their order once
+ * the new send key is set: so is any sent between NEWKEYS and the key.
  */
 
 #include <stdbool.h>
@@ -47,6 +52,28 @@
 /* What may wait to be sent before packet_send() refuses more. */
 #define PACKET_OUT_MAX		(4 * PACKET_LEN_MAX)
 
+/*
+ * What a key exchange may hold back: replies the peer's messages call
+ * for, not data, which the caller holds itself while kex_busy().
+ */
+#define PACKET_HELD_MAX		(16 * 1024)
+
+/* The largest block of our ciphers, AES's, and the least padding. */
+#define PACKET_BLOCK_MAX	16
+#define PACKET_PADDING_MIN	4
+
+/* What a packet adds to its payload at most: length, padding, tag. */
+#define PACKET_OVERHEAD_MAX \
+	(BUF_U32_LEN + 1 + PACKET_BLOCK_MAX + PACKET_PADDING_MIN - 1 + \
+	 CRYPTO_AEAD_TAG_LEN)
+
+/*
+ * What the held messages take in the output once sealed, at most, as
+ * many one-byte messages: the caller keeps that free during a rekey.
+ */
+#define PACKET_HELD_SENT_MAX \
+	(PACKET_HELD_MAX / (BUF_U32_LEN + 1) * (1 + PACKET_OVERHEAD_MAX))
+
 struct packet {
 	/*
 	 * Bytes are taken from the front of each buffer, at an offset,
@@ -62,6 +89,9 @@ struct packet {
 	uint64_t recv_bytes, send_bytes;
 	/* Whether the initial key exchange is over, each way. */
 	bool recv_kex_done, send_kex_done;
+	/* From a KEXINIT renewing keys to the new send key: others wait. */
+	bool holding;
+	struct buf held;
 	/* Which of its messages have come in. */
 	unsigned int kex_seen;
 	/*
@@ -81,9 +111,11 @@ void packet_free(struct packet *p);
 
 /*
  * Seal packets with @aead from the next one sent or received on. The
- * packet layer frees it, and the one it replaces.
+ * packet layer frees it, and the one it replaces. With the send key,
+ * the messages held during the exchange are sent: an error then ends
+ * the layer.
  */
-void packet_set_send_key(struct packet *p, struct crypto_aead *aead);
+int packet_set_send_key(struct packet *p, struct crypto_aead *aead);
 void packet_set_recv_key(struct packet *p, struct crypto_aead *aead);
 
 /*
@@ -107,8 +139,10 @@ int packet_feed(struct packet *p, const uint8_t *data, size_t len);
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len);
 
 /*
- * Make a packet of the @len bytes at @payload, to be sent. -ENOBUFS if
- * too much waits to be sent already: hand that to the transport first.
+ * Make a packet of the @len bytes at @payload, to be sent, or hold it
+ * while keys are renewed. -ENOBUFS if too much waits to be sent
+ * already: hand that to the transport first. -ENOSPC, which ends the
+ * layer, if more than PACKET_HELD_MAX would be held.
  * -EINVAL for a message not allowed before our first NEWKEYS (but a
  * DISCONNECT always is), and -EOVERFLOW if the sequence number would
  * wrap.

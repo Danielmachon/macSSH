@@ -364,8 +364,10 @@ static int recv_reply(struct kex *k, const uint8_t *payload, size_t len)
 		err = packet_send(k->p, &newkeys, 1);
 	if (err)
 		goto out;
-	packet_set_send_key(k->p, send);
+	err = packet_set_send_key(k->p, send);
 	send = NULL;
+	if (err)
+		goto out;
 	k->state = KEX_NEWKEYS;
 out:
 	crypto_aead_free(send);
@@ -483,10 +485,10 @@ static int recv_init(struct kex *k, const uint8_t *payload, size_t len)
 		err = packet_send(k->p, &newkeys, 1);
 	if (err)
 		goto out;
-	packet_set_send_key(k->p, send);
+	err = packet_set_send_key(k->p, send);
 	send = NULL;
 	/* Set only in the first exchange. */
-	if (k->algs.ext_info)
+	if (!err && k->algs.ext_info)
 		err = send_ext_info(k);
 	k->state = KEX_NEWKEYS;
 out:
