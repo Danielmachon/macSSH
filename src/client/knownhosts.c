@@ -23,8 +23,6 @@
 #define KH_PORT_SEP	"]:"
 #define KH_FILE_MODE	0600
 #define KH_DIR_MODE	0700
-/* OpenSSH matches no list with a longer pattern in it (match.c). */
-#define KH_PATTERN_MAX	1022
 /* A rewrite goes through file.XXXXXX, and keeps file.old, as OpenSSH. */
 #define KH_TEMP_SUFFIX	".XXXXXX"
 #define KH_OLD_SUFFIX	".old"
@@ -150,7 +148,7 @@ enum kh_match kh_match_hosts(const char *hosts, size_t len,
 			n--;
 		}
 
-		if (n > KH_PATTERN_MAX)
+		if (n > MATCH_PATTERN_MAX)
 			return KH_NO_MATCH;
 
 		if (match_pattern(p, n, name, true)) {
