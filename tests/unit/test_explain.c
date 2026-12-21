@@ -173,7 +173,7 @@ TEST(lacks_others)
 	l.list[KEX_LIST_HOST_KEY] = "ssh-ed25519,rsa-sha2-512";
 	refuse(&l, KEX_NO_HOST_KEY);
 	has("has no post-quantum host key: macSSH needs ssh-mldsa44-ed25519");
-	has("ssh-keygen -t mldsa44-ed25519");
+	has("which OpenSSH has from 10.6 (ssh-keygen -t mldsa44-ed25519");
 	has("offers host keys: ssh-ed25519,rsa-sha2-512");
 
 	openssh_lists(&l);

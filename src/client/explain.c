@@ -137,7 +137,8 @@ static void say_lacks(const struct conn *c, enum kex_refusal why)
 				SNTRUP);
 		break;
 	case KEX_NO_HOST_KEY:
-		log_err("%s has no post-quantum host key: macSSH needs %s "
+		log_err("%s has no post-quantum host key: macSSH needs %s, "
+			"which OpenSSH has from 10.6 "
 			"(ssh-keygen -t mldsa44-ed25519 makes one)", c->name,
 			KEX_HOST_KEY_ALG);
 		show_list(c, KEX_LIST_HOST_KEY, "host keys");
