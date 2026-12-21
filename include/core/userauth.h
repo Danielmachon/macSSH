@@ -78,7 +78,8 @@ int userauth_setup(struct userauth *ua, struct packet *p,
 int userauth_start(struct userauth *ua);
 
 /*
- * Try the key @pub, once userauth_recv() has said USERAUTH_NEXT_KEY.
+ * Try the key @pub, once userauth_recv() has said USERAUTH_NEXT_KEY. If
+ * the server takes it but it will not sign, the next key is asked for.
  * -EACCES if the server takes no public keys at all, -ENOTSUP if it
  * sent a server-sig-algs without ssh-mldsa44-ed25519.
  */

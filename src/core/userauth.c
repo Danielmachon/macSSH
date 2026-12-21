@@ -197,8 +197,13 @@ static int pk_ok(struct userauth *ua, struct rd *r)
 				     sizeof(ua->session_id));
 	if (!err)
 		err = buf_put_bytes(&data, b.data, b.len);
-	if (!err)
-		err = ua->sign(ua->sign_arg, ua->pub, data.data, data.len, sig);
+	/* A key that will not sign, as an agent may refuse, is passed over. */
+	if (!err && ua->sign(ua->sign_arg, ua->pub, data.data, data.len, sig)) {
+		buf_free(&data);
+		buf_free(&b);
+		ua->state = USERAUTH_READY;
+		return USERAUTH_NEXT_KEY;
+	}
 	buf_free(&data);
 	if (!err)
 		err = kex_put_blob(&b, sig, sizeof(sig));

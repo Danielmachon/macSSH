@@ -483,13 +483,14 @@ TEST(setup_and_signing)
 	CHECK_EQ(userauth_try(&s.ua, pub_a), 0);
 	teardown(&s);
 
-	/* The signer fails: so does the login, for good. */
+	/* The signer fails, as an agent refuses: the next key is tried. */
 	to_ready(&s, "u");
 	s.sign_err = -EPERM;
 	CHECK_EQ(userauth_try(&s.ua, pub_a), 0);
-	CHECK_EQ(pk_ok(&s, KEX_HOST_KEY_ALG, pub_a), -EPERM);
-	CHECK_EQ(recv_hex(&s, "34"), -EPERM);
-	CHECK_EQ(userauth_try(&s.ua, pub_a), -EPERM);
+	CHECK_EQ(pk_ok(&s, KEX_HOST_KEY_ALG, pub_a), USERAUTH_NEXT_KEY);
+	s.sign_err = 0;
+	CHECK_EQ(userauth_try(&s.ua, pub_b), 0);
+	CHECK_EQ(pk_ok(&s, KEX_HOST_KEY_ALG, pub_b), USERAUTH_WAIT);
 	teardown(&s);
 }
 
