@@ -530,6 +530,7 @@ TEST(ext_info)
 {
 	static const uint8_t ignore[] = { SSH_MSG_IGNORE, 0, 0, 0, 0 };
 	static const uint8_t short_ext[] = { SSH_MSG_EXT_INFO, 0, 0, 0, 1 };
+	static const uint8_t none_ext[] = { SSH_MSG_EXT_INFO, 0, 0, 0, 0 };
 	struct conn c;
 
 	/* After another message it is the session's. */
@@ -554,6 +555,21 @@ TEST(ext_info)
 	CHECK_EQ(run(&c), 0);
 	CHECK(c.k.ext_info && c.k.ext_sig_algs && c.k.ext_sig_alg &&
 	      !c.k.ext_ping);
+	conn_free(&c);
+
+	/* A second replaces the first (RFC 8308 section 2.4). */
+	conn_init(&c, NULL);
+	CHECK_EQ(first_kex(&c), 0);
+	CHECK(c.k.ext_sig_algs && c.k.ext_sig_alg && c.k.ext_ping);
+	CHECK_EQ(kex_ext_info(&c.k, none_ext, sizeof(none_ext)), 0);
+	CHECK(!c.k.ext_sig_algs && !c.k.ext_sig_alg && !c.k.ext_ping);
+	CHECK_EQ(kex_ext_info(&c.k, short_ext, sizeof(short_ext)), -EBADMSG);
+	CHECK_EQ(kex_recv(&c.k, ignore, sizeof(ignore)), -EBADMSG);
+	CHECK_EQ(kex_ext_info(&c.k, none_ext, sizeof(none_ext)), -EBADMSG);
+	conn_free(&c);
+	conn_init(&c, NULL);
+	CHECK_EQ(first_kex(&c), 0);
+	CHECK_EQ(kex_ext_info(&c.k, ignore, sizeof(ignore)), -EINVAL);
 	conn_free(&c);
 	conn_init(&c, NULL);
 	c.s.ext_info = false;

@@ -515,7 +515,7 @@ static int recv_newkeys(struct kex *k)
 }
 
 /* RFC 8308 section 2.3: keep the extensions we use, skip the rest. */
-static int recv_ext_info(struct kex *k, const uint8_t *payload, size_t len)
+int kex_ext_info(struct kex *k, const uint8_t *payload, size_t len)
 {
 	const uint8_t *name, *value;
 	size_t name_len, value_len;
@@ -524,8 +524,16 @@ static int recv_ext_info(struct kex *k, const uint8_t *payload, size_t len)
 	struct rd r;
 	int err;
 
+	if (k->err)
+		return k->err;
+	/* A second one replaces the first. */
+	k->ext_sig_algs = false;
+	k->ext_sig_alg = false;
+	k->ext_ping = false;
 	rd_init(&r, payload, len);
 	err = rd_u8(&r, &type);
+	if (!err && type != SSH_MSG_EXT_INFO)
+		err = -EINVAL;
 	if (!err)
 		err = rd_u32(&r, &n);
 	for (uint32_t i = 0; i < n && !err; i++) {
@@ -580,7 +588,7 @@ int kex_recv(struct kex *k, const uint8_t *payload, size_t len)
 		 * is the client's on the server.
 		 */
 		if (ext_info_next)
-			return recv_ext_info(k, payload, len);
+			return kex_ext_info(k, payload, len);
 		break;
 	}
 	/*

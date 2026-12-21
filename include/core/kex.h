@@ -252,6 +252,13 @@ int kex_start(struct kex *k);
  */
 int kex_recv(struct kex *k, const uint8_t *payload, size_t len);
 
+/*
+ * A later EXT_INFO, which kex_recv() passes on: the server's before
+ * USERAUTH_SUCCESS. It replaces the first (RFC 8308 section 2.4). An
+ * error, as for a malformed one, ends the exchange.
+ */
+int kex_ext_info(struct kex *k, const uint8_t *payload, size_t len);
+
 /* True until our first NEWKEYS, and from our KEXINIT to our NEWKEYS. */
 bool kex_busy(const struct kex *k);
 
