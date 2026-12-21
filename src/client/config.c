@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <netdb.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -1203,6 +1204,60 @@ static bool shell_safe(const char *s, const char *also)
 	return true;
 }
 
+/*
+ * The one address @name writes, in its usual form at @out: false if it
+ * writes none. A numeric host is not looked up, so this does not block.
+ */
+static bool numeric_address(const char *name, char out[NI_MAXHOST])
+{
+	const struct addrinfo hints = {
+		.ai_family = AF_UNSPEC,
+		.ai_socktype = SOCK_STREAM,
+		.ai_flags = AI_NUMERICHOST,
+	};
+	struct addrinfo *ai;
+	bool one;
+
+	if (getaddrinfo(name, NULL, &hints, &ai))
+		return false;
+
+	one = ai && !ai->ai_next &&
+	      !getnameinfo(ai->ai_addr, ai->ai_addrlen, out, NI_MAXHOST, NULL,
+			   0, NI_NUMERICHOST);
+	freeaddrinfo(ai);
+
+	return one;
+}
+
+/*
+ * Give the host name *@name one spelling, as OpenSSH's ssh.c does: an
+ * address its usual form, unless only case tells them apart, and a name
+ * in lower case. What looks like an address but is none, such as one
+ * with a scope unknown here, stays as it is.
+ */
+static int one_spelling(char **name)
+{
+	char addr[NI_MAXHOST], *s = *name;
+
+	if (numeric_address(s, addr)) {
+		if (!strcasecmp(s, addr))
+			return 0;
+
+		free(s);
+		*name = strdup(addr);
+
+		return *name ? 0 : -ENOMEM;
+	}
+
+	if (strchr(s, '%') || strchr(s, ':'))
+		return 0;
+
+	for (; *s; s++)
+		*s = match_lower(*s);
+
+	return 0;
+}
+
 int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login)
 {
@@ -1235,6 +1290,9 @@ int config_finish(struct config *c, const char *host, const char *user,
 		err = expand(c, "HostName", &c->host_name, &t);
 	else
 		err = set_string(&c->host_name, host);
+
+	if (!err)
+		err = one_spelling(&c->host_name);
 
 	if (!err)
 		err = set_string(&c->user, login);

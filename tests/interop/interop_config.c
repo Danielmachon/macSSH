@@ -213,6 +213,20 @@ TEST(host_block)
 		"# someone 2222 a %");
 	compare(text, (const char *const[]){ "b", NULL }, "host b");
 	compare(text, (const char *const[]){ "x@a", NULL }, "user x");
+
+	/* One spelling: names in lower case, addresses in their usual form. */
+	compare(text, (const char *const[]){ "Example.COM", NULL },
+		"hostname example.com");
+	compare(text, (const char *const[]){ "FE80::1%ETH0", NULL },
+		"hostname FE80::1%ETH0");
+	compare(text, (const char *const[]){ "FE80::0001", NULL },
+		"hostname fe80::1");
+	compare(text, (const char *const[]){ "2001:DB8::A", NULL },
+		"hostname 2001:DB8::A");
+	compare(text, (const char *const[]){ "0X7F.1", NULL },
+		"hostname 127.0.0.1");
+	compare(text, (const char *const[]){ "::FFFF:1.2.3.4", NULL },
+		"hostname ::FFFF:1.2.3.4");
 }
 
 TEST(command_line)

@@ -456,6 +456,47 @@ TEST(host_name)
 	CHECK_EQ(finish(&c, "h"), -EINVAL);
 	config_free(&c);
 
+	/* One spelling, as OpenSSH: names in lower case, addresses short. */
+	static const struct {
+		const char *host, *name, *want;
+	} cases[] = {
+		{ "Example.COM", NULL, "example.com" },
+		{ "h", "MiXeD.%h.Example.org", "mixed.h.example.org" },
+		{ "Alias", "%h", "alias" },
+		{ "FE80::1%ETH0", NULL, "FE80::1%ETH0" },
+		{ "Host%X", NULL, "Host%X" },
+		{ "h", "FE80::A", "FE80::A" },
+		{ "h", "A:B", "A:B" },
+		{ "10.0.0.1", NULL, "10.0.0.1" },
+		{ "0X7F.1", NULL, "127.0.0.1" },
+		{ "010.0.0.1", NULL, "8.0.0.1" },
+		{ "FE80::0001", NULL, "fe80::1" },
+		{ "h", "0:0:0:0:0:0:0:1", "::1" },
+		{ "1.2.3.4.5", NULL, "1.2.3.4.5" },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		char opt[PATH_SIZE];
+
+		config_init(&c);
+
+		if (cases[i].name) {
+			snprintf(opt, sizeof(opt), "HostName %s",
+				 cases[i].name);
+			option(&c, opt, 0, NULL);
+		}
+
+		parse(&c, "ProxyCommand nc %h\n", "h", 0, NULL);
+		CHECK_EQ(finish(&c, cases[i].host), 0);
+		if (strcmp(c.host_name, cases[i].want))
+			fprintf(stderr, "%s: %s\n", cases[i].host, c.host_name);
+
+		CHECK(!strcmp(c.host_name, cases[i].want));
+		CHECK(!strncmp(c.proxy_command, "nc ", strlen("nc ")) &&
+		      !strcmp(c.proxy_command + strlen("nc "), cases[i].want));
+		config_free(&c);
+	}
+
 	/* An expansion that just fills what the template had. */
 	config_init(&c);
 	parse(&c, "HostName %h\n", "h", 0, NULL);
