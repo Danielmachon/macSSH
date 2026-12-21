@@ -20,6 +20,7 @@
 #include "client/conn.h"
 #include "client/explain.h"
 #include "client/knownhosts.h"
+#include "client/login.h"
 #include "client/prompt.h"
 #include "client/session.h"
 #include "crypto/crypto.h"
@@ -475,7 +476,7 @@ static int session(struct conn *c, const struct args *a)
 		.in = STDIN_FILENO, .out = STDOUT_FILENO, .err = STDERR_FILENO,
 	};
 	enum config_tty mode = a->tty ? a->tty : c->cfg->request_tty;
-	int err = session_login(c), ret;
+	int err = login_run(c), ret;
 	char *command;
 
 	/* Refusals are said as they come; the connection's errors not. */
