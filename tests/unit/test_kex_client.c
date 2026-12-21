@@ -1027,6 +1027,16 @@ TEST(rekey_due)
 	c.p.recv_bytes = KEX_REKEY_BYTES;
 	CHECK(kex_rekey_due(&c.k));
 	c.p.recv_bytes = 0;
+
+	/* A lower volume, as a test or RekeyLimit sets it. */
+	CHECK_EQ(c.k.rekey_bytes, KEX_REKEY_BYTES);
+	c.k.rekey_bytes = 1024;
+	c.p.send_bytes = 1023;
+	CHECK(!kex_rekey_due(&c.k));
+	c.p.recv_bytes = 1024;
+	CHECK(kex_rekey_due(&c.k));
+	c.p.send_bytes = 0;
+	c.p.recv_bytes = 0;
 	CHECK_EQ(kex_rekey(&c.k), 0);
 	CHECK_EQ(run(&c), 0);
 	CHECK(!kex_rekey_due(&c.k));

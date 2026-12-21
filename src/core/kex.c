@@ -43,6 +43,7 @@ void kex_setup(struct kex *k, struct packet *p, const struct version *v,
 	k->v = v;
 	k->host_key = host_key;
 	k->host_key_arg = arg;
+	k->rekey_bytes = KEX_REKEY_BYTES;
 	buf_init(&k->i_c, KEX_OWN_MAX);
 	buf_init(&k->i_s, KEX_PEER_MAX);
 }
@@ -56,6 +57,7 @@ int kex_setup_server(struct kex *k, struct packet *p,
 	k->v = v;
 	k->server = true;
 	k->sign_key = key;
+	k->rekey_bytes = KEX_REKEY_BYTES;
 	p->server = true;
 	buf_init(&k->i_c, KEX_PEER_MAX);
 	buf_init(&k->i_s, KEX_OWN_MAX);
@@ -155,8 +157,8 @@ bool kex_rekey_due(const struct kex *k)
 
 	return p->send_seq >= KEX_REKEY_PACKETS ||
 	       p->recv_seq >= KEX_REKEY_PACKETS ||
-	       p->send_bytes >= KEX_REKEY_BYTES ||
-	       p->recv_bytes >= KEX_REKEY_BYTES;
+	       p->send_bytes >= k->rekey_bytes ||
+	       p->recv_bytes >= k->rekey_bytes;
 }
 
 /*
