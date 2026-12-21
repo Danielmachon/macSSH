@@ -258,6 +258,9 @@ static int take(struct run *r, const uint8_t *pl, size_t len)
 	switch (ev) {
 	case CHANNEL_REFUSED:
 		return -ECONNREFUSED;
+	case CHANNEL_OPEN_REQUEST:
+		/* None is allowed: refused. */
+		return channel_free(ch);
 	case CHANNEL_OPENED:
 		r->start_due = true;
 		return 0;

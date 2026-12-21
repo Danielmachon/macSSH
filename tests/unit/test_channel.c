@@ -84,6 +84,12 @@ static int recv_raw(struct side *s, const uint8_t *pl, size_t len)
 		s->got_len = s->last->data_len;
 	}
 
+	/* So is what a server's open adds. */
+	if (ret == CHANNEL_OPEN_REQUEST) {
+		memcpy(s->got, s->last->open_data, s->last->open_len);
+		s->got_len = s->last->open_len;
+	}
+
 	return ret;
 }
 
@@ -557,7 +563,7 @@ TEST(opening)
 	CHECK_EQ(sent(&s, &b), -1);
 	teardown(&s);
 
-	/* The server would open one to us: refused. */
+	/* The server would open one to us, not allowed: refused. */
 	opened(&s);
 	drain(&s);
 	buf_init(&b, MSG_MAX);
@@ -613,9 +619,12 @@ TEST(malformed)
 		/* Replies to our exec. */
 		{ .hex = "63 00000000", .state = ASKED },
 		{ .hex = "64 00000000", .state = ASKED },
-		/* From the server: refused once kind and sender are read. */
+		/*
+		 * From the server: refused once its four fields are read;
+		 * what follows them is its kind's.
+		 */
 		{ .hex = "5a 00000003 783131 00000005 000003e8 000003e8",
-		  .state = OPEN, .read = 12 },
+		  .state = OPEN, .read = 20 },
 	};
 
 	for (size_t m = 0; m < ARRAY_SIZE(msgs); m++) {
@@ -919,8 +928,245 @@ TEST(dropped)
 	teardown(&s);
 }
 
+/* The server's open of @kind, for its channel @sender, with @extra. */
+static int server_open(struct side *s, const char *kind, uint32_t sender,
+		       uint32_t max, const char *extra)
+{
+	struct buf b;
+
+	buf_init(&b, MSG_MAX);
+	CHECK_EQ(buf_put_u8(&b, SSH_MSG_CHANNEL_OPEN), 0);
+	CHECK_EQ(buf_put_cstring(&b, kind), 0);
+	CHECK_EQ(buf_put_u32(&b, sender), 0);
+	CHECK_EQ(buf_put_u32(&b, PEER_WINDOW), 0);
+	CHECK_EQ(buf_put_u32(&b, max), 0);
+	CHECK_EQ(buf_put_bytes(&b, extra, strlen(extra)), 0);
+
+	return recv_buf(s, &b);
+}
+
+/* The refusal sent for the server's channel @sender: its reason. */
+static uint32_t refusal(struct side *s, uint32_t sender, const char *text)
+{
+	uint32_t v, reason = 0;
+	struct buf b;
+	struct rd r;
+
+	CHECK_EQ(sent(s, &b), SSH_MSG_CHANNEL_OPEN_FAILURE);
+	rd_init(&r, b.data + 1, b.len - 1);
+	CHECK(!rd_u32(&r, &v) && v == sender);
+	CHECK(!rd_u32(&r, &reason));
+	CHECK(string_is(&r, text));
+	CHECK(string_is(&r, ""));
+	CHECK_EQ(rd_end(&r), 0);
+	buf_free(&b);
+
+	return reason;
+}
+
+/* Opens by the server: only of kinds allowed, answered now or later. */
+TEST(server_opens)
+{
+	static const char *const known[] = {
+		"session", "x11", "forwarded-tcpip", "direct-tcpip",
+		"auth-agent@openssh.com", "agent-connect",
+		"forwarded-streamlocal@openssh.com",
+		"direct-streamlocal@openssh.com", "tun@openssh.com",
+	};
+	struct channel *a, *c, *d;
+	struct side s;
+	struct buf b;
+	struct rd r;
+	uint32_t v;
+
+	/* Not allowed: 1 for a kind macSSH knows, 3 for another. */
+	setup(&s);
+	CHECK_EQ(server_open(&s, "x11", 5, 10, ""), CHANNEL_WAIT);
+	CHECK(!s.last);
+	CHECK_EQ(refusal(&s, 5, ""), SSH_OPEN_ADMINISTRATIVELY_PROHIBITED);
+	CHECK_EQ(server_open(&s, "session", 6, 10, ""), CHANNEL_WAIT);
+	CHECK_EQ(refusal(&s, 6, ""), SSH_OPEN_ADMINISTRATIVELY_PROHIBITED);
+	CHECK_EQ(server_open(&s, "direct-tcpip", 7, 10, "\x00"), CHANNEL_WAIT);
+	CHECK_EQ(refusal(&s, 7, ""), SSH_OPEN_ADMINISTRATIVELY_PROHIBITED);
+	CHECK_EQ(server_open(&s, "x12", 8, 10, ""), CHANNEL_WAIT);
+	CHECK_EQ(refusal(&s, 8, ""), SSH_OPEN_UNKNOWN_CHANNEL_TYPE);
+
+	/* Every kind macSSH knows. */
+	for (size_t i = 0; i < ARRAY_SIZE(known); i++) {
+		CHECK_EQ(server_open(&s, known[i], 20 + i, 10, ""),
+			 CHANNEL_WAIT);
+		CHECK_EQ(refusal(&s, 20 + i, ""),
+			 SSH_OPEN_ADMINISTRATIVELY_PROHIBITED);
+	}
+
+	CHECK_EQ(server_open(&s, "", 9, 10, ""), CHANNEL_WAIT);
+	CHECK_EQ(refusal(&s, 9, ""), SSH_OPEN_UNKNOWN_CHANNEL_TYPE);
+	CHECK_EQ(s.t.n, 0);
+
+	/* Allowed: an event with the new channel, taken now. */
+	CHECK_EQ(channels_allow(&s.t, "forwarded-tcpip", true), 0);
+	CHECK_EQ(channels_allow(&s.t, "forwarded-tcpip", true), 0);
+	CHECK_EQ(s.t.n_allowed, 1);
+	CHECK_EQ(server_open(&s, "forwarded-tcpip", 11, 33, "addr"),
+		 CHANNEL_OPEN_REQUEST);
+	a = s.last;
+	CHECK(a && a->state == CHANNEL_ASKED);
+	CHECK(!strcmp(a->kind, "forwarded-tcpip"));
+	CHECK_EQ(a->peer_id, 11);
+	CHECK_EQ(a->send_window, PEER_WINDOW);
+	CHECK_EQ(a->send_max, 33);
+	CHECK_EQ(a->open_len, 4);
+	CHECK(s.got_len == 4 && !memcmp(s.got, "addr", 4));
+	CHECK_EQ(channel_room(a), 0);
+	CHECK_EQ(channel_send(a, "x", 1), -EINVAL);
+	CHECK_EQ(sent(&s, &b), -1);
+
+	/* Nothing may come for it before our answer. */
+	CHECK_EQ(channel_accept(a), 0);
+	CHECK_EQ(a->state, CHANNEL_OPEN);
+	CHECK(!a->open_data);
+	CHECK_EQ(sent(&s, &b), SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
+	rd_init(&r, b.data + 1, b.len - 1);
+	CHECK(!rd_u32(&r, &v) && v == 11);
+	CHECK(!rd_u32(&r, &v) && v == a->id);
+	CHECK(!rd_u32(&r, &v) && v == CHANNEL_WINDOW);
+	CHECK(!rd_u32(&r, &v) && v == CHANNEL_PACKET);
+	CHECK_EQ(rd_end(&r), 0);
+	buf_free(&b);
+	CHECK_EQ(channel_accept(a), -EINVAL);
+	CHECK_EQ(channel_refuse(a, 1, ""), -EINVAL);
+	CHECK_EQ(channel_room(a), 33);
+	msg_to(&b, SSH_MSG_CHANNEL_DATA, a->id);
+	CHECK_EQ(buf_put_string(&b, "hi", 2), 0);
+	CHECK_EQ(recv_buf(&s, &b), CHANNEL_DATA);
+	CHECK(s.last == a);
+
+	/* Two more, answered later, the second first. */
+	CHECK_EQ(server_open(&s, "forwarded-tcpip", 12, 10, ""),
+		 CHANNEL_OPEN_REQUEST);
+	c = s.last;
+	CHECK_EQ(server_open(&s, "forwarded-tcpip", 13, 10, ""),
+		 CHANNEL_OPEN_REQUEST);
+	d = s.last;
+	CHECK_EQ(s.t.n, 3);
+	CHECK_EQ(recv_simple_to(&s, SSH_MSG_CHANNEL_SUCCESS, c->id), -EPROTO);
+	teardown(&s);
+
+	/* Nothing may come for one before our answer: data, adjust, CLOSE. */
+	for (int m = 0; m < 3; m++) {
+		static const uint8_t types[] = {
+			SSH_MSG_CHANNEL_DATA, SSH_MSG_CHANNEL_WINDOW_ADJUST,
+			SSH_MSG_CHANNEL_CLOSE,
+		};
+
+		setup(&s);
+		CHECK_EQ(channels_allow(&s.t, "x11", true), 0);
+		CHECK_EQ(server_open(&s, "x11", 12, 10, ""),
+			 CHANNEL_OPEN_REQUEST);
+		msg_to(&b, types[m], s.last->id);
+
+		if (types[m] == SSH_MSG_CHANNEL_DATA)
+			CHECK_EQ(buf_put_string(&b, "x", 1), 0);
+
+		if (types[m] == SSH_MSG_CHANNEL_WINDOW_ADJUST)
+			CHECK_EQ(buf_put_u32(&b, 1), 0);
+
+		CHECK_EQ(recv_buf(&s, &b), -EPROTO);
+		teardown(&s);
+	}
+
+	setup(&s);
+	CHECK_EQ(channels_allow(&s.t, "x11", true), 0);
+	CHECK_EQ(server_open(&s, "x11", 12, 10, ""), CHANNEL_OPEN_REQUEST);
+	c = s.last;
+	CHECK_EQ(server_open(&s, "x11", 13, 10, ""), CHANNEL_OPEN_REQUEST);
+	d = s.last;
+	CHECK_EQ(channel_refuse(d, SSH_OPEN_CONNECT_FAILED, "no display"), 0);
+	CHECK_EQ(refusal(&s, 13, "no display"), SSH_OPEN_CONNECT_FAILED);
+	CHECK_EQ(s.t.n, 1);
+	CHECK_EQ(channel_accept(c), 0);
+	drain(&s);
+
+	/* Freed unanswered: refused. */
+	CHECK_EQ(server_open(&s, "x11", 14, 10, ""), CHANNEL_OPEN_REQUEST);
+	CHECK_EQ(channel_free(s.last), 0);
+	CHECK_EQ(refusal(&s, 14, ""), SSH_OPEN_ADMINISTRATIVELY_PROHIBITED);
+	CHECK_EQ(s.t.n, 1);
+
+	/* No longer allowed: refused again. */
+	CHECK_EQ(channels_allow(&s.t, "x11", false), 0);
+	CHECK_EQ(channels_allow(&s.t, "x11", false), 0);
+	CHECK_EQ(s.t.n_allowed, 0);
+	CHECK_EQ(server_open(&s, "x11", 15, 10, ""), CHANNEL_WAIT);
+	CHECK_EQ(refusal(&s, 15, ""), SSH_OPEN_ADMINISTRATIVELY_PROHIBITED);
+
+	/* One that can carry nothing ends it. */
+	CHECK_EQ(channels_allow(&s.t, "x11", true), 0);
+	CHECK_EQ(server_open(&s, "x11", 16, 0, ""), -EBADMSG);
+	teardown(&s);
+
+	/* The table full: a shortage. */
+	setup(&s);
+	CHECK_EQ(channels_allow(&s.t, "x11", true), 0);
+
+	for (size_t i = 0; i < CHANNELS_MAX; i++) {
+		CHECK_EQ(server_open(&s, "x11", i, 10, ""),
+			 CHANNEL_OPEN_REQUEST);
+		CHECK_EQ(channel_accept(s.last), 0);
+		drain(&s);
+	}
+
+	CHECK_EQ(server_open(&s, "x11", 9999, 10, ""), CHANNEL_WAIT);
+	CHECK_EQ(refusal(&s, 9999, ""), SSH_OPEN_RESOURCE_SHORTAGE);
+	CHECK_EQ(channel_open_session(&s.t, &c), -EMFILE);
+	CHECK_EQ(s.t.err, 0);
+	teardown(&s);
+
+	/* At most CHANNELS_KINDS_MAX kinds, of names that can be kinds. */
+	setup(&s);
+
+	for (int i = 0; i < CHANNELS_KINDS_MAX; i++) {
+		char kind[] = "k0";
+
+		kind[1] += i;
+		CHECK_EQ(channels_allow(&s.t, kind, true), 0);
+	}
+
+	CHECK_EQ(channels_allow(&s.t, "more", true), -ENOSPC);
+	CHECK_EQ(channels_allow(&s.t, "k0", true), 0);
+	CHECK_EQ(channels_allow(&s.t, "k3", false), 0);
+	CHECK_EQ(channels_allow(&s.t, "more", true), 0);
+	CHECK_EQ(server_open(&s, "k3", 1, 10, ""), CHANNEL_WAIT);
+	CHECK_EQ(refusal(&s, 1, ""), SSH_OPEN_UNKNOWN_CHANNEL_TYPE);
+	CHECK_EQ(server_open(&s, "k7", 2, 10, ""), CHANNEL_OPEN_REQUEST);
+	CHECK_EQ(server_open(&s, "more", 3, 10, ""), CHANNEL_OPEN_REQUEST);
+	CHECK_EQ(channels_allow(&s.t, "", true), -EINVAL);
+	{
+		char name[SSH_NAME_MAX + 2];
+
+		memset(name, 'k', sizeof(name) - 1);
+		name[sizeof(name) - 1] = '\0';
+		CHECK_EQ(channels_allow(&s.t, name, true), -EINVAL);
+	}
+
+	/* Taking out the last one, and then the only one. */
+	CHECK_EQ(channels_allow(&s.t, "more", false), 0);
+	CHECK_EQ(s.t.n_allowed, CHANNELS_KINDS_MAX - 1);
+	CHECK(!strcmp(s.t.allowed[3], "k7"));
+	CHECK(!strcmp(s.t.allowed[CHANNELS_KINDS_MAX - 2], "k6"));
+	teardown(&s);
+	setup(&s);
+	CHECK_EQ(channels_allow(&s.t, "x11", true), 0);
+	CHECK_EQ(channels_allow(&s.t, "x11", false), 0);
+	CHECK_EQ(s.t.n_allowed, 0);
+	CHECK_EQ(server_open(&s, "x11", 1, 10, ""), CHANNEL_WAIT);
+	CHECK_EQ(refusal(&s, 1, ""), SSH_OPEN_ADMINISTRATIVELY_PROHIBITED);
+	teardown(&s);
+}
+
 int main(void)
 {
+	RUN(server_opens);
 	RUN(table);
 	RUN(reuse);
 	RUN(full);

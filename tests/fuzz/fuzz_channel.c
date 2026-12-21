@@ -2,7 +2,8 @@
 /*
  * A table of channels fed a run of server messages, each two bytes of
  * length and that many bytes, once it has asked to open three: a
- * session, a direct-tcpip and one more. Data that comes is taken at
+ * session, a direct-tcpip and one more; the server may open x11
+ * channels, taken if their number is odd. Data that comes is taken at
  * once, some is sent back while there is room, and a channel closed by
  * both sides or refused is freed and another opened. Nothing may crash
  * or leak, the windows must hold, every event must name a channel in
@@ -44,6 +45,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	p.send_kex_done = true;
 	p.recv_kex_done = true;
 	channels_init(&t, &p);
+	assert(channels_allow(&t, "x11", true) == 0);
 	assert(channel_open_session(&t, &ch) == 0);
 	assert(channel_open_direct_tcpip(&t, "h", 1, "127.0.0.1", 2,
 					 &ch) == 0);
@@ -70,6 +72,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 		if (ret == CHANNEL_DATA || ret == CHANNEL_STDERR)
 			assert(channel_consumed(ch, ch->data_len) == 0);
+
+		if (ret == CHANNEL_OPEN_REQUEST) {
+			assert(ch->state == CHANNEL_ASKED);
+			assert(ch->open_data + ch->open_len <= msg + n);
+
+			if (ch->peer_id & 1)
+				assert(channel_accept(ch) == 0);
+			else
+				assert(channel_refuse(ch, 2, "") == 0);
+		}
 
 		if (ret == CHANNEL_OPENED && channel_room(ch))
 			assert(channel_send(ch, out, 1) == 0);

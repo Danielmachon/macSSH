@@ -16,6 +16,11 @@
  * error, in what the server sends or in sending, ends the table: every
  * later call returns the same error. So the caller sends data only while
  * the packet layer's output has room for it.
+ *
+ * The server may open channels only of the kinds the caller allows:
+ * others are refused at once, as administratively prohibited if
+ * macSSH knows the kind, else as unknown (section 5.1). One of a kind
+ * allowed comes as an event, to be accepted or refused, then or later.
  */
 
 #include <stdbool.h>
@@ -32,6 +37,8 @@
 #define CHANNEL_TEXT_MAX	256
 /* Most channels at once, being opened, open or being closed. */
 #define CHANNELS_MAX		1024
+/* Most kinds of channel the server may be allowed to open. */
+#define CHANNELS_KINDS_MAX	8
 
 /* A terminal's size in characters, and in pixels, 0 if not known. */
 struct channel_winsize {
@@ -42,6 +49,7 @@ enum channel_event {
 	CHANNEL_WAIT,
 	CHANNEL_OPENED,		/* ours, confirmed */
 	CHANNEL_REFUSED,	/* ours, refused: open_failure and text */
+	CHANNEL_OPEN_REQUEST,	/* the server's, of a kind allowed */
 	CHANNEL_DATA,		/* data, data_len: for stdout */
 	CHANNEL_STDERR,		/* the same, for stderr */
 	CHANNEL_EOF,		/* no more data comes */
@@ -53,6 +61,7 @@ enum channel_event {
 
 enum channel_state {
 	CHANNEL_OPENING,
+	CHANNEL_ASKED,		/* the server's open, not answered yet */
 	CHANNEL_OPEN,
 	CHANNEL_DONE,		/* refused, or closed by both sides */
 };
@@ -84,6 +93,12 @@ struct channel {
 	/* Why the server would not open it. */
 	uint32_t open_failure;
 	char text[CHANNEL_TEXT_MAX + 1];
+	/*
+	 * The server's open: what its kind adds to the fields every open
+	 * has, during the CHANNEL_OPEN_REQUEST event only.
+	 */
+	const uint8_t *open_data;
+	size_t open_len;
 	/* The client's: who takes its events. */
 	void *owner;
 };
@@ -92,6 +107,9 @@ struct channels {
 	struct packet *p;
 	struct channel *slot[CHANNELS_MAX];
 	size_t n;			/* slots in use */
+	/* The kinds the server may open. */
+	char allowed[CHANNELS_KINDS_MAX][SSH_NAME_MAX + 1];
+	size_t n_allowed;
 	int err;
 };
 
@@ -107,6 +125,12 @@ void channels_free(struct channels *t);
  */
 int channels_recv(struct channels *t, const uint8_t *pl, size_t len,
 		  struct channel **ch);
+
+/*
+ * Let the server open channels of @kind, or no longer. -ENOSPC if
+ * CHANNELS_KINDS_MAX kinds are allowed already.
+ */
+int channels_allow(struct channels *t, const char *kind, bool allow);
 
 /* The channel in use at *@i or after, and *@i past it; NULL at the end. */
 struct channel *channels_next(const struct channels *t, size_t *i);
@@ -129,9 +153,18 @@ int channel_open_direct_tcpip(struct channels *t, const char *host,
 			      uint32_t orig_port, struct channel **ch);
 
 /*
+ * Answer the server's open of @ch, in CHANNEL_ASKED: take it, with our
+ * window and packet size, or refuse it for @reason (RFC 4250 section
+ * 4.3) with @text, which frees @ch.
+ */
+int channel_accept(struct channel *ch);
+int channel_refuse(struct channel *ch, uint32_t reason, const char *text);
+
+/*
  * The caller is done with @ch. Once refused or closed by both sides it
- * is freed at once; otherwise it is closed, and freed when the server's
- * CLOSE comes, its events dropped until then.
+ * is freed at once, and the server's open not yet answered is refused;
+ * otherwise it is closed, and freed when the server's CLOSE comes, its
+ * events dropped until then.
  */
 int channel_free(struct channel *ch);
 
