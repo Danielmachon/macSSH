@@ -13,7 +13,7 @@
 # make checkpatch      run the kernel's checkpatch.pl on master..HEAD
 # make V=1             show the full commands
 
-VERSION := 0.0-dev
+VERSION := 0.1
 
 SAN	?= 0
 WERROR	?= 1
