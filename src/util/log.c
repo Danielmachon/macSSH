@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "util/log.h"
+#include "util/logsys.h"
 #include "util/mem.h"
 
 /* A log file of -E, if it is new: as OpenSSH makes it. */
@@ -17,6 +18,10 @@
 #define LOG_LINE_MAX	1024
 #define LOG_CUT		"..."
 #define LOG_PROGRAM	"macssh: "
+/* Room for the longest of log_prefix. */
+#define LOG_PREFIX_MAX	sizeof("warning: ")
+/* What the system log names us. */
+#define LOG_IDENT	"macssh"
 
 /* UTF-8: a continuation byte is 10xxxxxx, with 6 bits of the value. */
 #define UTF8_CONT_MASK	0xc0
@@ -65,6 +70,7 @@ static enum log_level log_level = LOG_INFO;
 static bool log_utf8;
 /* Where messages go instead of stderr; -1 for stderr. */
 static int log_fd = -1;
+static bool log_syslog;
 
 static const char *const log_prefix[] = {
 	[LOG_ERR]	= "error: ",
@@ -75,6 +81,17 @@ static const char *const log_prefix[] = {
 	[LOG_DEBUG]	= "debug1: ",
 	[LOG_DEBUG2]	= "debug2: ",
 	[LOG_DEBUG3]	= "debug3: ",
+};
+
+/* What the system log is told of each, as OpenSSH tells it. */
+static const enum logsys_severity log_severity[] = {
+	[LOG_ERR]	= LOGSYS_ERR,
+	[LOG_WARN]	= LOGSYS_WARNING,
+	[LOG_INFO]	= LOGSYS_INFO,
+	[LOG_VERBOSE]	= LOGSYS_INFO,
+	[LOG_DEBUG]	= LOGSYS_DEBUG,
+	[LOG_DEBUG2]	= LOGSYS_DEBUG,
+	[LOG_DEBUG3]	= LOGSYS_DEBUG,
 };
 
 void log_set_level(enum log_level level)
@@ -112,6 +129,12 @@ int log_to_file(const char *path)
 	log_fd = fd;
 
 	return 0;
+}
+
+void log_to_syslog(enum logsys_facility facility)
+{
+	logsys_open(LOG_IDENT, facility);
+	log_syslog = true;
 }
 
 /*
@@ -241,6 +264,16 @@ void log_msg(enum log_level level, const char *fmt, ...)
 	if (len >= (int)sizeof(msg)) {
 		memcpy(line + n, LOG_CUT, strlen(LOG_CUT));
 		n += strlen(LOG_CUT);
+	}
+
+	line[n] = '\0';
+
+	if (log_syslog) {
+		char text[LOG_PREFIX_MAX + sizeof(line)];
+
+		snprintf(text, sizeof(text), "%s%s", log_prefix[level], line);
+		logsys_write(log_severity[level], text);
+		return;
 	}
 
 	line[n++] = '\n';

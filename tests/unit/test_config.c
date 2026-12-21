@@ -225,6 +225,10 @@ TEST(errors)
 		{ "MACs hmac-sha2-256\n", "MACs: macSSH's" },
 		{ "HostKeyAlgorithms ssh-ed25519\n", "HostKeyAlgorithms:" },
 		{ "PubkeyAcceptedAlgorithms x\n", "PubkeyAcceptedAlgorithms:" },
+		/* A full list of names, each passed over. */
+		{ "SyslogFacility bogus\n",
+		  "SyslogFacility takes DAEMON, USER, AUTH, AUTHPRIV or LOCAL0 "
+		  "to LOCAL7, not bogus" },
 		{ "Compression yes\n",
 		  "macSSH does not compress: Compression takes no" },
 		/* Also where the line does not apply. */
@@ -958,6 +962,7 @@ TEST(dump)
 		"sendenv LC_*\n"
 		"forwardagent no\n"
 		"connecttimeout 10\n"
+		"syslogfacility USER\n"
 		"proxycommand nc real 2222\n";
 	struct config c;
 	char out[2048];

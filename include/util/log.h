@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "util/logsys.h"
+
 /* A byte that is not shown as itself is \xNN. */
 #define LOG_ESC_LEN	4
 
@@ -35,6 +37,9 @@ void log_set_utf8(bool on);
  * for stderr again. 0, or a negative errno with nothing changed.
  */
 int log_to_file(const char *path);
+
+/* From now on, send messages to the system log's @facility, as -y. */
+void log_to_syslog(enum logsys_facility facility);
 
 /*
  * Print one line to stderr; a trailing newline is added. Text is shown

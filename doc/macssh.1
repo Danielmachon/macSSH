@@ -4,7 +4,7 @@
 macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
-.RB [ \-GqtTvx ]
+.RB [ \-GqtTvxy ]
 .RB [ \-E
 .IR log_file ]
 .RB [ \-F
@@ -134,6 +134,16 @@ Print the version.
 The same as
 .BR "\-o 'ForwardX11 no'" .
 .TP
+.B \-y
+Send macssh's own messages to the system log, as
+.B "ssh \-y"
+does, at
+.BR SyslogFacility ,
+once the configuration is read; a mistake in it is still said on
+stderr.
+Not with
+.BR \-E .
+.TP
 .B \-\-probe
 Connect, check the host key and stop, asking nothing and writing
 nothing.
@@ -209,6 +219,12 @@ the default, or 0 for no limit.
 As in OpenSSH,
 .B none
 leaves the value to a later line.
+.TP
+.BI SyslogFacility " facility"
+Where
+.B \-y
+sends messages: DAEMON, USER (the default), AUTH, AUTHPRIV or LOCAL0
+to LOCAL7.
 .TP
 .BI UserKnownHostsFile " file ..."
 Default

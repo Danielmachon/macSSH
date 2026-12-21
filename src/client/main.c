@@ -36,7 +36,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:E:F:Ghl:o:p:qtTvVx"
+#define SHORT_OPTS	"+:E:F:Ghl:o:p:qtTvVxy"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -71,7 +71,7 @@ struct opt {
 
 /* What the command line asks for. */
 struct args {
-	bool help, version, selftest, probe, dump, no_x11;
+	bool help, version, selftest, probe, dump, no_x11, syslog;
 	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
 	const char *log_file;	/* -E, NULL for stderr */
@@ -86,7 +86,7 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-GqtTvx] [-E log_file] [-F file] [-l user] "
+	fprintf(f, "usage: macssh [-GqtTvxy] [-E log_file] [-F file] [-l user] "
 		"[-o option]\n"
 		"              [-p port] [--probe] [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
@@ -267,6 +267,9 @@ static int parse_opts(int argc, char **argv, struct args *a)
 				a->opts[a->n_opts++].text = NO_X11_OPT;
 
 			a->no_x11 = true;
+			break;
+		case 'y':
+			a->syslog = true;
 			break;
 		case OPT_SELFTEST:
 			a->selftest = true;
@@ -626,6 +629,10 @@ static int run(const struct args *a)
 	if (a->level < 0)
 		log_set_level(config_log_level(cfg.log_level));
 
+	/* Once SyslogFacility is known; mistakes so far were on stderr. */
+	if (a->syslog)
+		log_to_syslog(cfg.syslog_facility);
+
 	err = conn_open(&c, &cfg, &o);
 	if (!err)
 		err = conn_keyed(&c);
@@ -732,6 +739,8 @@ int main(int argc, char **argv)
 		ret = EXIT_SUCCESS;
 	} else if (a.selftest) {
 		ret = run_selftest();
+	} else if (a.log_file && a.syslog) {
+		log_err("-E and -y: the log goes to a file or to syslog");
 	} else if (a.log_file && open_log(a.log_file)) {
 		ret = EXIT_ERROR;
 	} else {

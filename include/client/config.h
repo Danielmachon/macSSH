@@ -108,6 +108,7 @@ struct config {
 	char *ignore_unknown;		/* IgnoreUnknown's patterns */
 	char *remote_command;		/* NULL for none */
 	int batch_mode;			/* never ask anything */
+	int syslog_facility;		/* an enum logsys_facility, for -y */
 	/*
 	 * What tools such as scp turn off, which macSSH does not do yet:
 	 * 0, as the only value taken but for ClearAllForwardings.

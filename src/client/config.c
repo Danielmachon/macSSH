@@ -117,6 +117,23 @@ static const struct choices control_masters = {
 	},
 };
 
+static const struct choices facilities = {
+	"DAEMON, USER, AUTH, AUTHPRIV or LOCAL0 to LOCAL7", NULL, {
+		{ "DAEMON", LOGSYS_DAEMON },
+		{ "USER", LOGSYS_USER },
+		{ "AUTH", LOGSYS_AUTH },
+		{ "AUTHPRIV", LOGSYS_AUTHPRIV },
+		{ "LOCAL0", LOGSYS_LOCAL0 },
+		{ "LOCAL1", LOGSYS_LOCAL1 },
+		{ "LOCAL2", LOGSYS_LOCAL2 },
+		{ "LOCAL3", LOGSYS_LOCAL3 },
+		{ "LOCAL4", LOGSYS_LOCAL4 },
+		{ "LOCAL5", LOGSYS_LOCAL5 },
+		{ "LOCAL6", LOGSYS_LOCAL6 },
+		{ "LOCAL7", LOGSYS_LOCAL7 },
+	},
+};
+
 static const struct choices log_levels = {
 	"QUIET, FATAL, ERROR, INFO, VERBOSE, DEBUG, DEBUG1, DEBUG2 or DEBUG3",
 	NULL, {
@@ -240,6 +257,7 @@ static const struct keyword keywords[] = {
 	       CONFIG_ALIVE_COUNT_DEFAULT),
 	NUMBER("ServerAliveInterval", alive_interval, 0, CONFIG_TIMEOUT_MAX, 0),
 	CHOICE("StrictHostKeyChecking", strict, strictness, CONFIG_STRICT_ASK),
+	CHOICE("SyslogFacility", syslog_facility, facilities, LOGSYS_USER),
 	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
 	SPECIAL("User", S_USER),
 	SPECIAL("UserKnownHostsFile", S_USER_KNOWN_HOSTS),
