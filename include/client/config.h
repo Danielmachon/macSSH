@@ -109,6 +109,7 @@ struct config {
 	char *remote_command;		/* NULL for none */
 	int batch_mode;			/* never ask anything */
 	int stdin_null;			/* -n: the session reads nothing */
+	int fork_after_auth;		/* -f; implies stdin_null */
 	/*
 	 * What tools such as scp turn off, which macSSH does not do yet:
 	 * 0, as the only value taken but for ClearAllForwardings.

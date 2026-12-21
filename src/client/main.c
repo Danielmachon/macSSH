@@ -36,7 +36,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:Ghl:no:p:qtTvVx"
+#define SHORT_OPTS	"+:F:fGhl:no:p:qtTvVx"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -45,11 +45,12 @@
 #define CONFIG_HOME	".config"
 #define CONFIG_FILE	"macssh/config"
 #define SSH_DIR		".ssh"
-/* What -x and -n stand for, each added once. */
+/* What -x, -n and -f stand for, each added once. */
 #define NO_X11_OPT	"ForwardX11 no"
 #define STDIN_NULL_OPT	"StdinNull yes"
+#define FORK_OPT	"ForkAfterAuthentication yes"
 /* The most -o lines the options that stand for one add. */
-#define ONCE_OPTS_MAX	2
+#define ONCE_OPTS_MAX	3
 /* "Port " and a port number. */
 #define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
 
@@ -75,7 +76,8 @@ struct opt {
 /* What the command line asks for. */
 struct args {
 	bool help, version, selftest, probe, dump;
-	bool no_x11, stdin_null;	/* -x, -n: their -o line is there */
+	/* -x, -n, -f: their -o line is there */
+	bool no_x11, stdin_null, fork;
 	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
 	const char *user;	/* -l or user@, whichever came first */
@@ -89,7 +91,7 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-GnqtTvx] [-F file] [-l user] [-o option] "
+	fprintf(f, "usage: macssh [-fGnqtTvx] [-F file] [-l user] [-o option] "
 		"[-p port] [--probe] [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
@@ -230,6 +232,10 @@ static int parse_opts(int argc, char **argv, struct args *a)
 		switch (c) {
 		case 'F':
 			a->config = optarg;
+			break;
+		/* As OpenSSH: -f implies -n. */
+		case 'f':
+			add_once(a, &a->fork, FORK_OPT);
 			break;
 		case 'G':
 			a->dump = true;
@@ -472,6 +478,12 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 		return -EINVAL;
 	}
 
+	if (cfg->fork_after_auth && !*a->command && !cfg->remote_command) {
+		log_err("-f, ForkAfterAuthentication: there is no command to "
+			"run in the background");
+		return -EINVAL;
+	}
+
 	return 0;
 }
 
@@ -543,6 +555,55 @@ static bool want_tty(enum config_tty mode, bool command, bool stdin_null)
 	}
 }
 
+/*
+ * -f: go on in the background, as OpenSSH's fork_postauth(): our parent
+ * exits, and the session keeps copies of stdout and stderr while ours
+ * go to /dev/null, as does stderr unless -v says to write there.
+ */
+static int go_background(struct session_opts *o, const struct args *a)
+{
+	bool keep_err = a->level >= CONFIG_LOG_DEBUG1;
+	int out, err, null, saved;
+
+	out = dup(o->out);
+	err = dup(o->err);
+	if (out < 0 || err < 0)
+		goto fail;
+
+	log_debug("going to the background");
+
+	if (daemon(1, 1))
+		goto fail;
+
+	null = open(DEV_NULL, O_RDWR | O_CLOEXEC);
+	if (null < 0 || dup2(null, STDIN_FILENO) < 0 ||
+	    dup2(null, STDOUT_FILENO) < 0 ||
+	    (!keep_err && dup2(null, STDERR_FILENO) < 0)) {
+		if (null >= 0)
+			close(null);
+
+		goto fail;
+	}
+
+	close(null);
+	o->out = out;
+	o->err = err;
+
+	return 0;
+
+fail:
+	saved = errno;
+	log_err("cannot go to the background: %s", strerror(saved));
+
+	if (out >= 0)
+		close(out);
+
+	if (err >= 0)
+		close(err);
+
+	return -saved;
+}
+
 /* The command's words, joined by spaces as OpenSSH joins them. */
 static char *join(char **words)
 {
@@ -609,9 +670,22 @@ static int session(struct conn *c, const struct args *a)
 		}
 	}
 
+	if (c->cfg->fork_after_auth && go_background(&o, a)) {
+		ret = EXIT_ERROR;
+		goto out;
+	}
+
 	ret = session_run(c, &o);
+
+out:
 	if (o.in != STDIN_FILENO)
 		close(o.in);
+
+	if (o.out != STDOUT_FILENO)
+		close(o.out);
+
+	if (o.err != STDERR_FILENO)
+		close(o.err);
 
 	free(command);
 

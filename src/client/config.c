@@ -208,6 +208,7 @@ static const struct keyword keywords[] = {
 	SECONDS("ConnectTimeout", connect_timeout, CONFIG_UNSET),
 	CHOICE("ControlMaster", control_master, control_masters, 0),
 	FIXED("FingerprintHash", "SHA256"),
+	FLAG("ForkAfterAuthentication", fork_after_auth, 0),
 	CHOICE("ForwardAgent", forward_agent, only_no, 0),
 	CHOICE("ForwardX11", forward_x11, only_no, 0),
 	SPECIAL("GlobalKnownHostsFile", S_GLOBAL_KNOWN_HOSTS),
@@ -1386,6 +1387,10 @@ int config_finish(struct config *c, const char *host, const char *user,
 		if (in_int(k) && *int_field(c, k) == CONFIG_UNSET)
 			*int_field(c, k) = k->def;
 	}
+
+	/* As ssh_config(5) says, and OpenSSH does only for -f. */
+	if (c->fork_after_auth)
+		c->stdin_null = true;
 
 	return err;
 }

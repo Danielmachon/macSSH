@@ -4,7 +4,7 @@
 macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
-.RB [ \-GnqtTvx ]
+.RB [ \-fGnqtTvx ]
 .RB [ \-F
 .IR file ]
 .RB [ \-l
@@ -68,6 +68,10 @@ to learn that it takes OpenSSH's options, and then passes ports and
 .B "\-o SendEnv=GIT_PROTOCOL"
 as it does to OpenSSH.
 .SH OPTIONS
+.TP
+.B \-f
+The same as
+.BR "\-o 'ForkAfterAuthentication yes'" .
 .TP
 .BI \-F " file"
 Read the configuration from
@@ -235,6 +239,26 @@ A host known only with other key types is never accepted without
 asking.
 .B no
 is refused: macssh always checks host keys.
+.TP
+.BR ForkAfterAuthentication " yes | no"
+Once logged in, go on in the background, as OpenSSH's
+.B \-f
+does: macssh exits with status 0 and the command runs on, its output
+still going to stdout and stderr, while macssh's own messages go to
+.I /dev/null
+unless
+.BR \-v ,
+.B \-E
+or
+.B \-y
+send them elsewhere.
+A command, or
+.BR RemoteCommand ,
+is needed.
+Host keys are asked about first, as before.
+This implies
+.BR "StdinNull yes" .
+Default no.
 .TP
 .BR HashKnownHosts " yes | no"
 Hash the host names it adds to known_hosts. Default no.
