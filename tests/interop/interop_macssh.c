@@ -455,10 +455,30 @@ TEST(refusals)
 	read_log(log, log_text, sizeof(log_text));
 	has(log_text, "Unable to negotiate");
 
+	/* As OpenSSH 9.0 to 9.8 offer by default: sntrup761, no ML-KEM. */
+	MACSSH(&r, "-o", proxy("openssh-9.8", "KexAlgorithms "
+			       "sntrup761x25519-sha512@openssh.com,"
+			       "curve25519-sha256,curve25519-sha256@libssh.org,"
+			       "ecdh-sha2-nistp256,ecdh-sha2-nistp384,"
+			       "ecdh-sha2-nistp521,"
+			       "diffie-hellman-group-exchange-sha256,"
+			       "diffie-hellman-group16-sha512,"
+			       "diffie-hellman-group18-sha512,"
+			       "diffie-hellman-group14-sha256\n", log),
+	       "--probe", HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.err, "has no post-quantum key exchange in common");
+	has(r.err, "offers key exchange: sntrup761x25519-sha512@openssh.com,"
+		   "curve25519-sha256,");
+	has(r.err, "is OpenSSH 8.5 to 9.8's, which macSSH does not take");
+	CHECK(!r.out[0]);
+
+	/* As OpenSSH 9.9 to 10.5: ML-KEM, but no ML-DSA host key. */
 	MACSSH(&r, "-o", proxy("no-mldsa", "HostKeyAlgorithms ssh-ed25519\n",
 			       log), "--probe", HOST);
 	CHECK_EQ(r.status, 1);
 	has(r.err, "has no post-quantum host key");
+	has(r.err, "offers host keys: ssh-ed25519\n");
 }
 
 /* A key file in the run directory, made by ssh-keygen, with @mode. */
