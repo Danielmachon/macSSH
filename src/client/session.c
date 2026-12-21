@@ -203,13 +203,18 @@ static void free_keys(struct login *l)
 	agent_close(&l->agent);
 }
 
-/* A banner, line by line, so that its lines stay lines. */
+/*
+ * A banner, line by line, so that its lines stay lines; a CR before a
+ * line's end is part of it (RFC 4252 section 5.4 asks for CRLF).
+ */
 static void say_banner(const char *text)
 {
 	while (*text) {
-		size_t n = strcspn(text, "\n");
+		size_t n = strcspn(text, "\n"), len = n;
 
-		log_info("%.*s", (int)n, text);
+		if (len && text[len - 1] == '\r')
+			len--;
+		log_info("%.*s", (int)len, text);
 		text += n + !!text[n];
 	}
 }

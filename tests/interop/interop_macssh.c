@@ -461,14 +461,29 @@ TEST(login)
 	static char known_line[OUT_MAX];
 	char wrong[3 * PATH_SIZE], enc[3 * PATH_SIZE], open_key[3 * PATH_SIZE];
 	char sock[2 * PATH_SIZE], sock_env[3 * PATH_SIZE], cmd[6 * PATH_SIZE];
-	char log[PATH_SIZE];
+	char log[PATH_SIZE], extra[8 * PATH_SIZE];
 	struct result r;
 	pid_t pid;
+	FILE *f;
 
 	line_with_newline(known_line, sizeof(known_line));
 	put_known(known_line);
 	MACSSH(&r, "-o", proxy("login", NULL, log), "-o", identity, HOST,
 	       "true");
+
+	/* A banner with CRLF line ends, as RFC 4252 section 5.4 has them. */
+	snprintf(cmd, sizeof(cmd), "%s/banner", run_dir);
+	f = fopen(cmd, "w");
+	CHECK(f && fputs("first line\r\nsecond line\r\n", f) >= 0);
+	if (f)
+		fclose(f);
+	snprintf(extra, sizeof(extra), "Banner %s\n", cmd);
+	MACSSH(&r, "-o", proxy("login-banner", extra, log), "-o", identity,
+	       HOST, "true");
+	CHECK_EQ(r.status, 0);
+	has(r.err, "first line\n");
+	has(r.err, "second line\n");
+	CHECK(!strstr(r.err, "\\x0d"));
 	CHECK_EQ(r.status, 0);
 
 	/* A key sshd does not list; one with a passphrase; one open. */
