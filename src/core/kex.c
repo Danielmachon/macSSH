@@ -178,6 +178,8 @@ static int recv_kexinit(struct kex *k, const uint8_t *payload, size_t len)
 		why = kex_choose(&ki, !k->done, &k->algs);
 	if (why)
 		return kex_fail(k, -EPERM, why);
+	if (k->algs.drop_guess)
+		packet_drop_guess(k->p);
 	err = buf_put_bytes(peer_kexinit(k), payload, len);
 	if (err)
 		return kex_fail(k, err, KEX_OK);

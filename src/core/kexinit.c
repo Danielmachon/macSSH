@@ -53,7 +53,7 @@ static const char *const refusals[] = {
 	[KEX_NO_CIPHER_S2C] = "no common cipher, server to client",
 	[KEX_NO_COMPRESSION] = "no uncompressed mode",
 	[KEX_NO_STRICT] = "no strict KEX (Terrapin protection)",
-	[KEX_GUESS] = "a guessed key exchange packet",
+	[KEX_GUESS] = "a guessed packet of a method without one",
 	[KEX_BAD_HOST_KEY] = "a malformed or other host key",
 	[KEX_BAD_SIGNATURE] = "a bad host key signature",
 	[KEX_HOST_KEY_REFUSED] = "host key refused",
@@ -151,6 +151,17 @@ static bool has(const struct kex_init *ki, enum kex_list l, const char *name)
 	return name_list_has(ki->list[l], ki->list_len[l], name);
 }
 
+/* Whether list @l names @name first. */
+static bool first_is(const struct kex_init *ki, enum kex_list l,
+		     const char *name)
+{
+	const uint8_t *list = ki->list[l], *first;
+	size_t list_len = ki->list_len[l], len;
+
+	return name_list_next(&list, &list_len, &first, &len) &&
+	       len == strlen(name) && !memcmp(first, name, len);
+}
+
 static int choose_cipher(const struct kex_init *ki, enum kex_list l,
 			 enum crypto_aead_alg *alg)
 {
@@ -183,11 +194,18 @@ enum kex_refusal kex_choose(const struct kex_init *ki, bool first,
 	    !has(ki, KEX_LIST_KEX, KEX_STRICT_S))
 		return KEX_NO_STRICT;
 	/*
-	 * The server never sends the first message of this method, so a
-	 * guessed packet from it cannot be right.
+	 * A guessed packet follows (RFC 4253 section 7). It guessed our
+	 * method if its first method and host key type are ours, but the
+	 * server never sends this method's first message: refused. Else
+	 * the guess is wrong, and the packet is dropped.
 	 */
-	if (ki->first_kex_packet_follows)
-		return KEX_GUESS;
+	algs->drop_guess = false;
+	if (ki->first_kex_packet_follows) {
+		if (first_is(ki, KEX_LIST_KEX, KEX_METHOD) &&
+		    first_is(ki, KEX_LIST_HOST_KEY, KEX_HOST_KEY_ALG))
+			return KEX_GUESS;
+		algs->drop_guess = true;
+	}
 
 	return KEX_OK;
 }

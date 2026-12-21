@@ -60,6 +60,7 @@ struct server {
 	const char *const *lists;
 	enum fault fault;
 	bool ext_info;		/* send EXT_INFO after the first NEWKEYS */
+	bool guess;		/* a guessed packet after KEXINIT */
 	bool kexinit_sent;
 	struct buf i_c, i_s;
 	struct kex_algs algs;
@@ -149,12 +150,20 @@ static void srv_kexinit(struct server *s)
 	CHECK_EQ(buf_put_bytes(&s->i_s, "fedcba9876543210", 16), 0);
 	for (int i = 0; i < KEX_LISTS; i++)
 		CHECK_EQ(buf_put_cstring(&s->i_s, s->lists[i]), 0);
-	CHECK_EQ(buf_put_bool(&s->i_s, false), 0);
+	CHECK_EQ(buf_put_bool(&s->i_s, s->guess), 0);
 	CHECK_EQ(buf_put_u32(&s->i_s, 0), 0);
 	buf_init(&b, PACKET_LEN_MAX);
 	CHECK_EQ(buf_put_bytes(&b, s->i_s.data, s->i_s.len), 0);
 	srv_send_buf(s, &b);
 	s->kexinit_sent = true;
+	if (s->guess) {
+		/* Of a method's numbers, the only one it may send now. */
+		static const uint8_t guessed[] = {
+			SSH_MSG_KEX_HYBRID_REPLY, 0xde, 0xad,
+		};
+
+		srv_send(s, guessed, sizeof(guessed));
+	}
 }
 
 /* The client's first cipher that the server has too. */
@@ -522,6 +531,39 @@ TEST(server_first)
 	CHECK_EQ(c.k.done, 1);
 	CHECK_EQ(kex_start(&c.k), -EBUSY);
 	check_service(&c);
+	conn_free(&c);
+}
+
+/*
+ * A guessed packet after the server's KEXINIT (RFC 4253 section 7): a
+ * wrong guess is dropped, in the first exchange and later. A right one
+ * cannot be, as the server never speaks first in this method.
+ */
+TEST(guess)
+{
+	struct conn c;
+
+	conn_init(&c, lists_with(KEX_LIST_KEX, "curve25519-sha256,"
+				 "mlkem768x25519-sha256,ext-info-s,"
+				 "kex-strict-s-v00@openssh.com"));
+	c.s.guess = true;
+	CHECK_EQ(first_kex(&c), 0);
+	CHECK_EQ(c.k.done, 1);
+	srv_kexinit(&c.s);
+	CHECK_EQ(run(&c), 0);
+	CHECK_EQ(c.k.done, 2);
+	conn_free(&c);
+
+	conn_init(&c, lists_with(KEX_LIST_HOST_KEY,
+				 "ssh-ed25519,ssh-mldsa44-ed25519"));
+	c.s.guess = true;
+	CHECK_EQ(first_kex(&c), 0);
+	conn_free(&c);
+
+	conn_init(&c, NULL);
+	c.s.guess = true;
+	CHECK_EQ(first_kex(&c), -EPERM);
+	CHECK_EQ(c.k.why, KEX_GUESS);
 	conn_free(&c);
 }
 
@@ -966,6 +1008,7 @@ int main(void)
 		return EXIT_FAILURE;
 	RUN(exchange);
 	RUN(server_first);
+	RUN(guess);
 	RUN(ext_info);
 	RUN(rekey);
 	RUN(busy);

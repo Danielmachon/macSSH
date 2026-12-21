@@ -51,6 +51,8 @@ struct kex_algs {
 	enum crypto_aead_alg cipher_c2s, cipher_s2c;
 	/* The client asked for EXT_INFO: ext-info-c, in the first KEXINIT. */
 	bool ext_info;
+	/* The server's guessed packet follows, and is wrong: drop it. */
+	bool drop_guess;
 };
 
 /* Why the server's side of an exchange is refused; 0 if it is not. */
@@ -62,7 +64,7 @@ enum kex_refusal {
 	KEX_NO_CIPHER_S2C,
 	KEX_NO_COMPRESSION,	/* "none" not offered */
 	KEX_NO_STRICT,		/* no strict KEX marker */
-	KEX_GUESS,		/* a guessed packet would follow */
+	KEX_GUESS,		/* a guess of ours would follow: none can */
 	KEX_BAD_HOST_KEY,	/* not an ssh-mldsa44-ed25519 key */
 	KEX_BAD_SIGNATURE,	/* the exchange hash's signature */
 	KEX_HOST_KEY_REFUSED,	/* by the host key callback */

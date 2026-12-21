@@ -194,9 +194,30 @@ TEST(refusals)
 		CHECK(strcmp(kex_refusal_str(cases[i].why), "unknown"));
 	}
 
+	/* A guess of our method, whose first message is the client's. */
 	len = server_kexinit(msg, sizeof(msg), openssh, true);
 	CHECK_EQ(kex_parse_kexinit(msg, len, &ki), 0);
 	CHECK_EQ(kex_choose(&ki, true, &algs), KEX_GUESS);
+	CHECK_EQ(kex_choose(&ki, false, &algs), KEX_GUESS);
+	/* A wrong one, by method or by host key type, is to be dropped. */
+	for (int i = 0; i < 2; i++) {
+		memcpy(lists, openssh, sizeof(lists));
+		if (i)
+			lists[KEX_LIST_HOST_KEY] = "ssh-ed25519,"
+						   "ssh-mldsa44-ed25519";
+		else
+			lists[KEX_LIST_KEX] = "curve25519-sha256,"
+					      "mlkem768x25519-sha256,"
+					      "kex-strict-s-v00@openssh.com";
+		len = server_kexinit(msg, sizeof(msg), lists, true);
+		CHECK_EQ(kex_parse_kexinit(msg, len, &ki), 0);
+		CHECK_EQ(kex_choose(&ki, true, &algs), KEX_OK);
+		CHECK(algs.drop_guess);
+		len = server_kexinit(msg, sizeof(msg), lists, false);
+		CHECK_EQ(kex_parse_kexinit(msg, len, &ki), 0);
+		CHECK_EQ(kex_choose(&ki, true, &algs), KEX_OK);
+		CHECK(!algs.drop_guess);
+	}
 	CHECK(!strcmp(kex_refusal_str(KEX_HOST_KEY_CHANGED + 1), "unknown"));
 }
 
