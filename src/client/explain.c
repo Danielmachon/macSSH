@@ -162,8 +162,9 @@ static void say_lacks(const struct conn *c, enum kex_refusal why)
 			"OpenSSH has it from 9.6", c->name);
 		break;
 	case KEX_GUESS:
-		log_err("%s sent a guessed key exchange packet, which macSSH "
-			"does not take", c->name);
+		log_err("%s said a guessed packet of %s follows, but that "
+			"exchange has none from the server", c->name,
+			KEX_METHOD);
 		break;
 	default:
 		return;

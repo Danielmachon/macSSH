@@ -199,7 +199,7 @@ TEST(lacks_others)
 	has("CVE-2023-48795");
 	l.guess = true;
 	refuse(&l, KEX_GUESS);
-	has("sent a guessed key exchange packet");
+	has("said a guessed packet of mlkem768x25519-sha256 follows");
 }
 
 /* A long list is cut. Names are printable, as rd_name_list() checks. */
