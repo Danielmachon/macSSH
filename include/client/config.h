@@ -88,6 +88,7 @@ struct config {
 	enum config_tty request_tty;
 	int alive_interval;		/* seconds, 0 for none; -1 until set */
 	int alive_count_max;		/* -1 until set */
+	int update_host_keys;		/* 0 or 1; -1 until set */
 	/* What is wrong, and where, after -EINVAL. */
 	char err[CONFIG_ERR_MAX];
 };
@@ -119,7 +120,9 @@ int config_read(struct config *c, const char *path, const char *host,
  * is taken over any User, HostName is @host, Port 22, User @login, the
  * known_hosts files OpenSSH reads, StrictHostKeyChecking ask,
  * IdentityFile CONFIG_DEFAULT_IDENTITY, IdentityAgent from the
- * environment, RequestTTY auto, no ServerAliveInterval. Expand %h and
+ * environment, RequestTTY auto, no ServerAliveInterval, UpdateHostKeys
+ * yes unless UserKnownHostsFile names other files than the user's
+ * known_hosts, as OpenSSH decides. Expand %h and
  * %% in HostName, %h %n %p %r and %% in ProxyCommand, and a leading ~/
  * in file names. @host and @user are refused if they have
  * characters a shell treats apart, before they go into ProxyCommand.

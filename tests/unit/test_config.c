@@ -644,6 +644,33 @@ TEST(session)
 	CHECK_EQ(c.alive_interval, 0);
 	CHECK_EQ(c.alive_count_max, CONFIG_ALIVE_COUNT_DEFAULT);
 	CHECK_EQ(c.send_env.n, 0);
+	CHECK_EQ(c.update_host_keys, 1);
+	config_free(&c);
+
+	/* UpdateHostKeys: yes for the user's known_hosts, as OpenSSH. */
+	config_init(&c);
+	parse(&c, "UserKnownHostsFile ~/.ssh/known_hosts\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.update_host_keys, 1);
+	config_free(&c);
+	config_init(&c);
+	parse(&c, "UserKnownHostsFile ~/.ssh/known_hosts ~/kh\n", "h", 0,
+	      NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.update_host_keys, 0);
+	config_free(&c);
+	config_init(&c);
+	parse(&c, "UserKnownHostsFile ~/kh\nUpdateHostKeys yes\n"
+		  "UpdateHostKeys no\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.update_host_keys, 1);
+	config_free(&c);
+	config_init(&c);
+	parse(&c, "UpdateHostKeys no\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.update_host_keys, 0);
+	parse(&c, "UpdateHostKeys ask\n", "h", -EINVAL, "does not ask");
+	parse(&c, "UpdateHostKeys maybe\n", "h", -EINVAL, "yes or no");
 	config_free(&c);
 
 	/* IdentityFile and SendEnv add up, once each; others: first. */

@@ -41,6 +41,7 @@ enum kind {
 	K_REQUEST_TTY,
 	K_ALIVE_INTERVAL,
 	K_ALIVE_COUNT,
+	K_UPDATE_HOST_KEYS,
 	K_FIXED,	/* refused: macSSH's algorithms are fixed */
 };
 
@@ -65,6 +66,7 @@ static const struct {
 	{ "RequestTTY", K_REQUEST_TTY },
 	{ "ServerAliveInterval", K_ALIVE_INTERVAL },
 	{ "ServerAliveCountMax", K_ALIVE_COUNT },
+	{ "UpdateHostKeys", K_UPDATE_HOST_KEYS },
 	{ "KexAlgorithms", K_FIXED },
 	{ "HostKeyAlgorithms", K_FIXED },
 	{ "Ciphers", K_FIXED },
@@ -160,6 +162,7 @@ void config_init(struct config *c)
 	c->log_level = -1;
 	c->alive_interval = -1;
 	c->alive_count_max = -1;
+	c->update_host_keys = -1;
 }
 
 static void free_list(struct config_list *l)
@@ -565,6 +568,20 @@ static int line(struct config *c, const struct where *w, char *s,
 			c->hash_known_hosts = yes;
 		break;
 	}
+	case K_UPDATE_HOST_KEYS: {
+		int yes;
+
+		err = one_arg(c, w, kw, argc);
+		if (!err && !strcasecmp(arg[0], "ask"))
+			err = fail(c, w, "UpdateHostKeys ask: macSSH does not "
+				   "ask, but takes keys the server proves it "
+				   "has: yes or no");
+		if (!err)
+			err = yes_no(c, w, kw, arg[0], &yes);
+		if (!err && *active && c->update_host_keys < 0)
+			c->update_host_keys = yes;
+		break;
+	}
 	case K_LOG_LEVEL: {
 		size_t i = 0;
 
@@ -893,6 +910,12 @@ int config_finish(struct config *c, const char *host, const char *user,
 				     .r = c->user, .allowed = "hnpr" };
 		err = expand(c, "ProxyCommand", &c->proxy_command, &t);
 	}
+	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
+	if (c->update_host_keys < 0)
+		c->update_host_keys = !c->user_known_hosts.set ||
+				      (c->user_known_hosts.n == 1 &&
+				       !strcmp(c->user_known_hosts.path[0],
+					       user_files[0]));
 	if (!err)
 		err = default_files(&c->user_known_hosts, user_files,
 				    ARRAY_SIZE(user_files));
