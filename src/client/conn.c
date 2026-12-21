@@ -340,6 +340,30 @@ static int read_in(struct conn *c)
 	return 0;
 }
 
+/* The message numbers macSSH knows; others get UNIMPLEMENTED. */
+static bool known(uint8_t type)
+{
+	return (type >= SSH_MSG_DISCONNECT && type <= SSH_MSG_EXT_INFO) ||
+	       type == SSH_MSG_KEXINIT || type == SSH_MSG_NEWKEYS ||
+	       type == SSH_MSG_KEX_HYBRID_INIT ||
+	       type == SSH_MSG_KEX_HYBRID_REPLY ||
+	       (type >= SSH_MSG_USERAUTH_REQUEST &&
+		type <= SSH_MSG_USERAUTH_BANNER) ||
+	       type == SSH_MSG_USERAUTH_PK_OK ||
+	       (type >= SSH_MSG_GLOBAL_REQUEST &&
+		type <= SSH_MSG_CHANNEL_FAILURE);
+}
+
+/* RFC 4253 section 11.4: name the message just taken, and go on. */
+static int unimplemented(struct conn *c)
+{
+	uint8_t msg[1 + BUF_U32_LEN] = { SSH_MSG_UNIMPLEMENTED };
+
+	buf_store_u32(msg + 1, packet_recv_seq(&c->p));
+
+	return packet_send(&c->p, msg, sizeof(msg));
+}
+
 /* Keep what a DISCONNECT says, for the message. */
 static void note_disconnect(struct conn *c, const uint8_t *pl, size_t len)
 {
@@ -446,6 +470,12 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 		case SSH_MSG_IGNORE:
 		case SSH_MSG_DEBUG:
 		case SSH_MSG_UNIMPLEMENTED:
+			continue;
+		}
+		if (!known((*pl)[0])) {
+			err = unimplemented(c);
+			if (err)
+				return err;
 			continue;
 		}
 		return 0;

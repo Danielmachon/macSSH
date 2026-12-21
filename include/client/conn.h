@@ -80,7 +80,8 @@ int conn_keyed(struct conn *c);
 /*
  * The next message for the session once keyed: 0, with it at @pl and
  * @len until the next call, or -EAGAIN when none has come. Messages of
- * the key exchange, IGNORE, DEBUG and UNIMPLEMENTED are taken here; a
+ * the key exchange, IGNORE, DEBUG and UNIMPLEMENTED are taken here, and
+ * numbers macSSH does not know are answered with UNIMPLEMENTED; a
  * DISCONNECT is noted and ends with -ECONNRESET.
  */
 int conn_take(struct conn *c, const uint8_t **pl, size_t *len);

@@ -19,6 +19,8 @@
 #include "util/mem.h"
 
 /* The peer's fixed host key: 32 bytes of ML-DSA seed, 32 of Ed25519. */
+/* How long a test waits for the peer at most. */
+#define WAIT_MS		5000
 #define SEED_HEX	"000102030405060708090a0b0c0d0e0f" \
 			"101112131415161718191a1b1c1d1e1f" \
 			"202122232425262728292a2b2c2d2e2f" \
@@ -477,6 +479,40 @@ TEST(goodbye)
 	CHECK(!access(ok, F_OK));
 }
 
+/*
+ * Once keyed, a number macSSH does not know gets UNIMPLEMENTED with its
+ * sequence number, here after the peer's EXT_INFO (0): 200, then 22,
+ * which the exchange has not taken. The connection goes on.
+ */
+TEST(unimplemented)
+{
+	const char *opts[2] = { 0 };
+	char ok[sizeof(dir) + 16];
+	const uint8_t *pl;
+	struct run r;
+	size_t len;
+	int err = 0;
+
+	put_known(line_for("testhost", pub), 0600);
+	opts[0] = peer_then_ok("version\nexpect-version\nhostkey " SEED_HEX
+			       "\nkex\npacket c8 00\npacket 16\n"
+			       "expect 3 00000001\nexpect 3 00000002\n"
+			       "packet 02 00000000\nsleep 100\n", ok);
+	run(&r, "", opts, false);
+	CHECK_EQ(r.err, 0);
+	for (int i = 0; i < 50 && !err; i++) {
+		err = conn_take(&r.c, &pl, &len);
+		if (err == -EAGAIN)
+			err = conn_wait(&r.c, NULL, 0, WAIT_MS);
+		else if (!err)
+			CHECK(!"no message passed");
+	}
+	/* The peer ended once it had both. */
+	CHECK_EQ(err, -ECONNRESET);
+	done(&r);
+	CHECK(!access(ok, F_OK));
+}
+
 TEST(early_message)
 {
 	struct run r;
@@ -837,6 +873,7 @@ int main(int argc, char **argv)
 	RUN(unreadable);
 	RUN(disconnect);
 	RUN(goodbye);
+	RUN(unimplemented);
 	RUN(early_message);
 	RUN(timeout);
 	RUN(bad_name);
