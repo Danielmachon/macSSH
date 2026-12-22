@@ -15,6 +15,9 @@
 
 #include "util/buf.h"
 
+/* Our softwareversion. */
+#define VERSION_SOFTWARE	"macSSH_" MACSSH_VERSION
+
 /* 255 bytes with the CR LF. */
 #define VERSION_LINE_MAX	253
 

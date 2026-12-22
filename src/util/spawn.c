@@ -26,6 +26,10 @@ int spawn_shell(const char *shell, const char *command, int fd, pid_t *pid)
 	};
 	int err;
 
+	/* Under an emulator, posix_spawn() does not say that it is missing. */
+	if (access(shell, X_OK))
+		return -errno;
+
 	sigemptyset(&none);
 	sigemptyset(&defaults);
 

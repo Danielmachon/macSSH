@@ -16,13 +16,13 @@
 
 #include "client/config.h"
 #include "client/expand.h"
+#include "client/match_line.h"
 #include "core/kex.h"
 #include "util/log.h"
 #include "util/match.h"
 #include "util/mem.h"
 
 #define DECIMAL		10
-#define ASCII_DEL	0x7f
 /* Who besides us may write to the file. */
 #define WRITABLE_BY_OTHERS	0022
 /* What glob() treats apart. */
@@ -60,6 +60,7 @@ enum special {
 	S_IDENTITY_AGENT,
 	S_IDENTITY_FILE,
 	S_INCLUDE,
+	S_MATCH,
 	S_PORT,
 	S_PROXY_COMMAND,
 	S_REFUSE_CONNECTION,
@@ -229,7 +230,7 @@ static const struct keyword keywords[] = {
 	FIXED("KexAlgorithms", KEX_METHOD),
 	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
 	FIXED("MACs", NULL),
-	LATER("Match"),
+	SPECIAL("Match", S_MATCH),
 	CHOICE("PermitLocalCommand", permit_local_command, only_no, 0),
 	SPECIAL("Port", S_PORT),
 	SPECIAL("ProxyCommand", S_PROXY_COMMAND),
@@ -979,6 +980,7 @@ static int special(struct config *c, const struct keyword *k,
 	int argc = l->argc, err = 0, v;
 	const struct where *w = l->w;
 	char **arg = l->arg;
+	bool holds;
 
 	switch (k->kind) {
 	case S_GLOBAL_KNOWN_HOSTS:
@@ -1020,6 +1022,14 @@ static int special(struct config *c, const struct keyword *k,
 		return err;
 	case S_INCLUDE:
 		return include(c, l);
+	case S_MATCH:
+		if (!w->file)
+			return fail(c, w, "Match is not an option");
+
+		err = match_line(c, arg, argc, w->dead, &holds);
+		*l->active = !w->dead && !err && holds;
+
+		return err == -EINVAL ? fail_there(c, w) : err;
 	case S_PORT:
 		err = one_arg(c, w, k->name, argc);
 		if (!err)
@@ -1147,26 +1157,6 @@ out:
 	free(raw);
 
 	return err;
-}
-
-/*
- * A host or user name from the command line, which a shell may see in
- * ProxyCommand: none of its special characters, no blank, control or
- * leading '-' (OpenSSH's ssh_valid_hostname() and ssh_valid_ruser(),
- * CVE-2023-51385).
- */
-static bool shell_safe(const char *s, const char *also)
-{
-	if (!s[0] || s[0] == '-' || strpbrk(s, "'`\"$\\;&<>|(){}") ||
-	    strpbrk(s, also))
-		return false;
-
-	for (; *s; s++) {
-		if ((unsigned char)*s <= ' ' || *s == ASCII_DEL)
-			return false;
-	}
-
-	return true;
 }
 
 int config_target(struct config *c, const char *host, const char *user,
@@ -1623,6 +1613,7 @@ static void dump_special(FILE *f, const char *name, const struct config *c,
 		break;
 	case S_HOST:
 	case S_INCLUDE:
+	case S_MATCH:
 	case S_NONE:
 	case S_REFUSE_CONNECTION:
 		break;

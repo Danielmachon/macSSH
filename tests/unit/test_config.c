@@ -1068,7 +1068,6 @@ TEST(not_yet)
 	static const struct {
 		const char *text, *msg;
 	} bad[] = {
-		{ "IgnoreUnknown *\nMatch host x\n", "cfg:2: Match: not in" },
 		{ "IgnoreUnknown *\nProxyJump j\n",
 		  "cfg:2: ProxyJump: not in macSSH yet" },
 		{ "Host h\nRefuseConnection \"use the VPN\"\n",

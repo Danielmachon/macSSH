@@ -5,7 +5,7 @@
  * the input, which is also given as an -o option first.
  *
  * An Include of a name with SELF in it reads the input again; no other
- * finds a file.
+ * finds a file. A Match exec runs nothing.
  *
  * Nothing may crash or leak; a mistake must say where it is; what is
  * filled in must be complete and within its limits, and -G prints it
@@ -17,6 +17,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <glob.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,7 @@
 #include "client/config.h"
 #include "util/mem.h"
 
+int LLVMFuzzerInitialize(int *argc, char ***argv);
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 static const char *const hosts[] = {
@@ -65,6 +67,23 @@ int glob(const char *pattern, int flags, int (*err)(const char *, int),
 
 void globfree(glob_t *files)
 {
+}
+
+/* The same: the input is no command to run. */
+int posix_spawn(pid_t *pid, const char *path,
+		const posix_spawn_file_actions_t *fa,
+		const posix_spawnattr_t *attr, char *const argv[],
+		char *const envp[])
+{
+	int err = ENOENT;
+
+	return err;
+}
+
+/* Should ours not be the one called, there is no shell to run it. */
+int LLVMFuzzerInitialize(int *argc, char ***argv)
+{
+	return setenv("SHELL", "/dev/null", 1);
 }
 
 static void check_filled(const struct config *c)

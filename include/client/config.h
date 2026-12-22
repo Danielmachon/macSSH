@@ -89,6 +89,8 @@ struct config {
 	/* As config_target() was given them. */
 	const char *host, *home, *login;
 	bool user_given;
+	/* The command line's command, for Match; NULL for none. Not copied. */
+	const char *command;
 	char *host_name;
 	unsigned int port;		/* 0 until set */
 	char *user;
