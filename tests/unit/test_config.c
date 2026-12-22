@@ -939,6 +939,8 @@ TEST(dump)
 		"hashknownhosts yes\n"
 		"permitlocalcommand no\n"
 		"requesttty false\n"
+		"stdinnull no\n"
+		"forkafterauthentication no\n"
 		"stricthostkeychecking true\n"
 		"updatehostkeys false\n"
 		"serveralivecountmax 5\n"

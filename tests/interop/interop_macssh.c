@@ -112,6 +112,8 @@ static void make_argv(char **argv, const char *const *args)
 static const char *stdin_path;
 /* Run with stderr closed, and stdin too. */
 static bool closed_err, closed_in;
+/* Where a run's output goes, both of it, if it goes on after the run. */
+static const char *late_path;
 /* What is typed on a run's terminal at once. */
 static const char *pty_input;
 
@@ -154,6 +156,12 @@ static void run(struct result *res, const char *const *args)
 		dup2(in, STDIN_FILENO);
 		dup2(fileno(out), STDOUT_FILENO);
 		dup2(fileno(err), STDERR_FILENO);
+
+		if (late_path) {
+			dup2(open(late_path, O_WRONLY | O_CREAT | O_APPEND,
+				  0600), STDOUT_FILENO);
+			dup2(STDOUT_FILENO, STDERR_FILENO);
+		}
 
 		if (closed_in)
 			close(STDIN_FILENO);
@@ -697,9 +705,18 @@ TEST(session)
 	stdin_path = path;
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
 	       "cat; echo done");
-	stdin_path = NULL;
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "hello\nthere\ndone\n"));
+
+	/* -n: none of it, and StdinNull the same. */
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-n",
+	       HOST, "cat; echo done");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "done\n"));
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-o",
+	       "StdinNull yes", HOST, "cat; echo done");
+	CHECK(!strcmp(r.out, "done\n"));
+	stdin_path = NULL;
 
 	/* A variable SendEnv names, which sshd takes. */
 	envp[2] = var;
@@ -709,6 +726,58 @@ TEST(session)
 	envp[2] = NULL;
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "sent along\n"));
+
+	/*
+	 * -f: macssh returns once logged in, before the command is done,
+	 * which goes on in the background.
+	 */
+	snprintf(path, sizeof(path), "%s/forked", run_dir);
+	unlink(path);
+	{
+		char cmd[3 * PATH_SIZE];
+		struct timespec t0, t1;
+		struct stat st;
+
+		snprintf(cmd, sizeof(cmd), "sleep 2; echo bg >%s", path);
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity,
+		       "-f", HOST, cmd);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		CHECK_EQ(r.status, 0);
+		CHECK(t1.tv_sec - t0.tv_sec < 2);
+		CHECK(stat(path, &st));
+		for (int i = 0; i < 100 && stat(path, &st); i++)
+			usleep(100000);
+
+		read_file(path, cmd, sizeof(cmd));
+		CHECK(!strcmp(cmd, "bg\n"));
+	}
+
+	/* The command's output still comes; what macssh says only with -v. */
+	for (int v = 0; v < 2; v++) {
+		int p[2];
+		char c;
+
+		unlink(path);
+		CHECK_EQ(pipe(p), 0);
+		late_path = path;
+		MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity,
+		       v ? "-fv" : "-f", HOST,
+		       "echo out; echo err >&2; sleep 0.2; kill -TERM $$");
+		late_path = NULL;
+		CHECK_EQ(r.status, 0);
+
+		/* It has the pipe as well, so this waits for its end. */
+		close(p[1]);
+		CHECK_EQ(read(p[0], &c, 1), 0);
+		close(p[0]);
+		read_file(path, r.out, sizeof(r.out));
+		has(r.out, "out\n");
+		has(r.out, "err\n");
+		CHECK_EQ(!!strstr(r.out, "ended by signal TERM"), v);
+	}
+
+	unlink(path);
 
 	/* RemoteCommand, which a command given here would conflict with. */
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-o",
@@ -764,6 +833,12 @@ TEST(session)
 	pty_input = NULL;
 	CHECK_EQ(r.status, 7);
 	has(r.out, "tty-is-/dev/");
+
+	/* -n on a terminal: no pty, as OpenSSH, even with -t. */
+	MACSSH_PTY(&r, NULL, "-o", proxy("session-pty", NULL, log), "-o",
+		   identity, "-n", "-t", HOST, "tty");
+	CHECK_EQ(r.status, 1);
+	has(r.out, "not a tty");
 }
 
 /*

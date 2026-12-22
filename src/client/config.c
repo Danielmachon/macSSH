@@ -208,6 +208,7 @@ static const struct keyword keywords[] = {
 	SECONDS("ConnectTimeout", connect_timeout, CONFIG_UNSET),
 	CHOICE("ControlMaster", control_master, control_masters, 0),
 	FIXED("FingerprintHash", "SHA256"),
+	FLAG("ForkAfterAuthentication", fork_after_auth, 0),
 	CHOICE("ForwardAgent", forward_agent, only_no, 0),
 	CHOICE("ForwardX11", forward_x11, only_no, 0),
 	SPECIAL("GlobalKnownHostsFile", S_GLOBAL_KNOWN_HOSTS),
@@ -239,6 +240,7 @@ static const struct keyword keywords[] = {
 	NUMBER("ServerAliveCountMax", alive_count_max, 0, CONFIG_TIMEOUT_MAX,
 	       CONFIG_ALIVE_COUNT_DEFAULT),
 	NUMBER("ServerAliveInterval", alive_interval, 0, CONFIG_TIMEOUT_MAX, 0),
+	FLAG("StdinNull", stdin_null, 0),
 	CHOICE("StrictHostKeyChecking", strict, strictness, CONFIG_STRICT_ASK),
 	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
 	SPECIAL("User", S_USER),
@@ -1385,6 +1387,10 @@ int config_finish(struct config *c, const char *host, const char *user,
 		if (in_int(k) && *int_field(c, k) == CONFIG_UNSET)
 			*int_field(c, k) = k->def;
 	}
+
+	/* As ssh_config(5) says, and OpenSSH does only for -f. */
+	if (c->fork_after_auth)
+		c->stdin_null = true;
 
 	return err;
 }

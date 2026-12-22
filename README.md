@@ -41,6 +41,7 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 - Interactive shells on a pseudo-terminal
 - Variables sent to the server, with SendEnv
 - Keepalives, with ServerAliveInterval
+- Going to the background after login, with `-f`
 - git over macSSH: clone, fetch and push
 
 ### Connections and configuration
