@@ -407,7 +407,7 @@ static int read_config(struct config *cfg, const struct args *a,
 		return 0;
 
 	if (a->config)
-		return config_read(cfg, a->config, a->host, true);
+		return config_read(cfg, a->config, true);
 
 	/* A relative one is to be ignored, says the XDG spec. */
 	if (xdg && *xdg == '/')
@@ -419,13 +419,19 @@ static int read_config(struct config *cfg, const struct args *a,
 	if (n < 0 || (size_t)n >= sizeof(path))
 		return -ENAMETOOLONG;
 
-	return config_read(cfg, path, a->host, false);
+	return config_read(cfg, path, false);
 }
 
 static int setup(struct config *cfg, const struct args *a, const char *home,
 		 const char *login)
 {
 	int err;
+
+	err = config_target(cfg, a->host, a->user, home, login);
+	if (err) {
+		say_config_error(cfg, err, NULL);
+		return err;
+	}
 
 	for (size_t i = 0; i < a->n_opts; i++) {
 		const char *text = a->opts[i].text;
@@ -446,7 +452,7 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 
 	err = read_config(cfg, a, home);
 	if (!err)
-		err = config_finish(cfg, a->host, a->user, home, login);
+		err = config_finish(cfg);
 
 	if (err) {
 		say_config_error(cfg, err, NULL);
@@ -483,7 +489,7 @@ static int dump(const struct args *a)
 	if (a->tty != CONFIG_UNSET)
 		cfg.request_tty = a->tty;
 
-	if (config_dump(&cfg, a->host, stdout))
+	if (config_dump(&cfg, stdout))
 		log_err("cannot print the configuration: %s", strerror(EIO));
 	else
 		ret = EXIT_SUCCESS;

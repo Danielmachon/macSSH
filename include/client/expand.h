@@ -34,11 +34,20 @@ struct tokens {
 	char port[CONFIG_PORT_SIZE], uid[UID_SIZE];
 	char host[HOST_NAME_MAX + 1], short_host[HOST_NAME_MAX + 1];
 	char hash[HEX_DIGITS * CRYPTO_SHA1_LEN + 1];
+	char *host_name;	/* from tokens_now() */
+	bool unset;		/* expand() has met a variable not set */
 };
 
 /* The local tokens, and those known from the command line. */
-int tokens_init(struct tokens *t, const char *host, const char *home,
-		const char *login);
+int tokens_init(struct tokens *t, const struct config *c);
+
+/*
+ * All of them as they stand while @c is read, for Include: by HostName,
+ * Port and User if they are set yet, else by their defaults. Free them
+ * with tokens_free(), also after an error.
+ */
+int tokens_now(struct tokens *t, struct config *c);
+void tokens_free(struct tokens *t);
 
 /*
  * Replace *@s by its expansion, or fail naming @what: the @allowed

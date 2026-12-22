@@ -8,8 +8,7 @@
 
 #include "client/expand.h"
 
-int tokens_init(struct tokens *t, const char *host, const char *home,
-		const char *login)
+int tokens_init(struct tokens *t, const struct config *c)
 {
 	memset(t, 0, sizeof(*t));
 
@@ -19,21 +18,58 @@ int tokens_init(struct tokens *t, const char *host, const char *home,
 	memcpy(t->short_host, t->host, strcspn(t->host, "."));
 	snprintf(t->uid, sizeof(t->uid), "%lu", (unsigned long)getuid());
 
-	t->value['d'] = home;
+	t->value['d'] = c->home;
 	t->value['i'] = t->uid;
 	t->value['L'] = t->short_host;
 	t->value['l'] = t->host;
-	t->value['n'] = host;
-	t->value['u'] = login;
+	t->value['n'] = c->host;
+	t->value['u'] = c->login;
 
 	/* Until there are HostKeyAlias and ProxyJump. */
-	t->value['k'] = host;
+	t->value['k'] = c->host;
 	t->value['j'] = "";
 
 	/* HostName's own %h. */
-	t->value['h'] = host;
+	t->value['h'] = c->host;
 
 	return 0;
+}
+
+int tokens_now(struct tokens *t, struct config *c)
+{
+	uint16_t port = c->port ? c->port : CONFIG_DEFAULT_PORT;
+	int err = tokens_init(t, c);
+
+	if (err)
+		return err;
+
+	if (c->host_name) {
+		t->host_name = strdup(c->host_name);
+		if (!t->host_name)
+			return -ENOMEM;
+
+		err = expand(c, "HostName", &t->host_name, t, TOKENS_HOST,
+			     false);
+		if (err)
+			return err;
+
+		t->value['h'] = t->host_name;
+	}
+
+	snprintf(t->port, sizeof(t->port), "%hu", port);
+	t->value['p'] = t->port;
+	t->value['r'] = c->user ? c->user : c->login;
+
+	/* As OpenSSH: not the host as given, which it is in the end. */
+	t->value['k'] = t->value['h'];
+
+	return 0;
+}
+
+void tokens_free(struct tokens *t)
+{
+	free(t->host_name);
+	t->host_name = NULL;
 }
 
 /* %C, a name for the connection: OpenSSH's, so that both have the same. */
@@ -98,7 +134,7 @@ static int put_token(struct config *c, const char *what, FILE *f,
  * with a part missing is none that was meant.
  */
 static int put_variable(struct config *c, const char *what, FILE *f,
-			const char **s)
+			struct tokens *t, const char **s)
 {
 	const char *name = *s + strlen(VARIABLE_START), *value;
 	size_t n = strcspn(name, "}");
@@ -119,6 +155,7 @@ static int put_variable(struct config *c, const char *what, FILE *f,
 		err = config_error(c, "%s: the variable %s is not set", what,
 				   copy);
 
+	t->unset = !value;
 	free(copy);
 	*s = name + n;
 
@@ -142,7 +179,7 @@ int expand(struct config *c, const char *what, char **s, struct tokens *t,
 			err = put_token(c, what, f, t, allowed, *++p);
 		else if (env && !strncmp(p, VARIABLE_START,
 					 strlen(VARIABLE_START)))
-			err = put_variable(c, what, f, &p);
+			err = put_variable(c, what, f, t, &p);
 		else
 			fputc(*p, f);
 	}

@@ -48,7 +48,8 @@ static void setup(void)
 	snprintf(opt, sizeof(opt), "UserKnownHostsFile %s", known);
 	assert(config_option(&cfg, opt) == 0);
 	assert(config_option(&cfg, "UpdateHostKeys yes") == 0);
-	assert(config_finish(&cfg, HOST, NULL, dir, "u") == 0);
+	assert(config_target(&cfg, HOST, NULL, dir, "u") == 0);
+	assert(config_finish(&cfg) == 0);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);

@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <limits.h>
 #include <netdb.h>
 #include <stdarg.h>
@@ -24,6 +25,10 @@
 #define ASCII_DEL	0x7f
 /* Who besides us may write to the file. */
 #define WRITABLE_BY_OTHERS	0022
+/* What glob() treats apart. */
+#define GLOB_SPECIAL	"*?[\\"
+/* The most one byte becomes for glob() to take it as it is: \ and it. */
+#define GLOB_QUOTED_MAX	2
 /* The most names a keyword takes; a NULL name ends a shorter list. */
 #define CHOICES_MAX	12
 /* The value of a name that macSSH refuses, saying why. */
@@ -54,6 +59,7 @@ enum special {
 	S_HOST,
 	S_IDENTITY_AGENT,
 	S_IDENTITY_FILE,
+	S_INCLUDE,
 	S_PORT,
 	S_PROXY_COMMAND,
 	S_REFUSE_CONNECTION,
@@ -219,7 +225,7 @@ static const struct keyword keywords[] = {
 	SPECIAL("IdentityAgent", S_IDENTITY_AGENT),
 	SPECIAL("IdentityFile", S_IDENTITY_FILE),
 	STRING("IgnoreUnknown", ignore_unknown),
-	LATER("Include"),
+	SPECIAL("Include", S_INCLUDE),
 	FIXED("KexAlgorithms", KEX_METHOD),
 	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
 	FIXED("MACs", NULL),
@@ -306,15 +312,17 @@ static const char *const global_files[] = {
 
 /* Where a line comes from, for messages. */
 struct where {
-	const char *file;
+	const char *file;	/* NULL for an option */
 	unsigned long line;
+	const char *dir;	/* put before the relative names of Include */
+	int depth;		/* how many Include lines led to it */
+	bool dead;		/* one of which does not apply: only check */
 };
 
 /* A line being taken: the words after its keyword, and its context. */
 struct line {
 	const struct where *w;
 	const char *raw;	/* the line as it was, for commands */
-	const char *host;	/* the host it is read for; NULL for -o */
 	bool *active;		/* whether the line applies; Host sets it */
 	char **arg;
 	int argc;
@@ -805,6 +813,165 @@ static int typed(struct config *c, const struct keyword *k,
 	return err;
 }
 
+/* Include and what reads files call each other. */
+static int read_file(struct config *c, struct where *w, bool required);
+
+/* What is wrong in @c->err, after where that is. */
+static int fail_there(struct config *c, const struct where *w)
+{
+	char why[CONFIG_ERR_MAX];
+
+	memcpy(why, c->err, sizeof(why));
+
+	return fail(c, w, "%s", why);
+}
+
+/* @s for glob() to take as it is. */
+static char *quote_glob(const char *s)
+{
+	char *out, *p;
+
+	out = malloc(strlen(s) * GLOB_QUOTED_MAX + 1);
+	p = out;
+
+	if (!out)
+		return NULL;
+
+	for (; *s; s++) {
+		if (strchr(GLOB_SPECIAL, *s))
+			*p++ = '\\';
+
+		*p++ = *s;
+	}
+
+	*p = '\0';
+
+	return out;
+}
+
+/*
+ * The pattern for glob() of the name @arg in an Include line: a relative
+ * one is in the directory of the configuration. NULL to pass over it.
+ */
+static int include_pattern(struct config *c, const struct line *l,
+			   const char *arg, char **pattern)
+{
+	char *name = strdup(arg), *dir = NULL;
+	struct tokens t = { 0 };
+	int err = -ENOMEM;
+
+	*pattern = NULL;
+
+	if (!name)
+		return err;
+
+	err = tokens_now(&t, c);
+	if (!err)
+		err = expand(c, "Include", &name, &t, TOKENS_ALL, true);
+
+	tokens_free(&t);
+
+	/* What is needed only where the line applies may not be set here. */
+	if (t.unset && !*l->active) {
+		log_debug("%s:%lu: passed over: %s", l->w->file, l->w->line,
+			  c->err);
+		c->err[0] = '\0';
+		err = 0;
+		goto out;
+	}
+
+	if (err)
+		goto out;
+
+	dir = quote_glob(*name == '~' ? c->home : l->w->dir);
+	if (!dir) {
+		err = -ENOMEM;
+		goto out;
+	}
+
+	if (*name == '~')
+		err = expand_home(c, &name, dir);
+
+	if (!err && asprintf(pattern, "%s%s", *name == '/' ? "" : dir,
+			     name) < 0) {
+		*pattern = NULL;
+		err = -ENOMEM;
+	}
+
+out:
+	free(dir);
+	free(name);
+
+	return err == -EINVAL ? fail_there(c, l->w) : err;
+}
+
+/*
+ * Read the files that @arg of an Include line stands for, in the order
+ * of their names. That there is none is no error. Where the line does not
+ * apply they are read as well, as OpenSSH does, to find mistakes.
+ */
+static int include_files(struct config *c, const struct line *l,
+			 const char *arg)
+{
+	struct where w;
+	char *pattern;
+	glob_t files;
+	int err;
+
+	err = include_pattern(c, l, arg, &pattern);
+	if (err || !pattern)
+		return err;
+
+	switch (glob(pattern, 0, NULL, &files)) {
+	case 0:
+		if (l->w->depth == CONFIG_DEPTH_MAX)
+			err = fail(c, l->w, "Include: more than %d deep",
+				   CONFIG_DEPTH_MAX);
+
+		for (size_t i = 0; !err && i < files.gl_pathc; i++) {
+			w = (struct where){
+				.file = files.gl_pathv[i],
+				.dir = l->w->dir,
+				.depth = l->w->depth + 1,
+				.dead = !*l->active,
+			};
+			err = read_file(c, &w, false);
+		}
+
+		break;
+	case GLOB_NOMATCH:
+		log_debug("%s:%lu: Include: no file %s", l->w->file,
+			  l->w->line, pattern);
+		break;
+	default:
+		err = -ENOMEM;
+	}
+
+	globfree(&files);
+	free(pattern);
+
+	return err;
+}
+
+static int include(struct config *c, const struct line *l)
+{
+	int err = 0;
+
+	if (!l->w->file)
+		return fail(c, l->w, "Include is not an option");
+
+	if (!l->argc)
+		return fail(c, l->w, "Include needs a file");
+
+	if (!empty_free(l->arg, l->argc))
+		return fail(c, l->w, "Include: an empty name");
+
+	for (int i = 0; !err && i < l->argc; i++)
+		err = include_files(c, l, l->arg[i]);
+
+	return err;
+}
+
 /* A keyword with a case of its own. */
 static int special(struct config *c, const struct keyword *k,
 		   const struct line *l)
@@ -823,7 +990,7 @@ static int special(struct config *c, const struct keyword *k,
 				 &c->user_known_hosts : &c->global_known_hosts,
 				 arg, argc, *l->active);
 	case S_HOST:
-		if (!l->host)
+		if (!w->file)
 			return fail(c, w, "Host is not an option");
 
 		if (!argc)
@@ -832,7 +999,7 @@ static int special(struct config *c, const struct keyword *k,
 		if (!empty_free(arg, argc))
 			return fail(c, w, "Host: an empty pattern");
 
-		*l->active = host_matches(arg, argc, l->host);
+		*l->active = !w->dead && host_matches(arg, argc, c->host);
 		return 0;
 	case S_IDENTITY_AGENT:
 		err = one_arg(c, w, k->name, argc);
@@ -851,6 +1018,8 @@ static int special(struct config *c, const struct keyword *k,
 			err = add_item(c, w, &c->identities, k->name, arg[0]);
 
 		return err;
+	case S_INCLUDE:
+		return include(c, l);
 	case S_PORT:
 		err = one_arg(c, w, k->name, argc);
 		if (!err)
@@ -889,7 +1058,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		/* One from -o is checked as the command line's is. */
 		if (!err && *l->active && !c->user)
-			c->user_from_option = !l->host;
+			c->user_from_option = !l->w->file;
 
 		if (!err && *l->active)
 			err = set_string(&c->user, arg[0]);
@@ -913,13 +1082,13 @@ static void say_ignored(const struct where *w, const char *keyword)
 
 /*
  * One line, which may be changed. *@active says whether the lines apply
- * to the host, and a Host line changes it; @host is NULL for -o.
+ * to the host, and a Host line changes it.
  */
 static int take_line(struct config *c, const struct where *w, char *s,
-		     const char *host, bool *active)
+		     bool *active)
 {
-	struct line l = { .w = w, .host = host, .active = active };
 	char *argv[CONFIG_ARGS_MAX + 1], *kw, *raw = strdup(s);
+	struct line l = { .w = w, .active = active };
 	const struct keyword *k;
 	int argc, err;
 
@@ -980,6 +1149,52 @@ out:
 	return err;
 }
 
+/*
+ * A host or user name from the command line, which a shell may see in
+ * ProxyCommand: none of its special characters, no blank, control or
+ * leading '-' (OpenSSH's ssh_valid_hostname() and ssh_valid_ruser(),
+ * CVE-2023-51385).
+ */
+static bool shell_safe(const char *s, const char *also)
+{
+	if (!s[0] || s[0] == '-' || strpbrk(s, "'`\"$\\;&<>|(){}") ||
+	    strpbrk(s, also))
+		return false;
+
+	for (; *s; s++) {
+		if ((unsigned char)*s <= ' ' || *s == ASCII_DEL)
+			return false;
+	}
+
+	return true;
+}
+
+int config_target(struct config *c, const char *host, const char *user,
+		  const char *home, const char *login)
+{
+	struct where w = { 0 };
+
+	if (!shell_safe(host, ","))
+		return fail(c, &w, "%s: not a host name macSSH takes", host);
+
+	if (user && !shell_safe(user, ""))
+		return fail(c, &w, "%s: not a user name macSSH takes", user);
+
+	c->host = host;
+	c->home = home;
+	c->login = login;
+	c->user_given = user;
+
+	if (user) {
+		free(c->user);
+		c->user = strdup(user);
+		if (!c->user)
+			return -ENOMEM;
+	}
+
+	return 0;
+}
+
 int config_option(struct config *c, const char *opt)
 {
 	struct where w = { 0 };
@@ -995,23 +1210,23 @@ int config_option(struct config *c, const char *opt)
 		return -ENOMEM;
 
 	trim(s);
-	err = take_line(c, &w, s, NULL, &active);
+	err = take_line(c, &w, s, &active);
 	free(s);
 
 	return err;
 }
 
-int config_parse(struct config *c, const char *text, size_t len,
-		 const char *file, const char *host)
+/* Take the lines of @text, from @w. */
+static int parse(struct config *c, const char *text, size_t len,
+		 struct where *w)
 {
-	struct where w = { .file = file };
 	char buf[CONFIG_LINE_MAX + 1];
-	bool active = true;
+	bool active = !w->dead;
 	size_t off = 0;
 	int err = 0;
 
 	if (memchr(text, '\0', len))
-		return fail(c, &w, "a NUL byte in the file");
+		return fail(c, w, "a NUL byte in the file");
 
 	while (!err && off < len) {
 		const char *nl = memchr(text + off, '\n', len - off);
@@ -1019,82 +1234,121 @@ int config_parse(struct config *c, const char *text, size_t len,
 
 		n = nl ? (size_t)(nl - text) - off : len - off;
 
-		w.line++;
+		w->line++;
 
 		if (n > CONFIG_LINE_MAX)
-			return fail(c, &w, "line too long");
+			return fail(c, w, "line too long");
 
 		memcpy(buf, text + off, n);
 		buf[n] = '\0';
 		trim(buf);
-		err = take_line(c, &w, buf, host, &active);
+		err = take_line(c, w, buf, &active);
 		off += n + 1;
 	}
 
 	return err;
 }
 
-int config_read(struct config *c, const char *path, const char *host,
-		bool required)
+int config_parse(struct config *c, const char *text, size_t len,
+		 const char *file)
 {
-	struct where w = { .file = path };
+	struct where w = { .file = file, .dir = "" };
+
+	return parse(c, text, len, &w);
+}
+
+/* Take the @len bytes of @fd, the file @w. */
+static int read_lines(struct config *c, struct where *w, int fd, size_t len)
+{
+	char *text = malloc(len + 1);
+	size_t n = 0;
+	int err;
+
+	if (!text)
+		return -ENOMEM;
+
+	while (n < len) {
+		ssize_t got = read(fd, text + n, len - n);
+
+		if (got <= 0)
+			break;
+
+		n += got;
+	}
+
+	if (n < len)
+		err = fail(c, w, "cannot read");
+	else
+		err = parse(c, text, n, w);
+
+	free(text);
+
+	return err;
+}
+
+static int read_file(struct config *c, struct where *w, bool required)
+{
 	struct stat st;
-	ssize_t n = 0;
 	int err, fd;
-	char *text;
 
 	/* Read nothing, as with -F none. */
-	if (!strcmp(path, "/dev/null"))
+	if (!strcmp(w->file, "/dev/null"))
 		return 0;
 
-	fd = open(path, O_RDONLY | O_CLOEXEC);
+	/* What is no file must not make us wait for it to open. */
+	fd = open(w->file, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
 	if (fd < 0 && errno == ENOENT && !required)
 		return 0;
 
 	if (fd < 0)
-		return fail(c, &w, "cannot open: %s", strerror(errno));
+		return fail(c, w, "cannot open: %s", strerror(errno));
 
 	if (fstat(fd, &st)) {
-		err = fail(c, &w, "%s", strerror(errno));
+		err = fail(c, w, "%s", strerror(errno));
+		goto out;
+	}
+
+	/* A pattern of Include may take in directories. */
+	if (w->depth && S_ISDIR(st.st_mode)) {
+		err = 0;
 		goto out;
 	}
 
 	/* It can name a command to run: no one else may change it. */
 	if (!S_ISREG(st.st_mode) || (st.st_uid && st.st_uid != getuid()) ||
 	    st.st_mode & WRITABLE_BY_OTHERS) {
-		err = fail(c, &w, "bad owner or permissions");
+		err = fail(c, w, "bad owner or permissions");
 		goto out;
 	}
 
 	if (st.st_size > CONFIG_SIZE_MAX) {
-		err = fail(c, &w, "larger than %d bytes", CONFIG_SIZE_MAX);
+		err = fail(c, w, "larger than %d bytes", CONFIG_SIZE_MAX);
 		goto out;
 	}
 
-	text = malloc(st.st_size + 1);
-	if (!text) {
-		err = -ENOMEM;
-		goto out;
-	}
-
-	while (n < st.st_size) {
-		ssize_t r = read(fd, text + n, st.st_size - n);
-
-		if (r <= 0)
-			break;
-
-		n += r;
-	}
-
-	if (n < st.st_size)
-		err = fail(c, &w, "cannot read");
-	else
-		err = config_parse(c, text, n, path, host);
-
-	free(text);
+	log_debug("reading the configuration %s", w->file);
+	err = read_lines(c, w, fd, st.st_size);
 
 out:
 	close(fd);
+
+	return err;
+}
+
+int config_read(struct config *c, const char *path, bool required)
+{
+	const char *slash = strrchr(path, '/');
+	struct where w = { .file = path };
+	char *dir;
+	int err;
+
+	dir = strndup(path, slash ? slash - path + 1 : 0);
+	if (!dir)
+		return -ENOMEM;
+
+	w.dir = dir;
+	err = read_file(c, &w, required);
+	free(dir);
 
 	return err;
 }
@@ -1116,26 +1370,6 @@ static int default_files(struct config_files *f, const char *const *paths,
 	}
 
 	return 0;
-}
-
-/*
- * A host or user name from the command line, which a shell may see in
- * ProxyCommand: none of its special characters, no blank, control or
- * leading '-' (OpenSSH's ssh_valid_hostname() and ssh_valid_ruser(),
- * CVE-2023-51385).
- */
-static bool shell_safe(const char *s, const char *also)
-{
-	if (!s[0] || s[0] == '-' || strpbrk(s, "'`\"$\\;&<>|(){}") ||
-	    strpbrk(s, also))
-		return false;
-
-	for (; *s; s++) {
-		if ((unsigned char)*s <= ' ' || *s == ASCII_DEL)
-			return false;
-	}
-
-	return true;
 }
 
 /*
@@ -1210,29 +1444,15 @@ static int expand_user(struct config *c, struct tokens *t)
 	return 0;
 }
 
-int config_finish(struct config *c, const char *host, const char *user,
-		  const char *home, const char *login)
+int config_finish(struct config *c)
 {
 	struct where w = { 0 };
 	struct tokens t;
 	int err;
 
-	if (!shell_safe(host, ","))
-		return fail(c, &w, "%s: not a host name macSSH takes", host);
-
-	if (user && !shell_safe(user, ""))
-		return fail(c, &w, "%s: not a user name macSSH takes", user);
-
-	err = tokens_init(&t, host, home, login);
+	err = tokens_init(&t, c);
 	if (err)
 		return err;
-
-	if (user) {
-		free(c->user);
-		c->user = strdup(user);
-		if (!c->user)
-			return -ENOMEM;
-	}
 
 	if (!c->port)
 		c->port = CONFIG_DEFAULT_PORT;
@@ -1242,7 +1462,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 		err = expand(c, "HostName", &c->host_name, &t,
 			     TOKENS_HOST, false);
 	else
-		err = set_string(&c->host_name, host);
+		err = set_string(&c->host_name, c->host);
 
 	if (!err)
 		err = one_spelling(&c->host_name);
@@ -1251,11 +1471,11 @@ int config_finish(struct config *c, const char *host, const char *user,
 	t.value['h'] = c->host_name;
 	t.value['p'] = t.port;
 
-	if (!err && !user && c->user)
+	if (!err && !c->user_given && c->user)
 		err = expand_user(c, &t);
 
 	if (!err)
-		err = set_string(&c->user, login);
+		err = set_string(&c->user, c->login);
 
 	t.value['r'] = c->user;
 
@@ -1301,7 +1521,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 				  &c->user_known_hosts.path[i], &t);
 
 	for (size_t i = 0; !err && i < c->global_known_hosts.n; i++)
-		err = expand_home(c, &c->global_known_hosts.path[i], home);
+		err = expand_home(c, &c->global_known_hosts.path[i], c->home);
 
 	if (!err && !c->identities.n)
 		err = add_item(c, &w, &c->identities, "IdentityFile",
@@ -1402,6 +1622,7 @@ static void dump_special(FILE *f, const char *name, const struct config *c,
 		dump_files(f, name, &c->user_known_hosts);
 		break;
 	case S_HOST:
+	case S_INCLUDE:
 	case S_NONE:
 	case S_REFUSE_CONNECTION:
 		break;
@@ -1445,9 +1666,9 @@ static void dump_keyword(FILE *f, const char *name, const struct config *c,
 	}
 }
 
-int config_dump(const struct config *c, const char *host, FILE *f)
+int config_dump(const struct config *c, FILE *f)
 {
-	fprintf(f, "host %s\n", host);
+	fprintf(f, "host %s\n", c->host);
 
 	for (size_t i = 0; i < ARRAY_SIZE(dump_order); i++) {
 		const struct keyword *k = find_keyword(dump_order[i]);

@@ -47,7 +47,7 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 
 - TCP to each address of a host in turn, IPv4 and IPv6
 - ProxyCommand
-- A configuration file in `ssh_config` syntax, with Host blocks
+- A configuration file in `ssh_config` syntax, with Host blocks and Include
 - Tokens such as %h and %C, and ${VARIABLE}, where OpenSSH has them
 - `-G` prints the configuration for a host, as `ssh -G` does
 - One line on stderr for each connection says what protected it

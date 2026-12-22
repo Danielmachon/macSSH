@@ -4,16 +4,25 @@
  * The first byte picks the host: one of a few, or the first line of
  * the input, which is also given as an -o option first.
  *
+ * An Include of a name with SELF in it reads the input again; no other
+ * finds a file.
+ *
  * Nothing may crash or leak; a mistake must say where it is; what is
  * filled in must be complete and within its limits, and -G prints it
  * starting with the host.
  */
 
+#define _GNU_SOURCE	/* memfd_create() */
+
 #include <assert.h>
 #include <errno.h>
+#include <glob.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "client/config.h"
 #include "util/mem.h"
@@ -23,6 +32,40 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 static const char *const hosts[] = {
 	"h", "example.org", "10.0.0.1", "a.b.c",
 };
+
+/* The input less its first byte, for Include. */
+static const char *self;
+static size_t self_len;
+
+/* Instead of the C library's, so that no file is read but the input. */
+int glob(const char *pattern, int flags, int (*err)(const char *, int),
+	 glob_t *files)
+{
+	static char name[32], *names[] = { name, NULL };
+	static int fd = -1;
+
+	memset(files, 0, sizeof(*files));
+
+	if (!strstr(pattern, "SELF"))
+		return GLOB_NOMATCH;
+
+	if (fd < 0) {
+		fd = memfd_create("self", MFD_CLOEXEC);
+		assert(fd >= 0 && !fchmod(fd, 0600));
+		snprintf(name, sizeof(name), "/proc/self/fd/%d", fd);
+	}
+
+	assert(!ftruncate(fd, 0));
+	assert(pwrite(fd, self, self_len, 0) == (ssize_t)self_len);
+	files->gl_pathc = 1;
+	files->gl_pathv = names;
+
+	return 0;
+}
+
+void globfree(glob_t *files)
+{
+}
 
 static void check_filled(const struct config *c)
 {
@@ -66,7 +109,7 @@ static void check_dumped(const struct config *c, const char *host)
 	assert(f);
 
 	/* A full buffer is a failed write. */
-	if (!config_dump(c, host, f))
+	if (!config_dump(c, f))
 		assert(!strncmp(out, "host ", n) &&
 		       !strncmp(out + n, host, strlen(host)));
 
@@ -78,7 +121,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	char *text, *first = NULL;
 	const char *host;
 	struct config c;
-	int err = 0;
+	int err;
 
 	if (!size)
 		return 0;
@@ -87,6 +130,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	text = malloc(size - 1 ? size - 1 : 1);
 	assert(text);
 	memcpy(text, data + 1, size - 1);
+	self = text;
+	self_len = size - 1;
 	config_init(&c);
 
 	if (data[0] < ARRAY_SIZE(hosts)) {
@@ -100,14 +145,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		first = strndup(text, n);
 		assert(first);
 		host = first;
-		err = config_option(&c, first);
 	}
 
-	if (!err)
-		err = config_parse(&c, text, size - 1, "fuzz", host);
+	err = config_target(&c, host, NULL, "/home/u", "u");
+
+	if (!err && first)
+		err = config_option(&c, first);
 
 	if (!err)
-		err = config_finish(&c, host, NULL, "/home/u", "u");
+		err = config_parse(&c, text, size - 1, "fuzz");
+
+	if (!err)
+		err = config_finish(&c);
 
 	if (err == -EINVAL)
 		assert(c.err[0]);
