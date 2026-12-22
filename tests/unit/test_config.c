@@ -922,6 +922,34 @@ TEST(not_yet)
 	config_free(&c);
 }
 
+/* SetEnv: NAME=VALUE words of the first line, a name once, expanded. */
+TEST(set_env)
+{
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "Host other\nSetEnv O=1\nHost *\n"
+		  "SetEnv AB=1 B=%h:%r \"C=a b\" AB=2 D= A=3\nSetEnv E=5\n",
+	      "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.set_env.n, 5);
+	CHECK(!strcmp(c.set_env.item[0], "AB=1"));
+	CHECK(!strcmp(c.set_env.item[1], "B=h:u"));
+	CHECK(!strcmp(c.set_env.item[2], "C=a b"));
+	CHECK(!strcmp(c.set_env.item[3], "D="));
+	CHECK(!strcmp(c.set_env.item[4], "A=3"));
+	config_free(&c);
+	config_init(&c);
+	parse(&c, "SetEnv A\n", "h", -EINVAL, "SetEnv: A is not NAME=VALUE");
+	parse(&c, "SetEnv A=1 =x\n", "h", -EINVAL, "=x is not NAME=VALUE");
+	parse(&c, "SetEnv A-B=x\n", "h", -EINVAL, "is not NAME=VALUE");
+	parse(&c, "SetEnv\n", "h", -EINVAL, "SetEnv needs NAME=VALUE");
+	parse(&c, "SetEnv A=%x\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), -EINVAL);
+	CHECK(strstr(c.err, "SetEnv: unknown token %x"));
+	config_free(&c);
+}
+
 /* -G's lines, in OpenSSH's order and words, for a finished config. */
 TEST(dump)
 {
@@ -956,6 +984,8 @@ TEST(dump)
 		"userknownhostsfile /kh/1 /kh/2\n"
 		"sendenv LANG\n"
 		"sendenv LC_*\n"
+		"setenv A=real\n"
+		"setenv B=\n"
 		"forwardagent no\n"
 		"connecttimeout 10\n"
 		"proxycommand nc real 2222\n";
@@ -972,7 +1002,7 @@ TEST(dump)
 		  "IdentityAgent none\nLogLevel DEBUG3\n"
 		  "IdentityFile /k/a\nIdentityFile ~/b\n"
 		  "GlobalKnownHostsFile none\nUserKnownHostsFile /kh/1 /kh/2\n"
-		  "SendEnv LANG LC_*\nConnectTimeout 10\n"
+		  "SendEnv LANG LC_*\nSetEnv A=%h B=\nConnectTimeout 10\n"
 		  "ProxyCommand nc %h %p\nRemoteCommand echo %r\n", "h", 0,
 		  NULL);
 	CHECK_EQ(finish(&c, "h"), 0);
@@ -1193,6 +1223,7 @@ int main(void)
 	RUN(log_levels);
 	RUN(ignore_unknown);
 	RUN(not_yet);
+	RUN(set_env);
 	RUN(off_values);
 	RUN(remote_command);
 

@@ -74,6 +74,7 @@ enum config_tty {
 struct config_list {
 	char *item[CONFIG_LIST_MAX];
 	size_t n;
+	bool set;	/* for words of one line: given, even as none */
 };
 
 /* A list of known_hosts files; set with none in it for "none". */
@@ -98,6 +99,7 @@ struct config {
 	int log_level;			/* an enum config_log */
 	struct config_list identities;	/* IdentityFile */
 	struct config_list send_env;	/* SendEnv patterns */
+	struct config_list set_env;	/* SetEnv's NAME=VALUE */
 	/* IdentityAgent: a socket, CONFIG_AGENT_FROM_ENV, NULL for none. */
 	char *identity_agent;
 	bool identity_agent_set;

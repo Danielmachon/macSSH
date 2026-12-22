@@ -39,7 +39,7 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 
 - Remote commands, with their exit status
 - Interactive shells on a pseudo-terminal
-- Variables sent to the server, with SendEnv
+- Variables sent to the server, with SendEnv and SetEnv
 - Keepalives, with ServerAliveInterval
 - git over macSSH: clone, fetch and push
 

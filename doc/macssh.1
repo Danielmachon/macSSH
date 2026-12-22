@@ -307,6 +307,28 @@ and
 .BR auto ,
 the default, asks for a pseudo-terminal for a shell on a terminal.
 .TP
+.BI SetEnv " NAME=VALUE ..."
+Set these variables for the remote command, as OpenSSH does: the words
+of the first line that applies, a name given twice keeping its first
+value, with
+.BR %h ,
+.BR %n ,
+.BR %p ,
+.B %r
+and
+.B %%
+in the values.
+A ${VARIABLE} in one is not expanded yet.
+A name has letters, digits and _ only.
+.B TERM
+also sets the terminal's type for the server, unless it is empty.
+They are sent after those of
+.BR SendEnv ,
+so that the server takes them over those.
+The server must accept them, as sshd's
+.B AcceptEnv
+does.
+.TP
 .BI ServerAliveInterval " seconds"
 After this long with nothing from the server, send it a keepalive
 that wants a reply. Default 0, none.
