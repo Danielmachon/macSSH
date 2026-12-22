@@ -303,6 +303,7 @@ TEST(port)
 
 TEST(refused)
 {
+	static const char *const renamed[] = { "HostName real", NULL };
 	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
 	static const char *const batch[] = { "BatchMode yes", NULL };
 	static const char *const accept_new[] = {
@@ -327,10 +328,11 @@ TEST(refused)
 	r.c.k.why = KEX_HOST_KEY_REFUSED;
 	CHECK(!conn_refused(&r.c, -EBADMSG));
 	done(&r);
-	run(&r, KEXED, NULL, false);
+	run(&r, KEXED, renamed, false);
 	CHECK_EQ(r.err, -EPERM);
 	check_said("no terminal to ask on");
-	check_said("macssh --probe testhost");
+	/* By the name that the configuration goes by. */
+	check_said("macssh --probe testhost ");
 	done(&r);
 	CHECK(!known_text()[0]);
 
