@@ -291,6 +291,7 @@ static int wait_open(struct transport *t)
 static int tcp_setup_host(struct fixture *f, const char *host)
 {
 	struct pollfd pfd;
+	uint64_t deadline;
 	int err, fd;
 
 	if (listen_fd < 0)
@@ -306,10 +307,22 @@ static int tcp_setup_host(struct fixture *f, const char *host)
 	if (err)
 		return err;
 
-	/* The kernel completes the handshake before we accept. */
+	/*
+	 * The kernel completes the handshake before we accept. Drive the
+	 * transport meanwhile: a name may give an address first that no
+	 * one listens on, such as ::1 for localhost in a container, and
+	 * the transport moves on from it only as it runs.
+	 */
+	deadline = now_ms() + 5000;
 	pfd = (struct pollfd){ listen_fd, POLLIN, 0 };
-	if (poll(&pfd, 1, 5000) != 1)
-		return -ETIMEDOUT;
+	while (!(pfd.revents & POLLIN)) {
+		if (now_ms() >= deadline)
+			return -ETIMEDOUT;
+
+		err = transport_wait(f->t, false, &pfd, 1, 100);
+		if (err)
+			return err;
+	}
 
 	fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
 	if (fd < 0)

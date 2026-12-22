@@ -10,7 +10,8 @@
 #                      or a memory access in macSSH's glue
 # make cross TRIPLET=t build for another architecture and run every test
 #                      there under QEMU (tests/ext/cross.sh)
-# make checkpatch      run the kernel's checkpatch.pl on master..HEAD
+# make checkpatch      run the kernel's checkpatch.pl on each commit of
+#                      CHECKPATCH_RANGE (master..HEAD); any output fails
 # make V=1             show the full commands
 
 VERSION := 0.1
@@ -25,6 +26,7 @@ O	?= $(if $(filter 1,$(CT_MARKS)),build-ct,$(O_SAN))
 FUZZ_CC		?= clang
 FUZZ_TIME	?= 60
 CHECKPATCH	?= checkpatch.pl
+CHECKPATCH_RANGE ?= master..HEAD
 
 # Where make interop builds the servers it tests against.
 EXT		:= tests/ext/build
@@ -209,11 +211,12 @@ empty :=
 space := $(empty) $(empty)
 
 checkpatch:
-	@rm -rf $(O)/patches && mkdir -p $(O)/patches
-	$(Q)git format-patch -q -o $(O)/patches master..HEAD -- . ':!doc/rfc'
-	$(Q)fail=0; for p in $(O)/patches/*.patch; do \
-		$(CHECKPATCH) --no-tree --strict --show-types --quiet \
-			--ignore $(subst $(space),$(comma),$(strip $(CHECKPATCH_IGNORE))) $$p || fail=1; \
+	$(Q)fail=0; for c in $$(git rev-list --reverse --no-merges $(CHECKPATCH_RANGE)); do \
+		out=$$(git format-patch -1 --stdout $$c -- . ':!doc/rfc' | \
+		       $(CHECKPATCH) --no-tree --strict --show-types --quiet \
+			--ignore $(subst $(space),$(comma),$(strip $(CHECKPATCH_IGNORE))) -); \
+		if [ -n "$$out" ]; then git log -1 --format='%h %s' $$c; \
+			printf '%s\n' "$$out"; fail=1; fi; \
 	done; exit $$fail
 
 clean:
