@@ -20,6 +20,7 @@
 
 #include "client/conn.h"
 #include "client/knownhosts.h"
+#include "client/loop.h"
 #include "util/buf.h"
 
 #define HOSTKEYS_ADVERT		"hostkeys-00@openssh.com"
@@ -42,6 +43,12 @@ struct hostkeys {
  * -EPROTO for a second one, which the draft forbids.
  */
 int hostkeys_offered(struct hostkeys *h, struct conn *c, struct rd *r);
+
+/*
+ * Take the list from the server of @l's connection when it comes. @h is
+ * zeroed before, and conn_forget() ends what it waits for.
+ */
+int hostkeys_watch(struct hostkeys *h, struct loop *l);
 
 /*
  * The reply to our hostkeys-prove-00@openssh.com, @len bytes at @pl:

@@ -171,17 +171,6 @@ static int reply(struct run *r)
 	return 0;
 }
 
-/* The server's list of its host keys. */
-static int host_keys(struct loop *l, void *arg, struct rd *rd)
-{
-	struct run *r = arg;
-	int err;
-
-	err = hostkeys_offered(&r->hk, r->c, rd);
-
-	return err ? err : 1;
-}
-
 /* The session channel's events; its data is the pump's. */
 static int event(struct loop *l, void *arg, struct channel *ch, int ev)
 {
@@ -297,7 +286,7 @@ static int run_loop(struct run *r)
 	}
 
 	if (!err)
-		err = loop_on_request(&r->l, HOSTKEYS_ADVERT, host_keys, r);
+		err = hostkeys_watch(&r->hk, &r->l);
 
 	return err ? err : loop_run(&r->l);
 }

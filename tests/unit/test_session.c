@@ -118,6 +118,34 @@ TEST(no_more_sessions)
 	close(null);
 }
 
+/* hostkeys-00@openssh.com. */
+#define HOSTKEYS_HEX	"00000017 686f73746b6579732d303040" \
+			"6f70656e7373682e636f6d"
+/* Its list is taken, and answered if asked, but once a connection. */
+#define LISTED		"packet 50 " HOSTKEYS_HEX " 01\n" \
+			"expect 81\n" \
+			"packet 50 " HOSTKEYS_HEX " 00\n" \
+			"expect 97 00000005\n" \
+			"expect 1\n"
+
+/* A session listens for the server's host keys. */
+TEST(host_keys)
+{
+	int null = open("/dev/null", O_RDWR);
+	struct session_opts o = {
+		.command = "cmd", .in = null, .out = null, .err = null,
+	};
+	struct run r;
+
+	CHECK_EQ(start(&r, KEXED CONFIRM
+		"expect 98 00000005 " EXEC_HEX " 00000003 636d64\n"
+		LISTED), 0);
+	CHECK_EQ(session_run(&r.c, &o), SESSION_EXIT_ERROR);
+	stop(&r);
+	CHECK(!access(ok_path, F_OK));
+	close(null);
+}
+
 /*
  * A command: its input, output, stderr and exit status. No input goes
  * before the server has taken the command: what it asks meanwhile is
@@ -304,6 +332,7 @@ int main(int argc, char **argv)
 	/* The verdict and the host key added are not this test's. */
 	log_set_level(LOG_ERR);
 	RUN(command);
+	RUN(host_keys);
 	RUN(no_more_sessions);
 	RUN(rekey_across_close);
 	RUN(late_reader);
