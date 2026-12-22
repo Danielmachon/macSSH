@@ -165,6 +165,12 @@ int config_parse(struct config *c, const char *text, size_t len,
 int config_read(struct config *c, const char *path, bool required);
 
 /*
+ * The same for the machine's file, which need not exist. As with
+ * OpenSSH, its Include lines cannot name files in a home directory.
+ */
+int config_read_system(struct config *c, const char *path);
+
+/*
  * Fill in what was not set: HostName is the host given, Port 22, User
  * the login name, the known_hosts files OpenSSH reads,
  * StrictHostKeyChecking ask, IdentityFile CONFIG_DEFAULT_IDENTITY,

@@ -5,9 +5,13 @@
  * terminal.
  */
 
+#define _GNU_SOURCE	/* unshare */
+
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -32,6 +36,8 @@
 #define ARGS_MAX	32
 #define PATH_SIZE	(TEST_DIR_MAX + 64)
 #define OUT_MAX		16384
+/* A child's exit status where it cannot make a namespace. */
+#define NO_NAMESPACE	77
 
 static char macssh_path[4096], peer_path[4096];
 static char dir[TEST_DIR_MAX], known[PATH_SIZE], xdg[PATH_SIZE];
@@ -564,6 +570,114 @@ TEST(changed)
 	CHECK(!r.out[0]);
 }
 
+/* Put @text into the file @name of the directory that is our /etc. */
+static void put_etc(const char *name, const char *text)
+{
+	char path[2 * PATH_SIZE];
+
+	snprintf(path, sizeof(path), "%s/etc/%s", dir, name);
+	put_file(path, text);
+}
+
+/* /etc/macssh/config: after the user's, and not with -F. */
+static void system_config(void)
+{
+	char path[PATH_SIZE];
+	struct result r;
+
+	snprintf(path, sizeof(path), "%s/.config/macssh/config", dir);
+	put_file(path, "Host h\nPort 5\n");
+	put_etc("macssh/config",
+		"Port 6\nUser all\nInclude more\nHost x\nUser x\n");
+	put_etc("macssh/more", "ConnectTimeout 3\n");
+
+	MACSSH(&r, "-G", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nport 5\n");
+	has(r.out, "\nuser all\n");
+	has(r.out, "\nconnecttimeout 3\n");
+
+	MACSSH(&r, "-G", "-F", path, "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nport 5\n");
+	has(r.out, "\nuser me\n");
+	MACSSH(&r, "-G", "-F", "none", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nport 22\n");
+	has(r.out, "\nuser me\n");
+
+	/* Without one of the user's, and with a mistake. */
+	CHECK_EQ(unlink(path), 0);
+	put_etc("macssh/config", "Port 6\n\nFoo\n");
+	MACSSH(&r, "-G", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "/etc/macssh/config:3: unknown keyword Foo");
+	put_etc("macssh/config", "Port 6\n");
+	MACSSH(&r, "-G", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nport 6\n");
+}
+
+/* Make @etc our /etc, for us alone. */
+static bool enter_namespace(const char *etc)
+{
+	unsigned int uid = getuid();
+	char map[64];
+	int fd;
+
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNS))
+		return false;
+
+	snprintf(map, sizeof(map), "%u %u 1", uid, uid);
+	fd = open("/proc/self/uid_map", O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+
+	if (write(fd, map, strlen(map)) < 0) {
+		close(fd);
+		return false;
+	}
+
+	close(fd);
+
+	return !mount(etc, "/etc", NULL, MS_BIND, NULL);
+}
+
+TEST(system_config)
+{
+	char path[2 * PATH_SIZE], text[2 * PATH_SIZE];
+	int status;
+	pid_t pid;
+
+	snprintf(path, sizeof(path), "%s/etc", dir);
+	CHECK_EQ(mkdir(path, 0700), 0);
+	snprintf(path, sizeof(path), "%s/etc/macssh", dir);
+	CHECK_EQ(mkdir(path, 0700), 0);
+	snprintf(text, sizeof(text), "me:x:%u:0::%s:/bin/sh\n",
+		 (unsigned int)getuid(), dir);
+	put_etc("passwd", text);
+	snprintf(path, sizeof(path), "%s/etc", dir);
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+
+	if (!pid) {
+		if (!enter_namespace(path))
+			_exit(NO_NAMESPACE);
+
+		system_config();
+		_exit(test_result());
+	}
+
+	CHECK_EQ(waitpid(pid, &status, 0), pid);
+
+	if (WIFEXITED(status) && WEXITSTATUS(status) == NO_NAMESPACE)
+		fprintf(stderr, "no mount namespace here: /etc/macssh is not "
+			"tested\n");
+	else
+		CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
+}
+
 /*
  * A HOME that is relative, or not ours, is not taken: the password
  * file's is. Seen in the file a failed write names, under a directory
@@ -742,6 +856,7 @@ int main(int argc, char **argv)
 	RUN(user);
 	RUN(levels);
 	RUN(home);
+	RUN(system_config);
 	crypto_exit();
 
 	return test_result();

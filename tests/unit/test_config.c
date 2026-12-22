@@ -1475,6 +1475,20 @@ TEST(include)
 		config_free(&c);
 	}
 
+	/* The machine's: names from its directory, and none in a home. */
+	config_init(&c);
+	CHECK_EQ(config_target(&c, "h", NULL, odd, "u"), 0);
+	snprintf(path, sizeof(path), "%s/nonexistent", dir);
+	CHECK_EQ(config_read_system(&c, path), 0);
+	snprintf(path, sizeof(path), "%s",
+		 put("system", "Include inc.d/2 inc.d/home\n", 0600));
+	put("inc.d/home", "Include ~/y\n", 0600);
+	CHECK_EQ(config_read_system(&c, path), -EINVAL);
+	CHECK_EQ(c.port, 2);
+	CHECK(strstr(c.err, "/inc.d/home:1: Include: the file for every "
+			    "user cannot name one's home directory"));
+	config_free(&c);
+
 	/* 16 deep, as OpenSSH; and not from -o. */
 	for (int i = 0; i <= CONFIG_DEPTH_MAX; i++) {
 		char name[16];
