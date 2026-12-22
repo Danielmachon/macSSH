@@ -143,6 +143,11 @@ or else
 It is not
 .IR ~/.ssh/config ,
 whose keywords macssh would mostly have to refuse.
+Without
+.B \-F
+the machine's
+.I /etc/macssh/config
+is read too, after the user's, and so for what that leaves unset.
 The syntax is that of
 .BR ssh_config (5):
 .B Host
@@ -170,6 +175,8 @@ or that of
 .BR \-F 's
 file, where OpenSSH takes it from
 .IR ~/.ssh .
+.I /etc/macssh/config
+can only name files outside the home directory.
 In a
 .B Host
 block the files only count for its hosts; a
@@ -480,6 +487,9 @@ remote command ended by a signal.
 .TP
 .I ~/.config/macssh/config
 The configuration.
+.TP
+.I /etc/macssh/config
+The configuration for every user of the machine.
 .TP
 .I ~/.ssh/known_hosts
 Host keys, shared with OpenSSH, which reads macssh's lines from 10.6.

@@ -315,6 +315,7 @@ struct where {
 	const char *file;	/* NULL for an option */
 	unsigned long line;
 	const char *dir;	/* put before the relative names of Include */
+	bool system;		/* for every user, whose homes differ */
 	int depth;		/* how many Include lines led to it */
 	bool dead;		/* one of which does not apply: only check */
 };
@@ -880,6 +881,10 @@ static int include_pattern(struct config *c, const struct line *l,
 		goto out;
 	}
 
+	if (!err && *name == '~' && l->w->system)
+		err = config_error(c, "Include: the file for every user "
+				   "cannot name one's home directory");
+
 	if (err)
 		goto out;
 
@@ -932,6 +937,7 @@ static int include_files(struct config *c, const struct line *l,
 			w = (struct where){
 				.file = files.gl_pathv[i],
 				.dir = l->w->dir,
+				.system = l->w->system,
 				.depth = l->w->depth + 1,
 				.dead = !*l->active,
 			};
@@ -1335,10 +1341,12 @@ out:
 	return err;
 }
 
-int config_read(struct config *c, const char *path, bool required)
+/* Read @path, with the files it includes. */
+static int read_first(struct config *c, const char *path, bool required,
+		      bool system)
 {
+	struct where w = { .file = path, .system = system };
 	const char *slash = strrchr(path, '/');
-	struct where w = { .file = path };
 	char *dir;
 	int err;
 
@@ -1351,6 +1359,16 @@ int config_read(struct config *c, const char *path, bool required)
 	free(dir);
 
 	return err;
+}
+
+int config_read(struct config *c, const char *path, bool required)
+{
+	return read_first(c, path, required, false);
+}
+
+int config_read_system(struct config *c, const char *path)
+{
+	return read_first(c, path, false, true);
 }
 
 static int default_files(struct config_files *f, const char *const *paths,
