@@ -43,9 +43,6 @@
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
 #define UTF8_CODESET	"UTF-8"
-/* The configuration, under $XDG_CONFIG_HOME or else ~/.config. */
-#define CONFIG_HOME	".config"
-#define CONFIG_FILE	"macssh/config"
 #define SSH_DIR		".ssh"
 /* "Port " and a port number. */
 #define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
@@ -390,25 +387,13 @@ static int parse_args(int argc, char **argv, struct args *a)
 	return 0;
 }
 
-/* Say what is wrong with the configuration, after @err. */
-static void say_config_error(const struct config *cfg, int err,
-			     const char *opt)
-{
-	if (err != -EINVAL || !cfg->err[0])
-		log_err("%s", strerror(-err));
-	else if (opt)
-		log_err("-o %s: %s", opt, cfg->err);
-	else
-		log_err("%s", cfg->err);
-}
-
 /*
  * The user's home directory and login name. $HOME is the user's to
  * set, as for git, if it is theirs: under sudo -E it is another user's,
  * and their known_hosts must not be written as root. Otherwise it is
  * the home OpenSSH takes, the password file's.
  */
-static int find_user(const char **home, const char **login)
+static int find_user(struct config_source *src)
 {
 	struct passwd *pw = getpwuid(getuid());
 	struct stat st;
@@ -418,44 +403,18 @@ static int find_user(const char **home, const char **login)
 		return -ENOENT;
 	}
 
-	*login = pw->pw_name;
-	*home = getenv("HOME");
-	if (!*home || **home != '/' || stat(*home, &st) ||
+	src->login = pw->pw_name;
+	src->home = getenv("HOME");
+	if (!src->home || *src->home != '/' || stat(src->home, &st) ||
 	    st.st_uid != getuid())
-		*home = pw->pw_dir;
+		src->home = pw->pw_dir;
 
 	return 0;
 }
 
-/* -F, else $XDG_CONFIG_HOME/macssh/config or ~/.config/macssh/config. */
-static int read_config(struct config *cfg, const struct args *a,
-		       const char *home)
-{
-	const char *xdg = getenv("XDG_CONFIG_HOME");
-	char path[PATH_MAX];
-	int n;
-
-	if (a->config && !strcmp(a->config, "none"))
-		return 0;
-
-	if (a->config)
-		return config_read(cfg, a->config, a->host, true);
-
-	/* A relative one is to be ignored, says the XDG spec. */
-	if (xdg && *xdg == '/')
-		n = snprintf(path, sizeof(path), "%s/%s", xdg, CONFIG_FILE);
-	else
-		n = snprintf(path, sizeof(path), "%s/%s/%s", home, CONFIG_HOME,
-			     CONFIG_FILE);
-
-	if (n < 0 || (size_t)n >= sizeof(path))
-		return -ENAMETOOLONG;
-
-	return config_read(cfg, path, a->host, false);
-}
-
-static int setup(struct config *cfg, const struct args *a, const char *home,
-		 const char *login)
+/* The configuration for the host: options first, then the file. */
+static int setup(struct config *cfg, const struct args *a,
+		 const struct config_source *src)
 {
 	int err;
 
@@ -471,17 +430,14 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 
 		err = config_option(cfg, text);
 		if (err) {
-			say_config_error(cfg, err, text);
+			log_err("-o %s: %s", text, config_strerror(cfg, err));
 			return err;
 		}
 	}
 
-	err = read_config(cfg, a, home);
-	if (!err)
-		err = config_finish(cfg, a->host, a->user, home, login);
-
+	err = config_load(cfg, src, a->host, a->user);
 	if (err)
-		say_config_error(cfg, err, NULL);
+		log_err("%s", config_strerror(cfg, err));
 
 	return err;
 }
@@ -602,26 +558,26 @@ static int session(struct conn *c, const struct args *a)
 static int run(const struct args *a)
 {
 	struct conn_opts o = { .probe = a->probe, .tty = PROMPT_TTY };
+	struct config_source src = { .file = a->config };
 	int err, n, ret = EXIT_ERROR;
-	const char *home, *login;
 	char ssh_dir[PATH_MAX];
 	struct config cfg;
 	struct conn c;
 
 	config_init(&cfg);
 
-	if (find_user(&home, &login))
+	if (find_user(&src))
 		goto out;
 
-	n = snprintf(ssh_dir, sizeof(ssh_dir), "%s/%s", home, SSH_DIR);
+	n = snprintf(ssh_dir, sizeof(ssh_dir), "%s/%s", src.home, SSH_DIR);
 	if (n < 0 || (size_t)n >= sizeof(ssh_dir)) {
-		log_err("%s: %s", home, strerror(ENAMETOOLONG));
+		log_err("%s: %s", src.home, strerror(ENAMETOOLONG));
 		goto out;
 	}
 
 	o.ssh_dir = ssh_dir;
 
-	if (setup(&cfg, a, home, login))
+	if (setup(&cfg, a, &src))
 		goto out;
 
 	if (a->level < 0)

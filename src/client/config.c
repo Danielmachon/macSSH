@@ -18,6 +18,9 @@
 #include "util/mem.h"
 
 #define DECIMAL		10
+/* The user's own configuration, under $XDG_CONFIG_HOME or ~/.config. */
+#define CONFIG_HOME	".config"
+#define CONFIG_FILE	"macssh/config"
 /* How much an expansion's room grows when it runs out. */
 #define EXPAND_GROWTH	2
 /* Who besides us may write to the file. */
@@ -1041,4 +1044,48 @@ int config_finish(struct config *c, const char *host, const char *user,
 		c->alive_count_max = CONFIG_ALIVE_COUNT_DEFAULT;
 
 	return err;
+}
+
+/* The file of @src for @host; the user's own need not exist. */
+static int read_source(struct config *c, const struct config_source *src,
+		       const char *host)
+{
+	const char *xdg = getenv("XDG_CONFIG_HOME");
+	char path[PATH_MAX];
+	int n;
+
+	if (src->file && !strcmp(src->file, "none"))
+		return 0;
+
+	if (src->file)
+		return config_read(c, src->file, host, true);
+
+	/* A relative one is to be ignored, says the XDG spec. */
+	if (xdg && *xdg == '/')
+		n = snprintf(path, sizeof(path), "%s/%s", xdg, CONFIG_FILE);
+	else
+		n = snprintf(path, sizeof(path), "%s/%s/%s", src->home,
+			     CONFIG_HOME, CONFIG_FILE);
+
+	if (n < 0 || (size_t)n >= sizeof(path))
+		return -ENAMETOOLONG;
+
+	return config_read(c, path, host, false);
+}
+
+int config_load(struct config *c, const struct config_source *src,
+		const char *host, const char *user)
+{
+	int err;
+
+	err = read_source(c, src, host);
+	if (err)
+		return err;
+
+	return config_finish(c, host, user, src->home, src->login);
+}
+
+const char *config_strerror(const struct config *c, int err)
+{
+	return err == -EINVAL && c->err[0] ? c->err : strerror(-err);
 }

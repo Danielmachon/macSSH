@@ -130,4 +130,24 @@ int config_read(struct config *c, const char *path, const char *host,
 int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login);
 
+/* Where configurations come from: the same for a host and its jump hosts. */
+struct config_source {
+	/*
+	 * The file -F names, "none" for none; NULL for the user's own, in
+	 * $XDG_CONFIG_HOME or else in ~/.config.
+	 */
+	const char *file;
+	const char *home, *login;	/* as config_finish() takes them */
+};
+
+/*
+ * Read the file of @src for @host into @c, which may hold options from
+ * the command line already, and finish it.
+ */
+int config_load(struct config *c, const struct config_source *src,
+		const char *host, const char *user);
+
+/* What is wrong after @err, which a function above returned for @c. */
+const char *config_strerror(const struct config *c, int err);
+
 #endif
