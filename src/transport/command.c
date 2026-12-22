@@ -19,10 +19,11 @@
 extern char **environ;
 
 /*
- * How long a closed program may take to end by itself, and to be torn
- * down once killed, looked at every CMD_POLL_MS.
+ * How long a closed program may take to end by itself, to clean up on
+ * SIGHUP, and to be torn down once killed, looked at every CMD_POLL_MS.
  */
 #define CMD_CLOSE_MS		500
+#define CMD_HANGUP_MS		250
 #define CMD_KILL_MS		500
 #define CMD_POLL_MS		5
 #define MS_PER_SEC		1000
@@ -260,10 +261,10 @@ static bool cmd_ends_within(pid_t pid, unsigned int ms)
 /*
  * End the program. Its input has ended, so it may first pass on what
  * we sent last, such as a DISCONNECT, and end by itself. If it has not
- * within CMD_CLOSE_MS, it gets SIGHUP, as OpenSSH sends, and SIGKILL
- * if that has not ended it at once. One that the kernel cannot tear
- * down, being stuck in I/O, is not waited for longer than CMD_KILL_MS:
- * it is reaped once we end.
+ * within CMD_CLOSE_MS, it gets SIGHUP, to clean up on, and SIGKILL if
+ * that has not ended it within CMD_HANGUP_MS. One that the kernel cannot
+ * tear down, being stuck in I/O, is not waited for longer than
+ * CMD_KILL_MS: it is reaped once we end.
  */
 static void cmd_reap(pid_t pid)
 {
@@ -272,7 +273,7 @@ static void cmd_reap(pid_t pid)
 
 	kill(pid, SIGHUP);
 
-	if (cmd_reaped(pid))
+	if (cmd_ends_within(pid, CMD_HANGUP_MS))
 		return;
 
 	kill(pid, SIGKILL);
