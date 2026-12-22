@@ -42,6 +42,9 @@
 #define SHORT_OPTS	"+:F:hJ:l:o:p:qtTvVW:"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
+/* dbclient's marks in a destination: between hosts, and for a port. */
+#define HOP_MARK	','
+#define HOPS_MARKS	",^"
 /* The codeset of a locale whose text is shown as it is. */
 #define UTF8_CODESET	"UTF-8"
 #define SSH_DIR		".ssh"
@@ -72,7 +75,9 @@ struct args {
 	int level;		/* an enum log_level, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
 	const char *user;	/* -l or user@, whichever came first */
-	char *host;
+	const char *host;
+	struct hostspec dest;	/* the host with jump hosts before it */
+	char *jumps;		/* and those */
 	char **command;		/* NULL-terminated, maybe empty */
 	enum config_tty tty;	/* -t, -tt, -T; unset if none */
 	const char *stdio;	/* -W, NULL if not given, and what it says */
@@ -210,8 +215,8 @@ static int add_jump(struct args *a, const char *s)
 {
 	for (size_t i = 0; i < a->n_opts; i++) {
 		if (a->opts[i].jump) {
-			log_err("-J is given twice: name all the hosts in "
-				"one, with commas between");
+			log_err("jump hosts are given twice: name them all in "
+				"one -J, with commas between");
 			return -EINVAL;
 		}
 	}
@@ -336,6 +341,75 @@ static int parse_opts(int argc, char **argv, struct args *a)
 }
 
 /*
+ * Take @dest apart, which has jump hosts before the host as dbclient
+ * takes them, or a port. If @user is not NULL, it is the part before the
+ * last @, which scp and rsync give with -l.
+ */
+static int set_hops(struct args *a, const char *dest, const char *user)
+{
+	const char *why = "";
+	char *all = NULL;
+	int err;
+
+	if (user && asprintf(&all, "%s@%s", user, dest) < 0)
+		return -ENOMEM;
+
+	err = hostspec_hops(&a->dest, all ? all : dest, &a->jumps, &why);
+	if (err)
+		log_err("%s: %s", all ? all : dest,
+			err == -EINVAL ? why : strerror(-err));
+
+	free(all);
+
+	if (err)
+		return err;
+
+	a->host = a->dest.host;
+
+	if (!a->user || user)
+		a->user = a->dest.user;
+
+	if (a->dest.port)
+		a->opts[a->n_opts++].port = a->dest.port;
+
+	return a->jumps ? add_jump(a, a->jumps) : 0;
+}
+
+/* The host at @dest, and the user if one is named and -l named none. */
+static int set_host(struct args *a, char *dest)
+{
+	char *at = strrchr(dest, '@');
+
+	if (!strncmp(dest, URI_PREFIX, strlen(URI_PREFIX))) {
+		log_err("%s: ssh:// URIs are not taken; give [user@]host, and "
+			"-p for the port", dest);
+		return -EINVAL;
+	}
+
+	if (a->user && strchr(a->user, HOP_MARK) && strchr(a->user, '@'))
+		return set_hops(a, dest, a->user);
+
+	if (strpbrk(dest, HOPS_MARKS))
+		return set_hops(a, dest, NULL);
+
+	if (at == dest)
+		return -EINVAL;
+
+	if (at) {
+		*at = '\0';
+
+		if (!a->user)
+			a->user = dest;
+
+		dest = at + 1;
+	}
+
+	a->host = dest;
+
+	return *dest ? 0 : -EINVAL;
+}
+
+/*
  * As OpenSSH takes them: options, [user@]host, more options unless
  * "--" came before the host, and the command.
  */
@@ -343,7 +417,6 @@ static int parse_args(int argc, char **argv, struct args *a)
 {
 	int i = parse_opts(argc, argv, a);
 	bool ended;
-	char *at;
 
 	if (i < 0)
 		return i;
@@ -355,27 +428,8 @@ static int parse_args(int argc, char **argv, struct args *a)
 		return -EINVAL;
 
 	ended = !strcmp(argv[i - 1], "--");
-	a->host = argv[i];
-	if (!strncmp(a->host, URI_PREFIX, strlen(URI_PREFIX))) {
-		log_err("%s: ssh:// URIs are not taken; give [user@]host, and "
-			"-p for the port", a->host);
-		return -EINVAL;
-	}
 
-	at = strrchr(a->host, '@');
-	if (at == a->host)
-		return -EINVAL;
-
-	if (at) {
-		*at = '\0';
-
-		if (!a->user)
-			a->user = a->host;
-
-		a->host = at + 1;
-	}
-
-	if (!*a->host)
+	if (set_host(a, argv[i]))
 		return -EINVAL;
 
 	if (!ended && i + 1 < argc) {
@@ -706,8 +760,8 @@ int main(int argc, char **argv)
 	 */
 	signal(SIGPIPE, SIG_IGN);
 
-	/* No more options than arguments. */
-	a.opts = calloc(argc, sizeof(*a.opts));
+	/* No more options than arguments, but the host can name two. */
+	a.opts = calloc(argc + 1, sizeof(*a.opts));
 	if (!a.opts) {
 		log_err("%s", strerror(ENOMEM));
 		return EXIT_ERROR;
@@ -734,6 +788,8 @@ int main(int argc, char **argv)
 	}
 
 	free(a.opts);
+	free(a.jumps);
+	hostspec_free(&a.dest);
 
 	return ret;
 }

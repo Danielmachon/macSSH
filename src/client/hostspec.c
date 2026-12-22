@@ -27,6 +27,10 @@
 #define PARAM_MARK	";"
 #define USER_MARK	'@'
 #define LIST_MARK	','
+/* Dropbear's marks of a port, the second its older one. */
+#define HOP_PORT_MARKS	"^/"
+/* What starts a name for a value in ProxyJump. */
+#define TOKEN_MARK	'%'
 /* An escaped byte in a URI: this and two hex digits. */
 #define ESCAPE		'%'
 #define ESCAPE_LEN	3
@@ -265,6 +269,98 @@ int hostspec_from_last(struct hostspec *h, const char *list, size_t n,
 
 	err = hostspec_parse(h, one, why);
 	free(one);
+
+	return err;
+}
+
+/* @s with each % doubled, as ProxyJump has names for them. */
+static void print_plain(FILE *f, const char *s)
+{
+	for (; *s; s++) {
+		if (*s == TOKEN_MARK)
+			fputc(TOKEN_MARK, f);
+
+		fputc(*s, f);
+	}
+}
+
+/* @h as ProxyJump names it. */
+static void print_jump(FILE *f, const struct hostspec *h)
+{
+	if (h->user) {
+		print_plain(f, h->user);
+		fputc(USER_MARK, f);
+	}
+
+	if (strchr(h->host, PORT_MARK)) {
+		fputc(OPEN, f);
+		print_plain(f, h->host);
+		fputc(CLOSE, f);
+	} else {
+		print_plain(f, h->host);
+	}
+
+	if (h->port)
+		fprintf(f, "%c%u", PORT_MARK, h->port);
+}
+
+/* One of the hosts, at @s, which is cut up. */
+static int parse_hop(struct hostspec *h, char *s, const char **why)
+{
+	char *at = strrchr(s, USER_MARK), *host = s, *port;
+
+	if (at) {
+		*at = '\0';
+		host = at + 1;
+	}
+
+	port = host + strcspn(host, HOP_PORT_MARKS);
+	if (*port)
+		*port++ = '\0';
+
+	return keep(h, at ? s : NULL, host, port, why);
+}
+
+int hostspec_hops(struct hostspec *h, const char *s, char **jumps,
+		  const char **why)
+{
+	char *copy = strdup(s), *hop = copy, *next;
+	size_t size = 0;
+	int err = 0;
+	FILE *f;
+
+	memset(h, 0, sizeof(*h));
+	*jumps = NULL;
+	f = open_memstream(jumps, &size);
+
+	if (!copy || !f)
+		err = -ENOMEM;
+
+	for (; !err; hop = next) {
+		next = strchr(hop, LIST_MARK);
+		if (next)
+			*next++ = '\0';
+
+		err = parse_hop(h, hop, why);
+		if (err || !next)
+			break;
+
+		if (hop != copy)
+			fputc(LIST_MARK, f);
+
+		print_jump(f, h);
+		hostspec_free(h);
+	}
+
+	if (f && fclose(f) && !err)
+		err = -ENOMEM;
+
+	if (err || !size) {
+		free(*jumps);
+		*jumps = NULL;
+	}
+
+	free(copy);
 
 	return err;
 }

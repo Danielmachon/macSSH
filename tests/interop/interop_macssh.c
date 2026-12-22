@@ -1628,6 +1628,14 @@ TEST(jump)
 		CHECK_EQ(count(big, path), 1);
 	}
 
+	/* The same way in Dropbear's words, with a port in it. */
+	snprintf(path, sizeof(path), "first,127.0.0.1^%u,far",
+		 j.port[JUMP_SECOND]);
+	MACSSH(&r, "-F", j.cfg, path, "echo through; exit 3");
+	CHECK_EQ(r.status, 3);
+	CHECK_EQ(names(&r, &j, JUMP_FIRST), 1);
+	CHECK_EQ(names(&r, &j, JUMP_SECOND), 1);
+
 	/* Bulk both ways, and an end of input that arrives. */
 	snprintf(path, sizeof(path), "%s/upload", run_dir);
 	f = fopen(path, "w");

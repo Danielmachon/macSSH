@@ -142,6 +142,9 @@ To reach a host through others, name them in order:
 
     macssh -J me@first,second:2222 host
 
+`me@first,second^2222,host`, as Dropbear has it, says the same without
+an option, for tools that pass on only the host.
+
 Each connection runs inside the one before. Each is checked and
 protected on its own, so every jump host needs its ML-DSA host key too,
 and sees only the encrypted bytes of what goes through it.
