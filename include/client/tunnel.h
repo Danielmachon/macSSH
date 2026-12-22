@@ -24,7 +24,8 @@
  * logged in, must outlive it. While it is in use nothing else may run
  * or wait for @l, whose parts and questions are not polled. What ends
  * the outer connection, or keeps the channel from opening, is said on
- * stderr with the outer host's name.
+ * stderr with the outer host's name; the first of the two is -ENOLINK
+ * here, whatever it was.
  */
 int transport_tunnel_new(struct transport **t, struct loop *l,
 			 const char *host, uint16_t port);

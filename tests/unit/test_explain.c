@@ -325,6 +325,7 @@ TEST(errors)
 		{ -EBADMSG, true, "failed its integrity check" },
 		{ -EPROTO, true, "sent a message out of order" },
 		{ -ECONNRESET, false, "closed the connection before" },
+		{ -ENOLINK, true, ": the connection it ran through was lost" },
 		{ -ECONNRESET, true, "closed the connection\n" },
 		{ -ECONNREFUSED, false, "example.org: Connection refused" },
 	};

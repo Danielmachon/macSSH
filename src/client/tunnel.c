@@ -37,12 +37,15 @@ static struct tunnel *to_tunnel(const struct transport *t)
 	return (struct tunnel *)t;
 }
 
-/* The outer connection failed with @err, which only it can explain. */
+/*
+ * The outer connection failed with @err, which only it can explain: for
+ * the one inside, whose own server did nothing wrong, the way is gone.
+ */
 static int outer_failed(struct tunnel *u, int err)
 {
 	conn_explain(u->l->c, err);
 
-	return err;
+	return -ENOLINK;
 }
 
 static int keep(struct tunnel *u, const struct channel *ch)
@@ -171,7 +174,7 @@ static int tunnel_pollfds(struct transport *t, bool want_write,
 	struct conn *c = u->l->c;
 	const uint8_t *data;
 	size_t len;
-	int err;
+	int err, n;
 
 	u->want_write = want_write;
 	err = conn_alive(c, &u->timeout);
@@ -183,7 +186,9 @@ static int tunnel_pollfds(struct transport *t, bool want_write,
 
 	packet_out(&c->p, &data, &len);
 
-	return transport_pollfds(c->t, len, fds, max);
+	n = transport_pollfds(c->t, len, fds, max);
+
+	return n < 0 ? outer_failed(u, n) : n;
 }
 
 /*

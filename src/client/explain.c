@@ -271,6 +271,9 @@ void conn_explain(const struct conn *c, int err)
 		log_err("%s closed the connection%s", c->name,
 			c->v.done ? "" : " before identifying itself");
 		break;
+	case -ENOLINK:
+		log_err("%s: the connection it ran through was lost", c->name);
+		break;
 	default:
 		log_err("%s: %s", c->name, strerror(-err));
 		break;

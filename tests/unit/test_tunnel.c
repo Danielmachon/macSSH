@@ -305,19 +305,40 @@ TEST(refused)
 	CHECK(strstr(said, "outer would not connect to in port 22: refused"));
 }
 
-/* The outer server goes: said of it, and an error here. */
+/*
+ * The outer server goes, its bytes are changed on the way, or it stops
+ * answering: said of it, and here always the one error for that.
+ */
 TEST(outer_lost)
 {
-	struct run r;
-	char buf[8];
+	static const char *const opts[] = { "ServerAliveInterval 1",
+					    "ServerAliveCountMax 1", NULL };
+	static const struct {
+		const char *script, *says;
+	} cases[] = {
+		{ "sleep 300\npacket 01 0000000b 00000003 627965 00000000\n",
+		  "outer closed the connection: by application (11): \"bye\"" },
+		{ "sleep 300\nflip 100\npacket 5e 00000000 00000002 6f6b\n"
+		  "sleep 300\n", "outer: a packet was malformed" },
 
-	start(&r, KEXED OPEN CONFIRM("00001000") "sleep 300\n"
-	      "packet 01 0000000b 00000003 627965 00000000\n", NULL);
-	CHECK_EQ(opened(&r), 0);
-	CHECK_EQ(get(&r, buf, sizeof(buf)), -ECONNRESET);
-	stop(&r);
-	CHECK(strstr(said, "outer"));
-	CHECK(strstr(said, "bye"));
+		/* Our one keepalive, and then nothing until we close. */
+		{ "expect 80 00000015 "
+		  "6b656570616c697665406f70656e7373682e636f6d 01\n"
+		  "expect 01\n", "outer did not answer for 2 s" },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		char script[SCRIPT_MAX], buf[8];
+		struct run r;
+
+		snprintf(script, sizeof(script), "%s%s",
+			 KEXED OPEN CONFIRM("00001000"), cases[i].script);
+		start(&r, script, opts);
+		CHECK_EQ(opened(&r), 0);
+		CHECK_EQ(get(&r, buf, sizeof(buf)), -ENOLINK);
+		stop(&r);
+		CHECK(strstr(said, cases[i].says));
+	}
 }
 
 /*
