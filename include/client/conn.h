@@ -63,6 +63,7 @@ struct conn {
 	/* The server's first KEXINIT, to say what it offers. */
 	struct buf kexinit;
 	struct kh_result kh;
+	bool by_plain_name;		/* it was not under name, but host's */
 	enum conn_key key;
 	uint8_t host_pub[CRYPTO_SIG_PUB_LEN];
 	/* A DISCONNECT from the server, and whether keys protected it. */

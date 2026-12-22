@@ -287,6 +287,10 @@ TEST(files)
 TEST(port)
 {
 	static const char *const opts[] = { "Port 2222", NULL };
+	static const char *const alias[] = {
+		"Port 2222", "HostKeyAlias other", NULL
+	};
+	char text[2 * KH_ENTRY_MAX + 16];
 	struct run r;
 
 	put_known(line_for("[testhost]:2222", pub), 0600);
@@ -295,8 +299,40 @@ TEST(port)
 	CHECK(!strcmp(r.c.name, "[testhost]:2222"));
 	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
 	done(&r);
+
+	/* The key of the host's port 22 is as good; another says nothing. */
 	put_known(line_for("testhost", pub), 0600);
 	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
+	CHECK(r.c.by_plain_name);
+	done(&r);
+	put_known(line_for("testhost", other), 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("[testhost]:2222: the host key");
+	check_said("is not known");
+	done(&r);
+
+	/* Its own line counts first. */
+	snprintf(text, sizeof(text), "%s", line_for("testhost", pub));
+	snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s",
+		 line_for("[testhost]:2222", other));
+	put_known(text, 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("[testhost]:2222: the host key has changed");
+	done(&r);
+
+	/* One revoked there is refused, and an alias stands alone. */
+	snprintf(text, sizeof(text), "@revoked %s", line_for("testhost", pub));
+	put_known(text, 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("is revoked in ");
+	done(&r);
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, KEXED, alias, false);
 	CHECK_EQ(r.err, -EPERM);
 	done(&r);
 }

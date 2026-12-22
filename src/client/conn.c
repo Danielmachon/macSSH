@@ -47,21 +47,21 @@ static void set_deadline(struct conn *c)
 	c->deadline = secs > 0 ? now_ms() + (uint64_t)secs * MS_PER_SEC : 0;
 }
 
-static int look_up(struct conn *c, const uint8_t *pub)
+static int look_up(const struct conn *c, const char *name, const uint8_t *pub,
+		   struct kh_result *kh)
 {
 	/* The user's files, then the system's. */
 	const struct config_files *lists[] = {
 		&c->cfg->user_known_hosts, &c->cfg->global_known_hosts,
 	};
 
-	kh_result_init(&c->kh);
+	kh_result_init(kh);
 
 	for (size_t i = 0; i < ARRAY_SIZE(lists); i++) {
 		const struct config_files *f = lists[i];
 
 		for (size_t j = 0; j < f->n; j++) {
-			int err = kh_check_file(f->path[j], c->name, pub,
-						&c->kh);
+			int err = kh_check_file(f->path[j], name, pub, kh);
 
 			/* Without every file, a changed key could pass. */
 			if (err) {
@@ -71,6 +71,35 @@ static int look_up(struct conn *c, const uint8_t *pub)
 			}
 		}
 	}
+
+	return 0;
+}
+
+/*
+ * For a new host on another port than 22, whether the key is known, or
+ * revoked, under the host's name alone. As OpenSSH does: the servers on
+ * one host often have the same key. Another key there says nothing.
+ */
+static int look_up_plain(struct conn *c, const uint8_t *pub)
+{
+	const struct config *cfg = c->cfg;
+	char name[KH_NAME_MAX + 1];
+	struct kh_result kh;
+	int err;
+
+	if (cfg->host_key_alias || cfg->port == KH_DEFAULT_PORT)
+		return 0;
+
+	err = kh_name(name, cfg->host_name, KH_DEFAULT_PORT);
+	if (!err)
+		err = look_up(c, name, pub, &kh);
+
+	if (err || kh.status == KH_NEW || kh.status == KH_CHANGED)
+		return err;
+
+	log_debug("%s: the host key is listed for %s", c->name, name);
+	c->kh = kh;
+	c->by_plain_name = true;
 
 	return 0;
 }
@@ -263,7 +292,10 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 	memcpy(c->host_pub, pub, len);
 	err = hostkey_fingerprint(pub, fp);
 	if (!err)
-		err = look_up(c, pub);
+		err = look_up(c, c->name, pub, &c->kh);
+
+	if (!err && c->kh.status == KH_NEW)
+		err = look_up_plain(c, pub);
 
 	if (err) {
 		c->key = CONN_KEY_REFUSED;

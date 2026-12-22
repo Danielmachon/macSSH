@@ -237,6 +237,8 @@ to add it.
 A changed or revoked key is always refused.
 A host known only with other key types is never accepted without
 asking.
+On a port other than 22, a host that is not known there is accepted with
+a key known under its name alone, and refused with one revoked there.
 .B no
 is refused: macssh always checks host keys.
 .TP

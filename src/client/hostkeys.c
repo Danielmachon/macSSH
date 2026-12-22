@@ -38,6 +38,10 @@ static bool may_update(const struct conn *c)
 	if (!c->cfg->update_host_keys || !f->n)
 		return false;
 
+	/* The lines are for the server on port 22, which may be another. */
+	if (c->by_plain_name)
+		return false;
+
 	if (c->key == CONN_KEY_ADDED)
 		return true;
 
