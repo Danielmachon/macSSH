@@ -718,7 +718,7 @@ static int send_env(struct config *c, const struct line *l)
 {
 	int err = 0;
 
-	if (!l->argc)
+	if (!l->argc || !empty_free(l->arg, l->argc))
 		return fail(c, l->w, "SendEnv needs a pattern");
 
 	for (int i = 0; !err && i < l->argc; i++) {
@@ -734,17 +734,16 @@ static int send_env(struct config *c, const struct line *l)
 	return err;
 }
 
-/* One argument, the only one, or a message naming @name. */
-static int one_arg(struct config *c, const struct where *w, const char *name,
-		   int argc)
+/* One argument, the only one and not empty, or a message naming @name. */
+static int one_arg(struct config *c, const struct line *l, const char *name)
 {
-	if (argc == 1)
-		return 0;
+	if (l->argc > 1)
+		return fail(c, l->w, "%s takes one argument", name);
 
-	if (argc)
-		return fail(c, w, "%s takes one argument", name);
+	if (!l->argc || !*l->arg[0])
+		return fail(c, l->w, "%s needs an argument", name);
 
-	return fail(c, w, "%s needs an argument", name);
+	return 0;
 }
 
 /*
@@ -779,7 +778,7 @@ static int typed(struct config *c, const struct keyword *k,
 	if (k->type == T_COMMAND)
 		return take_command(c, k, l);
 
-	err = one_arg(c, l->w, k->name, l->argc);
+	err = one_arg(c, l, k->name);
 	if (err)
 		return err;
 
@@ -985,7 +984,7 @@ static int special(struct config *c, const struct keyword *k,
 	switch (k->kind) {
 	case S_GLOBAL_KNOWN_HOSTS:
 	case S_USER_KNOWN_HOSTS:
-		if (!argc)
+		if (!argc || !empty_free(arg, argc))
 			return fail(c, w, "%s needs a file", k->name);
 
 		return set_files(c, w, k->kind == S_USER_KNOWN_HOSTS ?
@@ -1004,7 +1003,7 @@ static int special(struct config *c, const struct keyword *k,
 		*l->active = !w->dead && host_matches(arg, argc, c->host);
 		return 0;
 	case S_IDENTITY_AGENT:
-		err = one_arg(c, w, k->name, argc);
+		err = one_arg(c, l, k->name);
 		if (err || !*l->active || c->identity_agent_set)
 			return err;
 
@@ -1015,7 +1014,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		return set_string(&c->identity_agent, arg[0]);
 	case S_IDENTITY_FILE:
-		err = one_arg(c, w, k->name, argc);
+		err = one_arg(c, l, k->name);
 		if (!err && *l->active)
 			err = add_item(c, w, &c->identities, k->name, arg[0]);
 
@@ -1023,7 +1022,7 @@ static int special(struct config *c, const struct keyword *k,
 	case S_INCLUDE:
 		return include(c, l);
 	case S_PORT:
-		err = one_arg(c, w, k->name, argc);
+		err = one_arg(c, l, k->name);
 		if (!err)
 			err = get_number(c, w, k->name, arg[0], 1,
 					 CONFIG_PORT_MAX, &v);
@@ -1046,7 +1045,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		return set_string(&c->proxy_command, rest(l->raw));
 	case S_REFUSE_CONNECTION:
-		err = one_arg(c, w, k->name, argc);
+		err = one_arg(c, l, k->name);
 
 		/* As OpenSSH: where it applies, it ends everything. */
 		if (!err && *l->active)
@@ -1056,7 +1055,7 @@ static int special(struct config *c, const struct keyword *k,
 	case S_SEND_ENV:
 		return send_env(c, l);
 	case S_USER:
-		err = one_arg(c, w, k->name, argc);
+		err = one_arg(c, l, k->name);
 
 		/* One from -o is checked as the command line's is. */
 		if (!err && *l->active && !c->user)
