@@ -115,7 +115,8 @@ static int command(const char *script, int out, int err, char *said,
 	CHECK_EQ(config_option(&cfg, "UserKnownHostsFile known_hosts"), 0);
 	CHECK_EQ(config_option(&cfg, "GlobalKnownHostsFile none"), 0);
 	CHECK_EQ(config_option(&cfg, "StrictHostKeyChecking accept-new"), 0);
-	CHECK_EQ(config_finish(&cfg, "testhost", NULL, dir, "u"), 0);
+	CHECK_EQ(config_target(&cfg, "testhost", NULL, dir, "u"), 0);
+	CHECK_EQ(config_finish(&cfg), 0);
 	snprintf(cmd, sizeof(cmd), "%s -e '%s'", peer_path, script);
 	cfg.proxy_command = strdup(cmd);
 	CHECK(cfg.proxy_command);

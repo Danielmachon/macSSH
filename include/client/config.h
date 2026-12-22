@@ -84,6 +84,9 @@ struct config_files {
 };
 
 struct config {
+	/* As config_target() was given them. */
+	const char *host, *home, *login;
+	bool user_given;
 	char *host_name;
 	unsigned int port;		/* 0 until set */
 	char *user;
@@ -129,52 +132,55 @@ enum log_level config_log_level(int level);
 /* The name of keyword @i, in the order they are kept; NULL past them. */
 const char *config_keyword(size_t i);
 
+/*
+ * Say whose configuration it is to be, before any of it is taken: the
+ * @host and @user (NULL if none) the command line gives, our @home
+ * directory and @login name. They are not copied, and must stay. @user
+ * is taken over any User. -EINVAL if @host or @user has characters a
+ * shell treats apart, before they go into ProxyCommand.
+ */
+int config_target(struct config *c, const char *host, const char *user,
+		  const char *home, const char *login);
+
 /* One option, as given to -o. Host lines are not taken here. */
 int config_option(struct config *c, const char *opt);
 
-/*
- * Take the @len bytes of @text, named @file in messages, for the host
- * given as @host.
- */
+/* Take the @len bytes of @text, named @file in messages. */
 int config_parse(struct config *c, const char *text, size_t len,
-		 const char *file, const char *host);
+		 const char *file);
 
 /*
- * Read @path for @host. A missing file is no error unless @required.
- * The file must be ours or root's and writable by no one else, since
- * it can name a command to run.
+ * Read @path. A missing file is no error unless @required. The file must
+ * be ours or root's and writable by no one else, since it can name a
+ * command to run.
  */
-int config_read(struct config *c, const char *path, const char *host,
-		bool required);
+int config_read(struct config *c, const char *path, bool required);
 
 /* Say in @c->err what is wrong with a value: -EINVAL. */
 int config_error(struct config *c, const char *fmt, ...)
 	__attribute__((format(printf, 2, 3)));
 
 /*
- * Fill in what was not set, with @host and @user (NULL if none) as the
- * command line gave them, our @home directory and @login name: @user
- * is taken over any User, HostName is @host, Port 22, User @login, the
- * known_hosts files OpenSSH reads, StrictHostKeyChecking ask,
- * IdentityFile CONFIG_DEFAULT_IDENTITY, IdentityAgent from the
- * environment, RequestTTY auto, no ServerAliveInterval, UpdateHostKeys
- * yes unless UserKnownHostsFile names other files than the user's
- * known_hosts, as OpenSSH decides. A command of none is NULL. Expand
- * tokens, each keyword its own set of client/expand.h, and a leading ~/
- * in file names; but with as_written leave ProxyCommand, IdentityFile
- * and GlobalKnownHostsFile as they are. @host, @user, a User of -o and
- * one that tokens changed are refused if they have characters a shell
- * treats apart, before they go into ProxyCommand.
+ * Fill in what was not set: HostName is the host given, Port 22, User
+ * the login name, the known_hosts files OpenSSH reads,
+ * StrictHostKeyChecking ask, IdentityFile CONFIG_DEFAULT_IDENTITY,
+ * IdentityAgent from the environment, RequestTTY auto, no
+ * ServerAliveInterval, UpdateHostKeys yes unless UserKnownHostsFile
+ * names other files than the user's known_hosts, as OpenSSH decides. A
+ * command of none is NULL. Expand tokens, each keyword its own set of
+ * client/expand.h, the ${VARIABLE}s and a leading ~/ in file names; but
+ * with as_written leave ProxyCommand, IdentityFile, GlobalKnownHostsFile
+ * and an IdentityAgent of $NAME as they are. A User of -o and one that
+ * was expanded are refused as @user of config_target() is.
  */
-int config_finish(struct config *c, const char *host, const char *user,
-		  const char *home, const char *login);
+int config_finish(struct config *c);
 
 /*
  * Print @c, once finished as_written, to @f as OpenSSH's ssh -G prints its
- * configuration, for the @host the command line gave: a line for each
- * keyword, lowercase, with its value, in OpenSSH's order. The fixed
- * algorithms are given as macSSH uses them. -EIO if @f fails.
+ * configuration: a line for each keyword, lowercase, with its value, in
+ * OpenSSH's order. The fixed algorithms are given as macSSH uses them.
+ * -EIO if @f fails.
  */
-int config_dump(const struct config *c, const char *host, FILE *f);
+int config_dump(const struct config *c, FILE *f);
 
 #endif

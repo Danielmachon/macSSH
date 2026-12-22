@@ -129,7 +129,8 @@ static void run(struct run *r, const char *script, const char *const *opts,
 		CHECK_EQ(config_option(&r->cfg, *opts), 0);
 
 	CHECK_EQ(config_option(&r->cfg, "GlobalKnownHostsFile none"), 0);
-	CHECK_EQ(config_finish(&r->cfg, "testhost", NULL, dir, "u"), 0);
+	CHECK_EQ(config_target(&r->cfg, "testhost", NULL, dir, "u"), 0);
+	CHECK_EQ(config_finish(&r->cfg), 0);
 	snprintf(cmd, sizeof(cmd), "%s -e '%s' 2>/dev/null", peer_path,
 		 script);
 
@@ -985,7 +986,8 @@ TEST(says_why_and_resets)
 	config_init(&r.cfg);
 	CHECK_EQ(config_option(&r.cfg, port), 0);
 	CHECK_EQ(config_option(&r.cfg, "GlobalKnownHostsFile none"), 0);
-	CHECK_EQ(config_finish(&r.cfg, "127.0.0.1", NULL, dir, "u"), 0);
+	CHECK_EQ(config_target(&r.cfg, "127.0.0.1", NULL, dir, "u"), 0);
+	CHECK_EQ(config_finish(&r.cfg), 0);
 	CHECK_EQ(conn_open(&r.c, &r.cfg, &o), 0);
 
 	while (!err && transport_state(r.c.t) == TRANSPORT_CONNECTING)

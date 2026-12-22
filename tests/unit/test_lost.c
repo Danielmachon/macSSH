@@ -69,10 +69,11 @@ static int start(struct conn *c, struct config *cfg, const char *script)
 	/* The peer's key is a fresh one each time. */
 	unlink("known_hosts");
 	config_init(cfg);
+	CHECK_EQ(config_target(cfg, "testhost", NULL, dir, "u"), 0);
 	CHECK_EQ(config_option(cfg, "UserKnownHostsFile known_hosts"), 0);
 	CHECK_EQ(config_option(cfg, "GlobalKnownHostsFile none"), 0);
 	CHECK_EQ(config_option(cfg, "StrictHostKeyChecking accept-new"), 0);
-	CHECK_EQ(config_finish(cfg, "testhost", NULL, dir, "u"), 0);
+	CHECK_EQ(config_finish(cfg), 0);
 	snprintf(cmd, sizeof(cmd), "%s -e '%s' 2>/dev/null", peer_path,
 		 script);
 	cfg->proxy_command = strdup(cmd);
