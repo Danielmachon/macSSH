@@ -210,9 +210,20 @@ static bool said_by_kex(const struct conn *c)
 	return true;
 }
 
-static void say_disconnect(const struct conn *c)
+/*
+ * The host as the user wrote it if that is a path, in which capital
+ * letters count: in known_hosts names there are none.
+ */
+static const char *way_name(const struct conn *c)
 {
-	log_err("%s closed the connection: %s (%u)%s%s%s", c->name,
+	const char *host = c->cfg->host_name;
+
+	return strchr(host, '/') ? host : c->name;
+}
+
+static void say_disconnect(const struct conn *c, const char *name)
+{
+	log_err("%s closed the connection: %s (%u)%s%s%s", name,
 		reason_name(c->disconnect_code), c->disconnect_code,
 		c->disconnect_text[0] ? ": \"" : "", c->disconnect_text,
 		c->disconnect_text[0] ? "\"" : "");
@@ -224,19 +235,21 @@ static void say_disconnect(const struct conn *c)
 
 void conn_explain(const struct conn *c, int err)
 {
+	const char *name = way_name(c);
+
 	/* conn_open() said why it could not name the host. */
 	if (!c->name[0] || said_by_kex(c))
 		return;
 
 	if (c->disconnected) {
-		say_disconnect(c);
+		say_disconnect(c, name);
 		return;
 	}
 
 	if (c->alive_lost) {
 		log_err("%s did not answer for %lld s: the connection is taken "
 			"as lost (ServerAliveInterval %d, ServerAliveCountMax "
-			"%d)", c->name,
+			"%d)", name,
 			(c->cfg->alive_count_max + 1LL) *
 			c->cfg->alive_interval, c->cfg->alive_interval,
 			c->cfg->alive_count_max);
@@ -248,35 +261,35 @@ void conn_explain(const struct conn *c, int err)
 		/* The kernel gives up on a connection too, in its own time. */
 		if (conn_out_of_time(c))
 			log_err("%s: no answer within %d s (ConnectTimeout)",
-				c->name, c->cfg->connect_timeout);
+				name, c->cfg->connect_timeout);
 		else
-			log_err("%s: %s", c->name, strerror(-err));
+			log_err("%s: %s", name, strerror(-err));
 		break;
 	case -EPROTONOSUPPORT:
-		log_err("%s does not speak SSH 2.0", c->name);
+		log_err("%s does not speak SSH 2.0", name);
 		break;
 	case -EBADMSG:
 	case -EMSGSIZE:
 		if (!c->v.done)
 			log_err("%s did not send a valid SSH identification "
-				"line", c->name);
+				"line", name);
 		else if (c->k.err == -EBADMSG)
 			log_err("%s sent a malformed key exchange message",
-				c->name);
+				name);
 		else
 			log_err("%s: a packet was malformed or failed its "
 				"integrity check: the connection may have been "
-				"tampered with", c->name);
+				"tampered with", name);
 		break;
 	case -EPROTO:
-		log_err("%s sent a message out of order", c->name);
+		log_err("%s sent a message out of order", name);
 		break;
 	case -ECONNRESET:
-		log_err("%s closed the connection%s", c->name,
+		log_err("%s closed the connection%s", name,
 			c->v.done ? "" : " before identifying itself");
 		break;
 	default:
-		log_err("%s: %s", c->name, strerror(-err));
+		log_err("%s: %s", name, strerror(-err));
 		break;
 	}
 }

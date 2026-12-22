@@ -144,7 +144,20 @@ An unknown keyword is an error, with its file and line.
 The lines that follow apply to hosts that match.
 .TP
 .BI HostName " name"
-The real host name;
+The real host name, or
+.BI unix/ path
+for a Unix socket on this machine, such as unix/run/ssh.sock for
+/run/ssh.sock, or
+.BI vsock/ number
+for a virtual machine on it by its number (CID).
+A host given on the command line can be one of these too.
+Any other name with a / in it needs a
+.BR ProxyCommand .
+They are in known_hosts by that name, and with a
+.B Port
+other than 22 as [name]:port; as for all names there, capital and small
+letters are the same.
+In the name,
 .B %h
 is the name given and
 .B %%
@@ -152,6 +165,7 @@ a percent sign.
 .TP
 .BI Port " port"
 Default 22.
+It is the port of a virtual machine too; a Unix socket has none.
 .TP
 .BI User " name"
 Default: the local user's name.
@@ -159,7 +173,8 @@ Default: the local user's name.
 .BI ProxyCommand " command"
 Run
 .I command
-by the shell and talk SSH over its stdin and stdout, instead of TCP.
+by the shell and talk SSH over its stdin and stdout, instead of a
+connection of our own.
 .BR %h ,
 .BR %n ,
 .BR %p ,
@@ -169,11 +184,12 @@ and
 are the host name, the name given, the port, the user and a percent
 sign.
 .B none
-for TCP.
+for none.
 .TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange; 0, the
-default, for no limit.
+default, for no limit of ours.
+The system has its own, which is two seconds for a virtual machine.
 .TP
 .BI UserKnownHostsFile " file ..."
 Default

@@ -83,8 +83,9 @@ struct conn {
 
 /*
  * Start connecting to the host @cfg names, which must outlive @c:
- * through its ProxyCommand, or over TCP. -EINVAL if the host name is
- * one known_hosts cannot hold.
+ * through its ProxyCommand, over TCP, or through a socket on this
+ * machine. -EINVAL if the host name is one known_hosts cannot hold, or
+ * names no such socket.
  */
 int conn_open(struct conn *c, const struct config *cfg,
 	      const struct conn_opts *opts);

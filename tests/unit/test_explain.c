@@ -443,6 +443,47 @@ TEST(verdict)
 	teardown(&s);
 }
 
+/* A path is named as it was given: in known_hosts it has no capitals. */
+TEST(paths)
+{
+	static const struct {
+		int err;
+		bool version_done;
+		uint64_t deadline;	/* 1 has passed */
+	} cases[] = {
+		{ -ETIMEDOUT, false, 1 }, { -ETIMEDOUT, false, UINT64_MAX },
+		{ -EPROTONOSUPPORT, false, 0 }, { -EBADMSG, false, 0 },
+		{ -EBADMSG, true, 0 }, { -EPROTO, true, 0 },
+		{ -ECONNRESET, false, 0 }, { -ECONNRESET, true, 0 },
+		{ -ECONNREFUSED, false, 0 },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct state s;
+
+		setup(&s, NULL);
+		free(s.cfg.host_name);
+		s.cfg.host_name = strdup("unix/run/Foo.sock");
+		CHECK(s.cfg.host_name);
+		strcpy(s.c.name, "[unix/run/foo.sock]:2222");
+		s.c.v.done = cases[i].version_done;
+		s.cfg.connect_timeout = TIMEOUT;
+		s.c.deadline = cases[i].deadline;
+		explain(&s.c, cases[i].err);
+		has("error: unix/run/Foo.sock");
+		lacks("foo.sock");
+
+		/* Nor may what it says of itself, or its silence, differ. */
+		s.c.alive_lost = true;
+		explain(&s.c, cases[i].err);
+		has("error: unix/run/Foo.sock did not answer for ");
+		s.c.disconnected = true;
+		explain(&s.c, cases[i].err);
+		has("error: unix/run/Foo.sock closed the connection: ");
+		teardown(&s);
+	}
+}
+
 int main(void)
 {
 	test_tmpdir(dir, sizeof(dir), "test_explain");
@@ -458,6 +499,7 @@ int main(void)
 	RUN(kex_errors);
 	RUN(disconnect);
 	RUN(errors);
+	RUN(paths);
 	RUN(verdict);
 	crypto_exit();
 
