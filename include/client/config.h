@@ -75,6 +75,7 @@ struct config {
 	bool user_from_option;		/* -o, not a file: it is checked */
 	char *proxy_command;		/* NULL for "none" or until set */
 	bool proxy_command_set;
+	int proxy_use_fdpass;		/* 0 or 1; -1 until set */
 	int connect_timeout;		/* seconds, 0 for none; -1 until set */
 	struct config_files user_known_hosts, global_known_hosts;
 	enum config_strict strict;

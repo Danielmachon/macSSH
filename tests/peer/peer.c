@@ -29,6 +29,11 @@
  *			sig-flip, sig-name, sig-short, key-name,
  *			key-short, reply-short, trailing or no-strict
  *
+ *	pass [tcp]	make a Unix connection, or a TCP one, pass one end
+ *			of it over stdout, and end; a child goes on with
+ *			the script at the other end
+ *	exec COMMAND	become this shell command
+ *
  * Spaces in HEX are ignored. Empty lines and lines starting with # are
  * skipped. The packet layer here sends any message at any time and
  * takes any message, so that the tests can check the other side. Once
@@ -44,11 +49,13 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -605,6 +612,88 @@ static void set_version(struct peer *pr, const char *arg)
 	buf_free(&line);
 }
 
+/* As socketpair(), but a TCP connection over the loopback. */
+static int tcp_pair(int sv[2])
+{
+	struct sockaddr_in a = {
+		.sin_family = AF_INET,
+		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+	};
+	struct sockaddr *sa;
+	socklen_t len;
+	int l;
+
+	sa = (struct sockaddr *)&a;
+	l = socket(AF_INET, SOCK_STREAM, 0);
+	len = sizeof(a);
+
+	sv[0] = socket(AF_INET, SOCK_STREAM, 0);
+
+	if (l < 0 || sv[0] < 0 || bind(l, sa, len) || listen(l, 1) ||
+	    getsockname(l, sa, &len) || connect(sv[0], sa, len))
+		return -1;
+
+	sv[1] = accept(l, NULL, NULL);
+	close(l);
+
+	return sv[1] < 0 ? -1 : 0;
+}
+
+/* Send the descriptor @fd over stdout, with one byte. */
+static int send_fd(int fd)
+{
+	struct iovec iov = { .iov_base = "", .iov_len = 1 };
+	union {
+		struct cmsghdr first;
+		char room[CMSG_SPACE(sizeof(fd))];
+	} control = { 0 };
+	struct msghdr msg = {
+		.msg_iov = &iov,
+		.msg_iovlen = 1,
+		.msg_control = &control,
+		.msg_controllen = CMSG_LEN(sizeof(fd)),
+	};
+	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+
+	cmsg->cmsg_level = SOL_SOCKET;
+	cmsg->cmsg_type = SCM_RIGHTS;
+	cmsg->cmsg_len = CMSG_LEN(sizeof(fd));
+	memcpy(CMSG_DATA(cmsg), &fd, sizeof(fd));
+
+	return sendmsg(STDOUT_FILENO, &msg, 0) == 1 ? 0 : -1;
+}
+
+static void pass_connection(struct peer *pr, const char *arg)
+{
+	int sv[2], err;
+	pid_t pid;
+
+	err = strcmp(arg, "tcp") ? socketpair(AF_UNIX, SOCK_STREAM, 0, sv) :
+				   tcp_pair(sv);
+	if (err)
+		die(2, pr, "no connection to pass: %s", strerror(errno));
+
+	pid = fork();
+	if (pid < 0)
+		die(2, pr, "fork: %s", strerror(errno));
+
+	if (pid) {
+		if (send_fd(sv[0]))
+			die(2, pr, "sendmsg: %s", strerror(errno));
+
+		peer_exit(pr, 0);
+	}
+
+	/* A child does not inherit the alarm. */
+	alarm(PEER_LIFETIME);
+
+	if (dup2(sv[1], STDIN_FILENO) < 0 || dup2(sv[1], STDOUT_FILENO) < 0)
+		die(2, pr, "dup2: %s", strerror(errno));
+
+	close(sv[0]);
+	close(sv[1]);
+}
+
 /* Run one script line, @s, which is changed. */
 static void run_action(struct peer *pr, char *s)
 {
@@ -655,6 +744,12 @@ static void run_action(struct peer *pr, char *s)
 		set_host_key(pr, arg);
 	} else if (!strcmp(s, "kex")) {
 		run_kex(pr, arg);
+	} else if (!strcmp(s, "pass")) {
+		pass_connection(pr, arg);
+	} else if (!strcmp(s, "exec")) {
+		alarm(0);
+		execl("/bin/sh", "sh", "-c", arg, NULL);
+		die(2, pr, "exec: %s", strerror(errno));
 	} else {
 		die(2, pr, "unknown action '%s'", s);
 	}
