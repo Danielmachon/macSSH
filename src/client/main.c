@@ -20,6 +20,7 @@
 #include "client/conn.h"
 #include "client/explain.h"
 #include "client/fwdspec.h"
+#include "client/jump.h"
 #include "client/knownhosts.h"
 #include "client/login.h"
 #include "client/prompt.h"
@@ -38,17 +39,12 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:hl:o:p:qtTvVW:"
+#define SHORT_OPTS	"+:F:hJ:l:o:p:qtTvVW:"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
 #define UTF8_CODESET	"UTF-8"
-/* The configuration, under $XDG_CONFIG_HOME or else ~/.config. */
-#define CONFIG_HOME	".config"
-#define CONFIG_FILE	"macssh/config"
 #define SSH_DIR		".ssh"
-/* "Port " and a port number. */
-#define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
 
 enum {
 	OPT_SELFTEST = UCHAR_MAX + 1,
@@ -63,10 +59,11 @@ static const struct option long_opts[] = {
 	{ 0 }
 };
 
-/* An -o option, or -p. */
+/* An -o option, or -p or -J. */
 struct opt {
 	const char *text;
 	unsigned short port;	/* -p's, if not 0 */
+	bool jump;		/* text is -J's */
 };
 
 /* What the command line asks for. */
@@ -87,10 +84,10 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-qtTv] [-F file] [-l user] [-o option] "
-		"[-p port] [--probe] [user@]host [command]\n"
-		"       macssh [-qvT] [-F file] [-l user] [-o option] "
-		"[-p port] -W host:port [user@]host\n"
+	fprintf(f, "usage: macssh [-qtTv] [-F file] [-J jump] [-l user] "
+		"[-o option] [-p port] [--probe] [user@]host [command]\n"
+		"       macssh [-qvT] [-F file] [-J jump] [-l user] "
+		"[-o option] [-p port] -W host:port [user@]host\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
 
@@ -208,6 +205,23 @@ static int add_port(struct args *a, const char *s)
 	return 0;
 }
 
+/* Keep -J @s, among the -o options as ProxyJump. */
+static int add_jump(struct args *a, const char *s)
+{
+	for (size_t i = 0; i < a->n_opts; i++) {
+		if (a->opts[i].jump) {
+			log_err("-J is given twice: name all the hosts in "
+				"one, with commas between");
+			return -EINVAL;
+		}
+	}
+
+	a->opts[a->n_opts].text = s;
+	a->opts[a->n_opts++].jump = true;
+
+	return 0;
+}
+
 /* Keep -W @s: a host and port, or a Unix socket's path. */
 static int set_stdio(struct args *a, const char *s)
 {
@@ -253,6 +267,10 @@ static int parse_opts(int argc, char **argv, struct args *a)
 			break;
 		case 'h':
 			a->help = true;
+			break;
+		case 'J':
+			if (add_jump(a, optarg))
+				return -EINVAL;
 			break;
 		case 'l':
 			if (!a->user)
@@ -390,25 +408,13 @@ static int parse_args(int argc, char **argv, struct args *a)
 	return 0;
 }
 
-/* Say what is wrong with the configuration, after @err. */
-static void say_config_error(const struct config *cfg, int err,
-			     const char *opt)
-{
-	if (err != -EINVAL || !cfg->err[0])
-		log_err("%s", strerror(-err));
-	else if (opt)
-		log_err("-o %s: %s", opt, cfg->err);
-	else
-		log_err("%s", cfg->err);
-}
-
 /*
  * The user's home directory and login name. $HOME is the user's to
  * set, as for git, if it is theirs: under sudo -E it is another user's,
  * and their known_hosts must not be written as root. Otherwise it is
  * the home OpenSSH takes, the password file's.
  */
-static int find_user(const char **home, const char **login)
+static int find_user(struct config_source *src)
 {
 	struct passwd *pw = getpwuid(getuid());
 	struct stat st;
@@ -418,70 +424,64 @@ static int find_user(const char **home, const char **login)
 		return -ENOENT;
 	}
 
-	*login = pw->pw_name;
-	*home = getenv("HOME");
-	if (!*home || **home != '/' || stat(*home, &st) ||
+	src->login = pw->pw_name;
+	src->home = getenv("HOME");
+	if (!src->home || *src->home != '/' || stat(src->home, &st) ||
 	    st.st_uid != getuid())
-		*home = pw->pw_dir;
+		src->home = pw->pw_dir;
 
 	return 0;
 }
 
-/* -F, else $XDG_CONFIG_HOME/macssh/config or ~/.config/macssh/config. */
-static int read_config(struct config *cfg, const struct args *a,
-		       const char *home)
+/* Give @cfg the option @o: 0, or an error, which is said. */
+static int set_opt(struct config *cfg, const struct opt *o)
 {
-	const char *xdg = getenv("XDG_CONFIG_HOME");
-	char path[PATH_MAX];
-	int n;
+	char line[CONFIG_LINE_MAX];
+	const char *text = o->text;
+	int n = 0, err;
 
-	if (a->config && !strcmp(a->config, "none"))
-		return 0;
+	/* As OpenSSH: after it, a ProxyCommand would be passed over. */
+	if (o->jump && (cfg->proxy_set || cfg->jump_none)) {
+		log_err("-J after another way to the host, a ProxyCommand or "
+			"ProxyJump: only one can lead there");
+		return -EINVAL;
+	}
 
-	if (a->config)
-		return config_read(cfg, a->config, a->host, true);
+	if (o->port)
+		n = snprintf(line, sizeof(line), "Port %hu", o->port);
+	else if (o->jump)
+		n = snprintf(line, sizeof(line), "ProxyJump %s", o->text);
 
-	/* A relative one is to be ignored, says the XDG spec. */
-	if (xdg && *xdg == '/')
-		n = snprintf(path, sizeof(path), "%s/%s", xdg, CONFIG_FILE);
-	else
-		n = snprintf(path, sizeof(path), "%s/%s/%s", home, CONFIG_HOME,
-			     CONFIG_FILE);
+	if (n < 0 || (size_t)n >= sizeof(line)) {
+		log_err("-J: %s", strerror(E2BIG));
+		return -E2BIG;
+	}
 
-	if (n < 0 || (size_t)n >= sizeof(path))
-		return -ENAMETOOLONG;
+	if (n)
+		text = line;
 
-	return config_read(cfg, path, a->host, false);
+	err = config_option(cfg, text);
+	if (err)
+		log_err("-o %s: %s", text, config_strerror(cfg, err));
+
+	return err;
 }
 
-static int setup(struct config *cfg, const struct args *a, const char *home,
-		 const char *login)
+/* The configuration for the host: options first, then the file. */
+static int setup(struct config *cfg, const struct args *a,
+		 const struct config_source *src)
 {
 	int err;
 
 	for (size_t i = 0; i < a->n_opts; i++) {
-		const char *text = a->opts[i].text;
-		char port[PORT_OPT_SIZE];
-
-		if (a->opts[i].port) {
-			snprintf(port, sizeof(port), "Port %hu",
-				 a->opts[i].port);
-			text = port;
-		}
-
-		err = config_option(cfg, text);
-		if (err) {
-			say_config_error(cfg, err, text);
+		err = set_opt(cfg, &a->opts[i]);
+		if (err)
 			return err;
-		}
 	}
 
-	err = read_config(cfg, a, home);
-	if (!err)
-		err = config_finish(cfg, a->host, a->user, home, login);
-
+	err = config_load(cfg, src, a->host, a->user);
 	if (err)
-		say_config_error(cfg, err, NULL);
+		log_err("%s", config_strerror(cfg, err));
 
 	return err;
 }
@@ -551,18 +551,6 @@ static char *join(char **words)
 	return s;
 }
 
-static int log_in(struct conn *c)
-{
-	int err = login_run(c);
-
-	/* Refusals are said as they come; the connection's errors not. */
-	if (err && err != -EACCES && err != -ENOKEY && err != -ENOTSUP &&
-	    err != -EINVAL)
-		conn_explain(c, err);
-
-	return err;
-}
-
 /* -W, which has no session: the exit status. */
 static int forward(struct conn *c, const struct args *a)
 {
@@ -602,30 +590,41 @@ static int session(struct conn *c, const struct args *a)
 static int run(const struct args *a)
 {
 	struct conn_opts o = { .probe = a->probe, .tty = PROMPT_TTY };
+	struct config_source src = { .file = a->config };
+	struct jump_opts jo = { .src = &src };
 	int err, n, ret = EXIT_ERROR;
-	const char *home, *login;
 	char ssh_dir[PATH_MAX];
+	struct jump *j = NULL;
 	struct config cfg;
 	struct conn c;
 
 	config_init(&cfg);
 
-	if (find_user(&home, &login))
+	if (find_user(&src))
 		goto out;
 
-	n = snprintf(ssh_dir, sizeof(ssh_dir), "%s/%s", home, SSH_DIR);
+	n = snprintf(ssh_dir, sizeof(ssh_dir), "%s/%s", src.home, SSH_DIR);
 	if (n < 0 || (size_t)n >= sizeof(ssh_dir)) {
-		log_err("%s: %s", home, strerror(ENAMETOOLONG));
+		log_err("%s: %s", src.home, strerror(ENAMETOOLONG));
 		goto out;
 	}
 
 	o.ssh_dir = ssh_dir;
 
-	if (setup(&cfg, a, home, login))
+	if (setup(&cfg, a, &src))
 		goto out;
 
 	if (a->level < 0)
 		log_set_level(cfg.log_level);
+
+	jo.conn = o;
+	err = jump_open(&j, &cfg, a->host, &jo, &o.transport);
+	if (err) {
+		if (jump_refused(j))
+			ret = EXIT_REFUSED;
+
+		goto out;
+	}
 
 	err = conn_open(&c, &cfg, &o);
 	if (!err)
@@ -640,7 +639,7 @@ static int run(const struct args *a)
 
 		if (a->probe)
 			ret = print_line(&c) ? EXIT_ERROR : EXIT_REACHED;
-		else if (log_in(&c))
+		else if (login_explained(&c))
 			ret = EXIT_ERROR;
 		else
 			ret = a->stdio ? forward(&c, a) : session(&c, a);
@@ -649,6 +648,7 @@ static int run(const struct args *a)
 	conn_close(&c);
 
 out:
+	jump_close(j);
 	config_free(&cfg);
 
 	return ret;

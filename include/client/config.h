@@ -19,6 +19,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "client/hostspec.h"
+
 #define CONFIG_FILES_MAX	4
 #define CONFIG_LINE_MAX		8192
 #define CONFIG_SIZE_MAX		(1024 * 1024)
@@ -74,7 +76,11 @@ struct config {
 	char *user;
 	bool user_from_option;		/* -o, not a file: it is checked */
 	char *proxy_command;		/* NULL for "none" or until set */
-	bool proxy_command_set;
+	char *proxy_jump;		/* the same; for config_jump() */
+	/* One of the two is given: only the first of them counts. */
+	bool proxy_set;
+	/* "ProxyJump none" is: only a ProxyCommand can count after it. */
+	bool jump_none;
 	int connect_timeout;		/* seconds, 0 for none; -1 until set */
 	struct config_files user_known_hosts, global_known_hosts;
 	enum config_strict strict;
@@ -129,5 +135,34 @@ int config_read(struct config *c, const char *path, const char *host,
  */
 int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login);
+
+/* Where configurations come from: the same for a host and its jump hosts. */
+struct config_source {
+	/*
+	 * The file -F names, "none" for none; NULL for the user's own, in
+	 * $XDG_CONFIG_HOME or else in ~/.config.
+	 */
+	const char *file;
+	const char *home, *login;	/* as config_finish() takes them */
+};
+
+/*
+ * Read the file of @src for @host into @c, which may hold options from
+ * the command line already, and finish it.
+ */
+int config_load(struct config *c, const struct config_source *src,
+		const char *host, const char *user);
+
+/*
+ * A jump host on the way to @host, whose finished configuration @c is:
+ * the @n'th from the last. The tokens of ProxyJump are expanded in its
+ * user and its host each, so that no value of theirs can name another
+ * host. @h has no host if there are fewer; to hostspec_free().
+ */
+int config_jump(struct config *c, const char *host, size_t n,
+		struct hostspec *h);
+
+/* What is wrong after @err, which a function above returned for @c. */
+const char *config_strerror(const struct config *c, int err);
 
 #endif

@@ -370,6 +370,130 @@ TEST(names)
 	config_free(&c);
 }
 
+/* The jump hosts to @host are @want, the last first: user@host:port. */
+static void jumps(struct config *c, const char *host, const char *const *want)
+{
+	size_t n = 0;
+
+	for (;; n++) {
+		struct hostspec h;
+		char got[256];
+
+		CHECK_EQ(config_jump(c, host, n, &h), 0);
+		if (!h.host)
+			break;
+
+		snprintf(got, sizeof(got), "%s@%s:%u", h.user ? h.user : "",
+			 h.host, h.port);
+		hostspec_free(&h);
+
+		if (!want[n] || strcmp(got, want[n])) {
+			fprintf(stderr, "got %s\n", got);
+			CHECK(!"wanted");
+			return;
+		}
+	}
+
+	CHECK(!want[n]);
+}
+
+#define JUMPS(c, host, ...) \
+	jumps(c, host, (const char *const[]){ __VA_ARGS__ })
+
+TEST(proxy_jump)
+{
+	static const struct {
+		const char *text, *msg;
+	} bad[] = {
+		{ "ProxyJump\n", "ProxyJump needs an argument" },
+		{ "ProxyJump a b\n", "ProxyJump takes one argument" },
+		{ "ProxyJump a,\n", "cfg:1: ProxyJump: a,: not a host name" },
+		{ "ProxyJump a:0,b\n", "ProxyJump: a:0,b: not a port" },
+		{ "ProxyJump a/b\n", "a path where only a host belongs" },
+		{ "ProxyJump -x@b\n", "not a user name" },
+		/* As OpenSSH, wrong for another host is wrong. */
+		{ "Host other\nProxyJump a:0\n", "cfg:2: ProxyJump" },
+		{ "ProxyJump none\nProxyJump a:0\n", "cfg:2: ProxyJump" },
+	};
+	struct hostspec h;
+	struct config c;
+
+	/* Its tokens are for the hosts' values, given at the end. */
+	config_init(&c);
+	parse(&c, "ProxyJump u@j%h:2200,%r@[::1]:ssh\nHostName real\n"
+		  "Port 23\nProxyJump other\nProxyCommand nc\n", "Alias", 0,
+	      NULL);
+	CHECK_EQ(finish(&c, "Alias"), 0);
+	CHECK(!strcmp(c.proxy_jump, "u@j%h:2200,%r@[::1]:ssh"));
+	CHECK(!c.proxy_command);
+	JUMPS(&c, "Alias", "u@::1:22", "u@jreal:2200", NULL);
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "ProxyJump %n-%p-%%x\n", "Alias", 0, NULL);
+	CHECK_EQ(finish(&c, "Alias"), 0);
+	JUMPS(&c, "Alias", "@Alias-22-%x:0", NULL);
+	config_free(&c);
+
+	/* A value cannot name a host: it is a user's, or a host's, name. */
+	config_init(&c);
+	parse(&c, "ProxyJump %r@j,%r@k\n", "h", 0, NULL);
+	CHECK_EQ(config_finish(&c, "h", "evil,x@y:1", "/home/u", "u"), 0);
+	JUMPS(&c, "h", "evil,x@y:1@k:0", "evil,x@y:1@j:0", NULL);
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "ProxyJump a%C\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(config_jump(&c, "h", 0, &h), -EINVAL);
+	hostspec_free(&h);
+	CHECK(strstr(c.err, "ProxyJump: unknown token %C"));
+	config_free(&c);
+
+	/* The first of the two keywords counts. */
+	config_init(&c);
+	parse(&c, "ProxyCommand nc\nProxyJump j\n", "h", 0, NULL);
+	CHECK(!strcmp(c.proxy_command, "nc"));
+	CHECK(!c.proxy_jump);
+	JUMPS(&c, "h", NULL);
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "ProxyJump j\nProxyJump none\nProxyCommand nc\n", "h", 0,
+	      NULL);
+	CHECK(!c.proxy_command);
+	JUMPS(&c, "h", "@j:0", NULL);
+	config_free(&c);
+
+	/* As in OpenSSH, no jump hosts is not yet a way to the host... */
+	config_init(&c);
+	parse(&c, "ProxyJump NONE\nProxyJump j\nProxyCommand nc\n", "h", 0,
+	      NULL);
+	CHECK(!c.proxy_jump);
+	CHECK(!strcmp(c.proxy_command, "nc"));
+	JUMPS(&c, "h", NULL);
+	config_free(&c);
+
+	/* ...but no command is one: the network. */
+	config_init(&c);
+	parse(&c, "ProxyCommand none\nProxyJump j\n", "h", 0, NULL);
+	CHECK(!c.proxy_jump && !c.proxy_command);
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "Host other\nProxyJump a\nHost h\nProxyJump b\n", "h", 0,
+	      NULL);
+	JUMPS(&c, "h", "@b:0", NULL);
+	config_free(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		config_init(&c);
+		parse(&c, bad[i].text, "h", -EINVAL, bad[i].msg);
+		CHECK(!c.proxy_jump);
+		config_free(&c);
+	}
+}
+
 TEST(proxy_command)
 {
 	struct config c;
@@ -387,7 +511,7 @@ TEST(proxy_command)
 	/* none stays none. */
 	config_init(&c);
 	parse(&c, "ProxyCommand none\nProxyCommand nc %h %p\n", "h", 0, NULL);
-	CHECK(c.proxy_command_set);
+	CHECK(c.proxy_set);
 	CHECK(!c.proxy_command);
 	CHECK_EQ(finish(&c, "h"), 0);
 	CHECK(!c.proxy_command);
@@ -759,6 +883,7 @@ int main(void)
 	RUN(host_case);
 	RUN(names);
 	RUN(proxy_command);
+	RUN(proxy_jump);
 	RUN(host_name);
 	RUN(files);
 	RUN(defaults);

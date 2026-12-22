@@ -73,7 +73,8 @@ ssize_t transport_write(struct transport *t, const void *buf, size_t len);
 
 /*
  * Fill @fds with what to poll for, asking for writability if
- * @want_write. Returns how many were filled, at most @max.
+ * @want_write. Returns how many were filled, at most @max; an error
+ * is as from transport_process().
  */
 int transport_pollfds(struct transport *t, bool want_write,
 		      struct pollfd *fds, size_t max);

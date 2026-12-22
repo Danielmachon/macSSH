@@ -734,7 +734,6 @@ TEST(fd_transport)
 	CHECK_EQ(fds[0].events, POLLIN);
 	CHECK_EQ(fds[1].fd, b[1]);
 	CHECK_EQ(fds[1].events, POLLOUT);
-	CHECK_EQ(transport_pollfds(t, true, fds, 1), -EINVAL);
 	CHECK_EQ(transport_pollfds(t, false, fds, ARRAY_SIZE(fds)), 2);
 	CHECK_EQ(fds[1].fd, -1);
 	CHECK_EQ(transport_write(t, "x", 1), 1);
@@ -751,6 +750,18 @@ TEST(fd_transport)
 	transport_close(t);
 	CHECK_EQ(fcntl(a[0], F_GETFD), -1);
 	CHECK_EQ(fcntl(b[1], F_GETFD), -1);
+
+	/* An error in what to poll for ends it, like any other. */
+	CHECK_EQ(pipe2(a, O_CLOEXEC), 0);
+	CHECK_EQ(pipe2(b, O_CLOEXEC), 0);
+	CHECK_EQ(transport_fd_new(&t, a[0], b[1]), 0);
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(transport_pollfds(t, true, fds, 1), -EINVAL);
+	CHECK_EQ(transport_state(t), TRANSPORT_FAILED);
+	CHECK_EQ(transport_write(t, "x", 1), -ENOTCONN);
+	transport_close(t);
+	close(a[1]);
+	close(b[0]);
 
 	/*
 	 * Shared descriptions, like a shell's stdin and stdout: blocking

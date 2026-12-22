@@ -51,6 +51,29 @@ static void check_filled(const struct config *c)
 	assert(c->alive_interval >= 0 && c->alive_count_max >= 0);
 }
 
+/* The jump hosts are as many as were named, and their names are safe. */
+static int check_jumps(struct config *c, const char *host)
+{
+	size_t commas = 0;
+
+	for (const char *s = c->proxy_jump; s && *s; s++)
+		commas += *s == ',';
+
+	for (size_t n = 0; ; n++) {
+		struct hostspec h;
+		int err;
+
+		err = config_jump(c, host, n, &h);
+		if (err || !h.host) {
+			assert(err || n == (c->proxy_jump ? commas + 1 : 0));
+			hostspec_free(&h);
+			return err;
+		}
+
+		hostspec_free(&h);
+	}
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
 	char *text, *first = NULL;
@@ -86,6 +109,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 	if (!err)
 		err = config_finish(&c, host, NULL, "/home/u", "u");
+
+	if (!err)
+		err = check_jumps(&c, host);
 
 	if (err == -EINVAL)
 		assert(c.err[0]);

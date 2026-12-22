@@ -22,4 +22,7 @@
  */
 int login_run(struct conn *c);
 
+/* The same, with the connection's errors said too. */
+int login_explained(struct conn *c);
+
 #endif

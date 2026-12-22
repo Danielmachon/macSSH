@@ -77,10 +77,16 @@ ssize_t transport_write(struct transport *t, const void *buf, size_t len)
 int transport_pollfds(struct transport *t, bool want_write,
 		      struct pollfd *fds, size_t max)
 {
+	int n;
+
 	if (t->state != TRANSPORT_OPEN && t->state != TRANSPORT_CONNECTING)
 		return 0;
 
-	return t->ops->pollfds(t, want_write, fds, max);
+	n = t->ops->pollfds(t, want_write, fds, max);
+	if (n < 0)
+		t->state = TRANSPORT_FAILED;
+
+	return n;
 }
 
 int transport_timeout(const struct transport *t)
@@ -136,10 +142,8 @@ int transport_poll(struct transport *t, bool want_write, struct pollfd *fds,
 		timeout_ms = sooner(timeout_ms, transport_timeout(t));
 	}
 
-	if (n < 0) {
-		t->state = TRANSPORT_FAILED;
+	if (n < 0)
 		return n;
-	}
 
 	/* What the transport left unused, poll() passes over. */
 	for (size_t i = n; i < TRANSPORT_POLLFDS_MAX; i++)
