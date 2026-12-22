@@ -50,6 +50,7 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 - A configuration file in `ssh_config` syntax, with Host, Match and Include
 - Tokens such as %h and %C, and ${VARIABLE}, where OpenSSH has them
 - `-G` prints the configuration for a host, as `ssh -G` does
+- Host names completed in bash, zsh and fish, with the scripts in `completion/`
 - One line on stderr for each connection says what protected it
 - Refusals say what the server offers instead, and what that means
 

@@ -19,6 +19,7 @@
 #include "client/config.h"
 #include "client/conn.h"
 #include "client/explain.h"
+#include "client/hosts.h"
 #include "client/knownhosts.h"
 #include "client/login.h"
 #include "client/prompt.h"
@@ -39,6 +40,8 @@
 #define SHORT_OPTS	"+:F:Ghl:o:p:P:qtTvVx"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
+/* The host that --hosts reads the configuration for. */
+#define ANY_HOST	"*"
 /* The codeset of a locale whose text is shown as it is. */
 #define UTF8_CODESET	"UTF-8"
 /* The configuration, under $XDG_CONFIG_HOME or else ~/.config. */
@@ -53,10 +56,12 @@
 enum {
 	OPT_SELFTEST = UCHAR_MAX + 1,
 	OPT_PROBE,
+	OPT_HOSTS,
 };
 
 static const struct option long_opts[] = {
 	{ "help", no_argument, NULL, 'h' },
+	{ "hosts", no_argument, NULL, OPT_HOSTS },
 	{ "version", no_argument, NULL, 'V' },
 	{ "selftest", no_argument, NULL, OPT_SELFTEST },
 	{ "probe", no_argument, NULL, OPT_PROBE },
@@ -72,7 +77,7 @@ struct opt {
 
 /* What the command line asks for. */
 struct args {
-	bool help, version, selftest, probe, dump, no_x11;
+	bool help, version, selftest, probe, dump, hosts, no_x11;
 	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
 	const char *user;	/* -l or user@, whichever came first */
@@ -89,6 +94,7 @@ static void print_usage(FILE *f)
 {
 	fprintf(f, "usage: macssh [-GqtTvx] [-F file] [-l user] [-o option] "
 		"[-P tag] [-p port] [--probe] [user@]host [command]\n"
+		"       macssh [-F file] [-o option] --hosts\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
 
@@ -271,6 +277,9 @@ static int parse_opts(int argc, char **argv, struct args *a)
 		case OPT_SELFTEST:
 			a->selftest = true;
 			break;
+		case OPT_HOSTS:
+			a->hosts = true;
+			break;
 		case OPT_PROBE:
 			a->probe = true;
 			break;
@@ -312,6 +321,13 @@ static int parse_args(int argc, char **argv, struct args *a)
 	if (a->help || a->version || a->selftest)
 		return 0;
 
+	/* Of every host; the configuration must have one, all the same. */
+	if (a->hosts && i == argc) {
+		a->host = (char *)ANY_HOST;
+		a->command = argv + argc;
+		return 0;
+	}
+
 	if (i == argc)
 		return -EINVAL;
 
@@ -352,6 +368,11 @@ static int parse_args(int argc, char **argv, struct args *a)
 			return n;
 
 		i += n - 1;
+	}
+
+	if (a->hosts) {
+		log_err("--hosts is for all hosts, not for one");
+		return -EINVAL;
 	}
 
 	a->command = argv + i + 1;
@@ -688,6 +709,38 @@ static int open_std_fds(void)
 	return 0;
 }
 
+/* --hosts: for a shell to complete. Nothing is connected to or run. */
+static int list_hosts(const struct args *a)
+{
+	struct hosts hosts = { 0 };
+	const char *home, *login;
+	int ret = EXIT_ERROR;
+	struct config cfg;
+	int err;
+
+	config_init(&cfg);
+	cfg.each_host = hosts_add;
+	cfg.each_host_arg = &hosts;
+
+	if (find_user(&home, &login) || setup(&cfg, a, home, login))
+		goto out;
+
+	err = hosts_add_known(&hosts, &cfg);
+	if (!err)
+		err = hosts_print(&hosts, stdout);
+
+	if (err)
+		log_err("cannot list the hosts: %s", strerror(-err));
+	else
+		ret = EXIT_SUCCESS;
+
+out:
+	hosts_free(&hosts);
+	config_free(&cfg);
+
+	return ret;
+}
+
 int main(int argc, char **argv)
 {
 	struct args a = { .level = -1, .tty = CONFIG_UNSET };
@@ -727,7 +780,9 @@ int main(int argc, char **argv)
 		if (a.level >= 0)
 			log_set_level(config_log_level(a.level));
 
-		if (a.dump) {
+		if (a.hosts) {
+			ret = list_hosts(&a);
+		} else if (a.dump) {
 			ret = dump(&a);
 		} else if (!crypto_start()) {
 			ret = run(&a);

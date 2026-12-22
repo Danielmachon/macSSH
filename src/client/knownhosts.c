@@ -379,6 +379,47 @@ int kh_check_file(const char *file, const char *name,
 	return ret;
 }
 
+int kh_each_name(const char *file,
+		 void (*each)(void *arg, const char *name, size_t len),
+		 void *arg)
+{
+	FILE *f = fopen(file, "re");
+	struct kh_line l;
+	const char *end;
+	size_t len, n;
+	bool skip;
+	char *buf;
+	int ret;
+
+	if (!f)
+		return errno == ENOENT ? 0 : -errno;
+
+	buf = malloc(KH_LINE_MAX);
+	if (!buf) {
+		fclose(f);
+		return -ENOMEM;
+	}
+
+	while ((ret = read_line(f, buf, KH_LINE_MAX, &len, &skip)) > 0) {
+		if (skip || kh_parse_line(buf, len, &l) <= 0 ||
+		    l.marker != KH_PLAIN)
+			continue;
+
+		end = l.hosts + l.hosts_len;
+		for (const char *p = l.hosts; p < end; p += n + 1) {
+			const char *comma = memchr(p, ',', end - p);
+
+			n = (comma ? comma : end) - p;
+			each(arg, p, n);
+		}
+	}
+
+	fclose(f);
+	free(buf);
+
+	return ret;
+}
+
 int kh_entry(char out[KH_ENTRY_MAX], const char *name,
 	     const uint8_t pub[CRYPTO_SIG_PUB_LEN], bool hash)
 {

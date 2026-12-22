@@ -1002,6 +1002,9 @@ static int special(struct config *c, const struct keyword *k,
 		if (!empty_free(arg, argc))
 			return fail(c, w, "Host: an empty pattern");
 
+		for (int i = 0; c->each_host && i < argc; i++)
+			c->each_host(c->each_host_arg, arg[i]);
+
 		*l->active = !w->dead && host_matches(arg, argc, c->host);
 		return 0;
 	case S_IDENTITY_AGENT:
@@ -1334,7 +1337,7 @@ out:
 int config_read(struct config *c, const char *path, bool required)
 {
 	const char *slash = strrchr(path, '/');
-	struct where w = { .file = path };
+	struct where w = { .file = path, .dead = c->each_host };
 	char *dir;
 	int err;
 

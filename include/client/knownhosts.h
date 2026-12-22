@@ -111,6 +111,14 @@ void kh_result_init(struct kh_result *r);
 int kh_check_file(const char *file, const char *name,
 		  const uint8_t pub[CRYPTO_SIG_PUB_LEN], struct kh_result *r);
 
+/*
+ * Call @each with each name or pattern of the lines of @file that are
+ * neither revoked nor of a CA: @len bytes at @name. As kh_check_file().
+ */
+int kh_each_name(const char *file,
+		 void (*each)(void *arg, const char *name, size_t len),
+		 void *arg);
+
 /* A line, newline and NUL: a name or its hash, the type and the key. */
 #define KH_ENTRY_MAX	(KH_NAME_MAX + 1 + sizeof(KEX_HOST_KEY_ALG) + \
 			 HOSTKEY_BASE64_SIZE + 1)

@@ -1,0 +1,22 @@
+#compdef macssh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# zsh completion for macssh: the hosts that "macssh --hosts" lists.
+# Install it as _macssh in a directory of $fpath.
+
+_macssh_hosts() {
+	local expl
+	local -a hosts
+
+	hosts=(${(f)"$(command macssh --hosts 2>/dev/null)"})
+	compset -P '*@'
+	_wanted hosts expl host compadd -a hosts
+}
+
+# ssh's options are known, but not offered: with a value, with a file
+# as the value, and without one.
+_arguments -s -S \
+	'!*-'{B,b,c,D,e,I,J,L,l,m,O,o,P,p,Q,R,S,W,w}'+:value: ' \
+	'!*-'{E,F,i}'+:file:_files' \
+	'!*-'{4,6,A,a,C,f,G,g,K,k,M,N,n,q,s,T,t,V,v,X,x,Y,y} \
+	'!--probe' '1:host:_macssh_hosts' '*:: :'

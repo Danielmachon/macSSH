@@ -20,6 +20,13 @@ macssh \- strictly post-quantum SSH client
 .RI [ command ]
 .br
 .B macssh
+.RB [ \-F
+.IR file ]
+.RB [ \-o
+.IR option ]
+.B \-\-hosts
+.br
+.B macssh
 .RB [ \-h ]
 .RB [ \-V ]
 .RB [ \-\-selftest ]
@@ -130,6 +137,20 @@ Print the version.
 .B \-x
 The same as
 .BR "\-o 'ForwardX11 no'" .
+.TP
+.B \-\-hosts
+List the names of hosts, one on each line, for a shell to complete:
+those of the Host lines of the configuration, with the files it
+includes, and those of the known_hosts files.
+Nothing is connected to, no
+.B Match exec
+command runs, and nothing in the configuration applies: other
+known_hosts files must be given with
+.BR \-o .
+Patterns, hashed names, IPv6 addresses and names with characters that
+mean something to a shell are left out.
+.B completion/
+in the source has scripts for bash, zsh and fish that use it.
 .TP
 .B \-\-probe
 Connect, check the host key and stop, asking nothing and writing
