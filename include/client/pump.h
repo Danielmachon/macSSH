@@ -43,6 +43,8 @@ struct pump_opts {
 	bool close_at_end;
 	/* CLOSE once out can no longer be written. */
 	bool close_if_gone;
+	/* The loop runs until the channel is over and all is written. */
+	bool hold;
 };
 
 struct pump {
@@ -62,6 +64,7 @@ struct pump {
 	bool out_shut;
 	bool out_socket, err_socket;
 	bool in_tty, out_tty, err_tty;
+	bool holding;		/* the loop, for opts.hold */
 };
 
 /* Bind @ch to the descriptors @o names, as a part of @l. */

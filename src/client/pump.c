@@ -146,13 +146,11 @@ static int send_in(struct pump *p)
 	return err;
 }
 
-static int pump_work(struct loop *l, void *arg)
+/* Output, input, and the ends of both, as far as they go now. */
+static int move(struct pump *p)
 {
-	struct pump *p = arg;
-	struct channel *ch;
+	struct channel *ch = p->ch;
 	int err = 0;
-
-	ch = p->ch;
 
 	if (p->o.out >= 0 && wants_out(&p->out, p->out_tty))
 		err = flush(p, p->o.out, p->out_socket, &p->out,
@@ -196,6 +194,19 @@ static int pump_work(struct loop *l, void *arg)
 	else if (!err && p->o.close_at_end && p->eof_sent && ch->eof_rcvd &&
 		 pump_drained(p))
 		err = channel_close(ch);
+
+	return err;
+}
+
+static int pump_work(struct loop *l, void *arg)
+{
+	struct pump *p = arg;
+	int err = move(p);
+
+	if (!err && p->holding && !p->ch && pump_drained(p)) {
+		p->holding = false;
+		loop_release(l);
+	}
 
 	return err;
 }
@@ -247,6 +258,8 @@ static const struct loop_part_ops pump_ops = {
 int pump_init(struct pump *p, struct loop *l, struct channel *ch,
 	      const struct pump_opts *o)
 {
+	int err;
+
 	memset(p, 0, sizeof(*p));
 	p->part.ops = &pump_ops;
 	p->part.arg = p;
@@ -266,12 +279,23 @@ int pump_init(struct pump *p, struct loop *l, struct channel *ch,
 	buf_init(&p->out, CHANNEL_WINDOW);
 	buf_init(&p->err, CHANNEL_WINDOW);
 
-	return loop_add(l, &p->part);
+	err = loop_add(l, &p->part);
+	if (!err && o->hold) {
+		p->holding = true;
+		loop_hold(l);
+	}
+
+	return err;
 }
 
 void pump_fini(struct pump *p)
 {
 	loop_remove(p->l, &p->part);
+
+	if (p->holding)
+		loop_release(p->l);
+
+	p->holding = false;
 	buf_free(&p->in);
 	buf_free(&p->out);
 	buf_free(&p->err);
