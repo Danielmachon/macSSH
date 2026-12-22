@@ -13,6 +13,8 @@ macssh \- strictly post-quantum SSH client
 .IR option ]
 .RB [ \-p
 .IR port ]
+.RB [ \-\-command\-file
+.IR file ]
 .RB [ \-\-probe ]
 .RI [ user @] host
 .RI [ command ]
@@ -121,6 +123,15 @@ Print the version.
 .B \-x
 The same as
 .BR "\-o 'ForwardX11 no'" .
+.TP
+.BI \-\-command\-file " file"
+Run the command in
+.IR file ,
+which may be of several lines, as it is, with nothing expanded here.
+At most 131071 bytes, as much as Linux passes to a shell;
+OpenSSH's server takes that, but others may not take over 32 KiB.
+Not with a command on the command line or
+.BR RemoteCommand .
 .TP
 .B \-\-probe
 Connect, check the host key and stop, asking nothing and writing

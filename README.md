@@ -37,7 +37,7 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 
 ### Sessions
 
-- Remote commands, with their exit status
+- Remote commands, also from a file, with their exit status
 - Interactive shells on a pseudo-terminal
 - Variables sent to the server, with SendEnv
 - Keepalives, with ServerAliveInterval
