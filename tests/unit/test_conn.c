@@ -29,7 +29,7 @@
 			"303132333435363738393a3b3c3d3e3f"
 
 #define KEXED		"version\nexpect-version\nhostkey " SEED_HEX \
-			"\nkex\nsleep 2000\n"
+			"\nkex\nexpect 1\n"
 
 static char peer_path[4096], dir[TEST_DIR_MAX];
 static char user_file[TEST_DIR_MAX + 32], ssh_dir[TEST_DIR_MAX + 8];
