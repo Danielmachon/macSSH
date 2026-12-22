@@ -1,25 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "client/config.h"
 #include "client/fwdspec.h"
+#include "client/hostspec.h"
 
-#define DECIMAL		10
 #define SEP		':'
 #define ESCAPE		'\\'
 #define OPEN		'['
 #define CLOSE		']'
 #define PATH_MARK	'/'
-/* The protocol of a service's name, for a port. */
-#define SERVICE_PROTO	"tcp"
-#define DIGITS		"0123456789"
 
 /* A spec has at most four fields: bind, port, host, hostport. */
 enum { FIRST, SECOND, THIRD, FOURTH, FIELDS_MAX };
@@ -83,32 +78,6 @@ static int next_field(char **p, struct field *f, const char **why)
 	return 1;
 }
 
-/*
- * A port, as OpenSSH's a2port(): a number up to CONFIG_PORT_MAX or a
- * service's name. -1 for neither.
- */
-static long port_of(const char *s)
-{
-	struct servent *se;
-	unsigned long v;
-
-	if (!*s)
-		return -1;
-
-	if (strspn(s, DIGITS) == strlen(s)) {
-		errno = 0;
-		v = strtoul(s, NULL, DECIMAL);
-		return errno || v > CONFIG_PORT_MAX ? -1 : (long)v;
-	}
-
-	/* Its port is the one integer it gives in network order. */
-	se = getservbyname(s, SERVICE_PROTO);
-	if (!se)
-		return -1;
-
-	return ntohs((uint16_t)se->s_port);
-}
-
 /* A field as a host: not a path, and no longer than OpenSSH takes. */
 static int set_host(struct fwdspec_end *e, const struct field *f,
 		    const char **why)
@@ -145,7 +114,7 @@ static int set_path(struct fwdspec_end *e, const struct field *f,
 static int set_port(struct fwdspec_end *e, const struct field *f,
 		    const char **why)
 {
-	long port = port_of(f->arg);
+	long port = hostspec_port(f->arg);
 
 	if (port < 0) {
 		*why = "a port must be a number up to 65535 or a service's "

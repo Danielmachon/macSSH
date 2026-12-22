@@ -12,12 +12,12 @@
 #include <unistd.h>
 
 #include "client/config.h"
+#include "client/hostspec.h"
 #include "util/log.h"
 #include "util/match.h"
 #include "util/mem.h"
 
 #define DECIMAL		10
-#define ASCII_DEL	0x7f
 /* How much an expansion's room grows when it runs out. */
 #define EXPAND_GROWTH	2
 /* Who besides us may write to the file. */
@@ -940,26 +940,6 @@ static int default_files(struct config_files *f, const char *const *paths,
 	return 0;
 }
 
-/*
- * A host or user name from the command line, which a shell may see in
- * ProxyCommand: none of its special characters, no blank, control or
- * leading '-' (OpenSSH's ssh_valid_hostname() and ssh_valid_ruser(),
- * CVE-2023-51385).
- */
-static bool shell_safe(const char *s, const char *also)
-{
-	if (!s[0] || s[0] == '-' || strpbrk(s, "'`\"$\\;&<>|(){}") ||
-	    strpbrk(s, also))
-		return false;
-
-	for (; *s; s++) {
-		if ((unsigned char)*s <= ' ' || *s == ASCII_DEL)
-			return false;
-	}
-
-	return true;
-}
-
 int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login)
 {
@@ -968,13 +948,13 @@ int config_finish(struct config *c, const char *host, const char *user,
 	struct where w = { 0 };
 	int err;
 
-	if (!shell_safe(host, ","))
+	if (!hostspec_safe(host, ","))
 		return fail(c, &w, "%s: not a host name macSSH takes", host);
 
-	if (user && !shell_safe(user, ""))
+	if (user && !hostspec_safe(user, ""))
 		return fail(c, &w, "%s: not a user name macSSH takes", user);
 
-	if (!user && c->user_from_option && !shell_safe(c->user, ""))
+	if (!user && c->user_from_option && !hostspec_safe(c->user, ""))
 		return fail(c, &w, "%s: not a user name macSSH takes", c->user);
 
 	if (user) {
