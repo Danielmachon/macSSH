@@ -766,6 +766,63 @@ TEST(session)
 	has(r.out, "tty-is-/dev/");
 }
 
+/* LocalCommand runs before the session, which does not depend on it. */
+TEST(local_command)
+{
+	char log[PATH_SIZE], in[PATH_SIZE];
+	static char known_line[OUT_MAX];
+	struct result r;
+	FILE *f;
+
+	line_with_newline(known_line, sizeof(known_line));
+	put_known(known_line);
+	MACSSH(&r, "-o", proxy("local", NULL, log), "-o", identity, "-o",
+	       "PermitLocalCommand=yes", "-o",
+	       "LocalCommand=echo to %n; echo aside >&2; exit 3", HOST,
+	       "echo remote");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "to " HOST "\nremote\n"));
+	has(r.err, "aside\n");
+
+	/* It has our stdin, too; what it leaves is the session's. */
+	snprintf(in, sizeof(in), "%s/two-lines", run_dir);
+	f = fopen(in, "w");
+	CHECK(f && fputs("one\ntwo\n", f) >= 0);
+
+	if (f)
+		fclose(f);
+
+	stdin_path = in;
+	MACSSH(&r, "-o", proxy("local-in", NULL, log), "-o", identity, "-o",
+	       "PermitLocalCommand=yes", "-o",
+	       "LocalCommand=read line; echo $line", HOST, "cat");
+	stdin_path = NULL;
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "one\ntwo\n"));
+
+	/* Not without permission, nor without a login. */
+	MACSSH(&r, "-o", proxy("local-no", NULL, log), "-o", identity, "-o",
+	       "LocalCommand=echo local", HOST, "echo remote");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "remote\n"));
+	MACSSH(&r, "-o", proxy("local-denied", "AuthenticationMethods "
+			       "publickey,publickey\n", log), "-o", identity,
+	       "-o", "PermitLocalCommand=yes", "-o", "LocalCommand=echo local",
+	       HOST);
+	CHECK_EQ(r.status, 255);
+	CHECK(!r.out[0]);
+
+	/* It is said if there is no shell for it. */
+	envp[2] = (char *)"SHELL=/nonexistent/sh";
+	MACSSH(&r, "-o", proxy("local-shell", NULL, log), "-o", identity, "-o",
+	       "PermitLocalCommand=yes", "-o", "LocalCommand=echo local", HOST,
+	       "echo remote");
+	envp[2] = NULL;
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "remote\n"));
+	has(r.err, "LocalCommand: cannot run /nonexistent/sh: ");
+}
+
 /*
  * The pty starts with the modes our terminal had before macssh made it
  * raw, as OpenSSH sends them: else ^C is no signal there, nothing is
@@ -1444,6 +1501,7 @@ int main(int argc, char **argv)
 	RUN(probe);
 	RUN(login);
 	RUN(session);
+	RUN(local_command);
 	RUN(pty_modes);
 	RUN(bulk);
 	RUN(keepalive);

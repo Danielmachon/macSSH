@@ -228,10 +228,11 @@ static const struct keyword keywords[] = {
 	STRING("IgnoreUnknown", ignore_unknown),
 	SPECIAL("Include", S_INCLUDE),
 	FIXED("KexAlgorithms", KEX_METHOD),
+	COMMAND("LocalCommand", local_command),
 	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
 	FIXED("MACs", NULL),
 	SPECIAL("Match", S_MATCH),
-	CHOICE("PermitLocalCommand", permit_local_command, only_no, 0),
+	FLAG("PermitLocalCommand", permit_local_command, 0),
 	SPECIAL("Port", S_PORT),
 	SPECIAL("ProxyCommand", S_PROXY_COMMAND),
 	LATER("ProxyJump"),
@@ -1496,6 +1497,10 @@ int config_finish(struct config *c)
 	if (!err && c->remote_command)
 		err = expand(c, "RemoteCommand", &c->remote_command, &t,
 			     TOKENS_ALL, false);
+
+	if (!err && c->local_command)
+		err = expand(c, "LocalCommand", &c->local_command, &t,
+			     TOKENS_LOCAL, false);
 
 	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
 	if (c->update_host_keys < 0)

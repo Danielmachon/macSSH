@@ -25,6 +25,7 @@
 #include "client/session.h"
 #include "crypto/crypto.h"
 #include "util/log.h"
+#include "util/spawn.h"
 
 /* As OpenSSH, 255 for macssh's own failures; 1 is a refusal. */
 #define EXIT_REACHED	0
@@ -574,6 +575,23 @@ static int join(struct args *a)
 	return 0;
 }
 
+/* LocalCommand, as OpenSSH runs it: however it ends, the session follows. */
+static void local_command(const struct config *cfg)
+{
+	int err, status;
+
+	if (!cfg->local_command || !cfg->permit_local_command)
+		return;
+
+	log_debug("LocalCommand: running %s", cfg->local_command);
+
+	err = run_user_shell(cfg->local_command, STDIN_FILENO, STDOUT_FILENO,
+			     &status);
+	if (err)
+		log_err("LocalCommand: cannot run %s: %s", user_shell(),
+			strerror(-err));
+}
+
 /* Log in and run the session: the exit status. */
 static int session(struct conn *c, const struct args *a)
 {
@@ -592,6 +610,7 @@ static int session(struct conn *c, const struct args *a)
 	if (err)
 		return EXIT_ERROR;
 
+	local_command(c->cfg);
 	o.command = a->line ? a->line : c->cfg->remote_command;
 	o.tty = want_tty(mode, o.command);
 

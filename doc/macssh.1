@@ -380,6 +380,22 @@ Where it applies, refuse to connect, saying
 .IR message ,
 with exit status 255, as OpenSSH does.
 .TP
+.BI LocalCommand " command"
+Run
+.I command
+by the user's shell after login, before the session starts, if
+.B PermitLocalCommand
+says yes; the rest of the line as it is, with tokens.
+.B none
+for none.
+It has macssh's stdin and stdout.
+macssh waits for it, and goes on however it ends.
+.TP
+.BR PermitLocalCommand " yes | no"
+Whether to run
+.BR LocalCommand .
+Default no.
+.TP
 .BI RemoteCommand " command"
 The command to run when none is given on the command line, the rest of
 the line as it is, with tokens.
@@ -413,8 +429,7 @@ and
 .BR sftp (1)
 pass them, are taken, and any other is refused:
 .BR "ForwardAgent no" ,
-.BR "ForwardX11 no" ,
-.B "PermitLocalCommand no"
+.B "ForwardX11 no"
 and
 .BR "ControlMaster no" ;
 and
@@ -492,11 +507,15 @@ only
 .B %p
 and
 .BR %r .
+.B LocalCommand
+also takes
+.BR %T ,
+the interface of a tunnel: always NONE, as macssh makes none.
 What they stand for is not quoted for the shell that runs a command.
 .PP
 All of these but
 .B HostName
-and the two commands also take
+and the commands also take
 .BR ${ \fIVARIABLE\fP } ,
 the value of a variable of the environment.
 It is an error if the variable is not set, but not for an
