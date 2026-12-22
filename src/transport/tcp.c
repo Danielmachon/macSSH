@@ -80,6 +80,11 @@ static int tcp_opened(struct tcp_transport *tt)
 	if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) < 0)
 		return -errno;
 
+	/* At the system's pace: as RFC 1122 has it, after two idle hours. */
+	if (tt->opts.keepalive &&
+	    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one)) < 0)
+		return -errno;
+
 	err = fdio_init(&tt->io, fd, fd);
 	if (err)
 		return err;

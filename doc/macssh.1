@@ -349,6 +349,18 @@ and
 .BR auto ,
 the default, asks for a pseudo-terminal for a shell on a terminal.
 .TP
+.BR TCPKeepAlive " yes | no | transport | all"
+Have the system find out, after two hours without traffic as Linux is
+set up, that the server's host is gone, so that a session does not hang
+forever.
+.B ServerAliveInterval
+finds out sooner, and inside the encryption.
+.B transport
+is the same as yes, and so is
+.B all
+until macssh forwards connections.
+Default yes.
+.TP
 .BI ServerAliveInterval " seconds"
 After this long with nothing from the server, send it a keepalive
 that wants a reply. Default 0, none.

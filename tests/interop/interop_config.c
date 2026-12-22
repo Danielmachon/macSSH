@@ -273,6 +273,11 @@ TEST(command_line)
 	compare(text, (const char *const[]){ "-6", "0::1", NULL },
 		"hostname ::1");
 
+	compare(text, (const char *const[]){ "-oTCPKeepAlive=all", "a",
+		NULL }, "tcpkeepalive all");
+	compare(text, (const char *const[]){ "-oTCPKeepAlive=no", "a",
+		NULL }, "tcpkeepalive false");
+
 	/* Where to connect from. */
 	compare(text, (const char *const[]){ "-b", "x", "-B", "y", "-b",
 		"127.0.0.2", "a", NULL }, "bindaddress 127.0.0.2");

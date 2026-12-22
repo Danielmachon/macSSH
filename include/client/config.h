@@ -62,6 +62,13 @@ enum config_log {
 	CONFIG_LOG_DEBUG3,
 };
 
+/* TCPKeepAlive. */
+enum config_keepalive {
+	CONFIG_KEEPALIVE_OFF,
+	CONFIG_KEEPALIVE_TRANSPORT,	/* on the connection to the server */
+	CONFIG_KEEPALIVE_ALL,		/* and on those forwarded over it */
+};
+
 /* RequestTTY. */
 enum config_tty {
 	CONFIG_TTY_AUTO,	/* for a shell on a terminal */
@@ -104,6 +111,7 @@ struct config {
 	char *identity_agent;
 	bool identity_agent_set;
 	int request_tty;		/* an enum config_tty */
+	int tcp_keep_alive;		/* an enum config_keepalive */
 	int alive_interval;		/* seconds, 0 for none */
 	int alive_count_max;
 	int update_host_keys;

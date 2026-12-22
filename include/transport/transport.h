@@ -117,6 +117,7 @@ struct tcp_opts {
 	int timeout_ms;	/* the most for each address, if above 0 */
 	/* Where from: a name or number, or else an interface; or NULL. */
 	const char *bind_address, *bind_interface;
+	bool keepalive;	/* find out, in hours, that the peer is gone */
 };
 
 /*

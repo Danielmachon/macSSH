@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <pty.h>
@@ -170,6 +171,65 @@ TEST(known)
 	CHECK_MEM(r.c.host_pub, pub, sizeof(pub));
 	CHECK(r.c.kexinit.len > 0 && r.c.kexinit.data[0] == SSH_MSG_KEXINIT);
 	done(&r);
+}
+
+/*
+ * What a TCP connection to a listener here is like with @opt, if any:
+ * the option @name of its socket, and its own address in @from.
+ */
+static int tcp_option(const char *opt, int level, int name,
+		      struct sockaddr_in *from)
+{
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX] = { 0 };
+	struct conn_opts o = { .ssh_dir = ssh_dir };
+	struct sockaddr_in sin = {
+		.sin_family = AF_INET,
+		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+	};
+	int fd, value = -1;
+	socklen_t len;
+	struct run r;
+
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	len = sizeof(sin);
+	CHECK_EQ(bind(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	CHECK_EQ(listen(fd, 1), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin, &len), 0);
+
+	config_init(&r.cfg);
+
+	if (opt)
+		CHECK_EQ(config_option(&r.cfg, opt), 0);
+
+	r.cfg.port = ntohs(sin.sin_port);
+	CHECK_EQ(config_finish(&r.cfg, "127.0.0.1", NULL, dir, "u"), 0);
+	CHECK_EQ(conn_open(&r.c, &r.cfg, &o), 0);
+	CHECK_EQ(transport_wait(r.c.t, true, NULL, 0, WAIT_MS), 0);
+	CHECK_EQ(transport_state(r.c.t), TRANSPORT_OPEN);
+	CHECK_EQ(transport_pollfds(r.c.t, true, fds, ARRAY_SIZE(fds)), 1);
+	len = sizeof(value);
+	CHECK_EQ(getsockopt(fds[0].fd, level, name, &value, &len), 0);
+	len = sizeof(*from);
+	CHECK_EQ(getsockname(fds[0].fd, (struct sockaddr *)from, &len), 0);
+	done(&r);
+	close(fd);
+
+	return value;
+}
+
+/* The keywords for TCP reach the socket. */
+TEST(tcp_options)
+{
+	struct sockaddr_in from;
+
+	CHECK_EQ(tcp_option(NULL, SOL_SOCKET, SO_KEEPALIVE, &from), 1);
+	CHECK_EQ(from.sin_addr.s_addr, htonl(INADDR_LOOPBACK));
+	CHECK_EQ(tcp_option("TCPKeepAlive no", SOL_SOCKET, SO_KEEPALIVE, &from),
+		 0);
+	CHECK_EQ(tcp_option("TCPKeepAlive all", SOL_SOCKET, SO_KEEPALIVE,
+			    &from), 1);
+	tcp_option("BindAddress 127.0.0.2", SOL_SOCKET, SO_KEEPALIVE, &from);
+	CHECK_EQ(from.sin_addr.s_addr, htonl(INADDR_LOOPBACK + 1));
 }
 
 /*
@@ -1132,6 +1192,7 @@ int main(int argc, char **argv)
 	make_key(NULL, other, other_fp);
 	CHECK_EQ(mkdir(ssh_dir, 0700), 0);
 	RUN(known);
+	RUN(tcp_options);
 	RUN(waits_for_line);
 	RUN(accept_new);
 	RUN(files);

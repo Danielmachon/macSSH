@@ -971,6 +971,7 @@ TEST(dump)
 		"permitlocalcommand no\n"
 		"requesttty false\n"
 		"stricthostkeychecking true\n"
+		"tcpkeepalive true\n"
 		"updatehostkeys false\n"
 		"serveralivecountmax 5\n"
 		"serveraliveinterval 30\n"

@@ -125,6 +125,17 @@ static const struct choices control_masters = {
 	},
 };
 
+static const struct choices keepalives = {
+	"yes, no, transport or all", NULL, {
+		{ "true", CONFIG_KEEPALIVE_TRANSPORT },
+		{ "false", CONFIG_KEEPALIVE_OFF },
+		{ "yes", CONFIG_KEEPALIVE_TRANSPORT },
+		{ "no", CONFIG_KEEPALIVE_OFF },
+		{ "transport", CONFIG_KEEPALIVE_TRANSPORT },
+		{ "all", CONFIG_KEEPALIVE_ALL },
+	},
+};
+
 static const struct choices log_levels = {
 	"QUIET, FATAL, ERROR, INFO, VERBOSE, DEBUG, DEBUG1, DEBUG2 or DEBUG3",
 	NULL, {
@@ -251,6 +262,8 @@ static const struct keyword keywords[] = {
 	       CONFIG_ALIVE_COUNT_DEFAULT),
 	NUMBER("ServerAliveInterval", alive_interval, 0, CONFIG_TIMEOUT_MAX, 0),
 	CHOICE("StrictHostKeyChecking", strict, strictness, CONFIG_STRICT_ASK),
+	CHOICE("TCPKeepAlive", tcp_keep_alive, keepalives,
+	       CONFIG_KEEPALIVE_TRANSPORT),
 	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
 	SPECIAL("User", S_USER),
 	SPECIAL("UserKnownHostsFile", S_USER_KNOWN_HOSTS),

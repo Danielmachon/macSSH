@@ -296,6 +296,7 @@ static int start_transport(struct conn *c)
 		.timeout_ms = cfg->connect_timeout * MS_PER_SEC,
 		.bind_address = cfg->bind_address,
 		.bind_interface = cfg->bind_interface,
+		.keepalive = cfg->tcp_keep_alive != CONFIG_KEEPALIVE_OFF,
 	};
 	char port[CONFIG_PORT_SIZE];
 	int err;
