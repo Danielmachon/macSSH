@@ -1087,8 +1087,8 @@ TEST(command_transport)
 	CHECK_EQ(errno, ESRCH);
 
 	/*
-	 * A program that ignores SIGHUP is killed, closing waits no more
-	 * than half a second for it, and nothing is left behind.
+	 * A program that ignores SIGHUP is killed, closing waits less than
+	 * a second for it, and nothing is left behind.
 	 */
 	t = command("sh -c 'trap \"\" HUP; echo $$; exec sleep 100'");
 	CHECK(read_line(t, buf, 16) > 0);
@@ -1099,6 +1099,19 @@ TEST(command_transport)
 	CHECK(now_ms() - t0 >= 500 && now_ms() - t0 < 1500);
 	CHECK_EQ(kill(pid, 0), -1);
 	CHECK_EQ(errno, ESRCH);
+
+	/* One that cleans up on SIGHUP has the time to. */
+	snprintf(cmd, sizeof(cmd), "sh -c 'trap \"kill \\$!; echo up >%s; "
+		 "exit\" HUP; sleep 100 & echo $$; wait'", path);
+	unlink(path);
+	t = command(cmd);
+	CHECK(read_line(t, buf, 16) > 0);
+	transport_close(t);
+	f = fopen(path, "r");
+	CHECK(f && fgets(buf, sizeof(buf), f) && !strcmp(buf, "up\n"));
+
+	if (f)
+		fclose(f);
 
 	/* The same if it is not our child: ended, or waited for. */
 	CHECK(close_as_other("sh -c 'echo $$; exec sleep 77'", &status) >= 500);
