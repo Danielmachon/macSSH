@@ -323,7 +323,9 @@ static int start_transport(struct conn *c)
 	char port[CONFIG_PORT_SIZE];
 	int err;
 
-	if (cfg->proxy_command) {
+	if (c->t) {
+		err = 0;
+	} else if (cfg->proxy_command) {
 		err = transport_command_new(&c->t, cfg->proxy_command);
 	} else {
 		snprintf(port, sizeof(port), "%u", cfg->port);
@@ -345,6 +347,9 @@ int conn_open(struct conn *c, const struct config *cfg,
 	memset(c, 0, sizeof(*c));
 	c->cfg = cfg;
 	c->opts = *opts;
+
+	/* Closed with the connection, also if this fails. */
+	c->t = opts->transport;
 	version_init(&c->v);
 	packet_init(&c->p);
 	kex_setup(&c->k, &c->p, &c->v, check_host_key, c);

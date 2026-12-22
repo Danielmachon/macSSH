@@ -59,6 +59,11 @@ struct conn_opts {
 	const char *ssh_dir;
 	/* The terminal to ask on about a new host key; NULL for none. */
 	const char *tty;
+	/*
+	 * The transport to use, new and the connection's from now on, not
+	 * one to the host itself or its ProxyCommand; NULL for none.
+	 */
+	struct transport *transport;
 };
 
 struct conn {

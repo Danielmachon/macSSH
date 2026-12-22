@@ -67,6 +67,12 @@ connecting; it then tries each address in turn. SSH encryption and
 host key checks stay on whatever the transport is. 0.1 has memory,
 TCP, descriptor and command transports; MPTCP and QUIC may follow.
 
+One more transport is the client's (`client/tunnel.h`), as it drives a
+channel: a connection to a host that another connection's server can
+reach runs over a direct-tcpip channel of that one. Waiting for it
+serves the outer connection. Each has its own key exchange, host key
+check and login, so each is as protected as if it were direct.
+
 ## Channels and the event loop
 
 A connection has a table of channels (`core/channel.h`): ours, opened

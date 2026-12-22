@@ -407,6 +407,19 @@ static int results(struct loop *l)
 	return 0;
 }
 
+int loop_turn(struct loop *l)
+{
+	int err;
+
+	l->turns++;
+	close_up(l);
+	err = l->err;
+	if (!err)
+		err = work(l);
+
+	return err ? err : l->err;
+}
+
 int loop_run(struct loop *l)
 {
 	for (;;) {
@@ -414,15 +427,7 @@ int loop_run(struct loop *l)
 		size_t n, out_len;
 		int timeout, err;
 
-		l->turns++;
-		close_up(l);
-		err = l->err;
-		if (!err)
-			err = work(l);
-
-		if (!err)
-			err = l->err;
-
+		err = loop_turn(l);
 		if (err || over(l))
 			return err;
 
