@@ -239,6 +239,9 @@ the default, or 0 for no limit.
 As in OpenSSH,
 .B none
 leaves the value to a later line.
+If the host has several addresses they share this time: IPv6 and IPv4
+take turns, each address joins a quarter of a second after the one
+before it, or once that has failed, and the first to connect is used.
 .TP
 .BI UserKnownHostsFile " file ..."
 Default

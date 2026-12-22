@@ -301,7 +301,6 @@ static int start_transport(struct conn *c)
 	const struct config *cfg = c->cfg;
 	const struct tcp_opts opts = {
 		.family = cfg->address_family,
-		.timeout_ms = cfg->connect_timeout * MS_PER_SEC,
 		.bind_address = cfg->bind_address,
 		.bind_interface = cfg->bind_interface,
 		.keepalive = cfg->tcp_keep_alive != CONFIG_KEEPALIVE_OFF,

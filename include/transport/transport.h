@@ -21,7 +21,7 @@
 #include <sys/types.h>
 
 /* The most descriptors one transport asks to poll. */
-#define TRANSPORT_POLLFDS_MAX	2
+#define TRANSPORT_POLLFDS_MAX	8
 /* What transport_desc() can hold. */
 #define TRANSPORT_DESC_MAX	128
 
@@ -125,18 +125,20 @@ int transport_fd_new(struct transport **t, int in, int out);
  */
 struct tcp_opts {
 	int family;	/* AF_INET or AF_INET6 for that one only */
-	int timeout_ms;	/* the most for each address, if above 0 */
 	/* Where from: a name or number, or else an interface; or NULL. */
 	const char *bind_address, *bind_interface;
 	bool keepalive;	/* find out, in hours, that the peer is gone */
 };
 
 /*
- * TCP transport to @host and @port, a name or number each. Connecting
- * resolves the name, which blocks, then tries each address in turn, as
- * @opts says. -ENOENT is a name with no address, and -EAGAIN one that
- * cannot be looked up for now: transport_desc() says why. For other
- * errors it names the address tried last.
+ * TCP transport to @host and @port, a name or number each, connecting as
+ * @opts says. That resolves the name, which blocks, then races its
+ * addresses as RFC 8305 says: the families take turns, each address has
+ * a quarter of a second, or until it fails, before the next one joins,
+ * and the first to connect is taken. How long to wait in all is the
+ * caller's to say. -ENOENT is a name with no address, and -EAGAIN one
+ * that cannot be looked up for now: transport_desc() says why. For other
+ * errors it names the address that failed last.
  */
 int transport_tcp_new(struct transport **t, const char *host,
 		      const char *port, const struct tcp_opts *opts);

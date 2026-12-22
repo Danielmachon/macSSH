@@ -18,16 +18,34 @@
 #define NS_PER_MS	1000000
 /* A numeric IPv6 address with its scope fits. */
 #define ADDR_MAX	64
+/* The most attempts at once; an address more waits for one to end. */
+#define TCP_TRIES_MAX	TRANSPORT_POLLFDS_MAX
+/*
+ * RFC 8305 section 5: the recommended Connection Attempt Delay, and how
+ * long after an attempt starts the next may at the earliest, even if it
+ * has failed by then: 10 ms, and one more as now_ms() rounds down.
+ */
+#define TCP_DELAY_MS		250
+#define TCP_MIN_DELAY_MS	(10 + 1)
+
+/* An attempt to connect to one address. */
+struct tcp_try {
+	int fd;
+	size_t addr;		/* its place in addrs */
+};
 
 struct tcp_transport {
 	struct transport t;
-	struct fdio io;
+	struct fdio io;		/* once it is open */
 	char *host, *port;
 	struct tcp_opts opts;
 	int tos;		/* what packets are marked with; -1 for none */
 	struct tcp_addr *addrs;	/* to try, in order */
 	size_t naddrs, next;
-	uint64_t deadline;	/* of this attempt, 0 for none */
+	uint64_t last_at;	/* when the last attempt started */
+	uint64_t next_at;	/* when to start on the next, if not before */
+	struct tcp_try tries[TCP_TRIES_MAX];	/* under way */
+	size_t ntries;
 	int err;		/* of the last failed attempt */
 };
 
@@ -47,40 +65,35 @@ static uint64_t now_ms(void)
 	return (uint64_t)ts.tv_sec * MS_PER_SEC + ts.tv_nsec / NS_PER_MS;
 }
 
-static void tcp_drop_socket(struct tcp_transport *tt)
-{
-	if (tt->io.in >= 0)
-		close(tt->io.in);
-
-	tt->io.in = -1;
-	tt->io.out = -1;
-}
-
 /* Mark what the socket sends. An address family has its own option. */
-static void tcp_mark(const struct tcp_transport *tt)
+static void tcp_mark(int fd, int tos)
 {
-	int fd = tt->io.in, family;
 	socklen_t len;
+	int family;
 
 	len = sizeof(family);
-	if (fd < 0 || tt->tos < 0 ||
+	if (fd < 0 || tos < 0 ||
 	    getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &family, &len))
 		return;
 
 	if (family == AF_INET6)
-		setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tt->tos,
-			   sizeof(tt->tos));
+		setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof(tos));
 	else
-		setsockopt(fd, IPPROTO_IP, IP_TOS, &tt->tos, sizeof(tt->tos));
+		setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
 }
 
 static void tcp_set_tos(struct transport *t, int tos)
 {
-	to_tcp(t)->tos = tos;
-	tcp_mark(to_tcp(t));
+	struct tcp_transport *tt = to_tcp(t);
+
+	tt->tos = tos;
+	tcp_mark(tt->io.in, tos);
+
+	for (size_t i = 0; i < tt->ntries; i++)
+		tcp_mark(tt->tries[i].fd, tos);
 }
 
-/* Name the host, and the address being tried, for messages. */
+/* Name the host, and the address @a if there is one, for messages. */
 static void tcp_describe(struct tcp_transport *tt, const struct tcp_addr *a)
 {
 	const char *from = tt->opts.bind_address ? tt->opts.bind_address :
@@ -97,9 +110,33 @@ static void tcp_describe(struct tcp_transport *tt, const struct tcp_addr *a)
 			 tt->host, tt->port);
 }
 
-static int tcp_opened(struct tcp_transport *tt)
+/* The attempt @i has failed with @err. */
+static void tcp_failed(struct tcp_transport *tt, size_t i, int err)
 {
-	int fd = tt->io.in, one = 1, err;
+	tt->err = err;
+	tcp_describe(tt, &tt->addrs[tt->tries[i].addr]);
+	close(tt->tries[i].fd);
+	tt->tries[i] = tt->tries[--tt->ntries];
+
+	/* No need to wait longer than one must before the next. */
+	tt->next_at = tt->last_at + TCP_MIN_DELAY_MS;
+}
+
+/* The attempt @i is the first to connect: the others end. */
+static int tcp_opened(struct tcp_transport *tt, size_t i)
+{
+	int fd = tt->tries[i].fd, one = 1, err;
+
+	tcp_describe(tt, &tt->addrs[tt->tries[i].addr]);
+	tt->io.in = fd;
+	tt->io.out = fd;
+
+	for (size_t j = 0; j < tt->ntries; j++) {
+		if (j != i)
+			close(tt->tries[j].fd);
+	}
+
+	tt->ntries = 0;
 
 	/* SSH packets are small and interactive. */
 	if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) < 0)
@@ -119,50 +156,63 @@ static int tcp_opened(struct tcp_transport *tt)
 	return 0;
 }
 
-/* Start on the next address; the error of the last one if none is left. */
-static int tcp_try_next(struct tcp_transport *tt)
+/* Start on the address @a, as attempt @i. */
+static int tcp_start(struct tcp_transport *tt, size_t i, size_t a)
 {
-	while (tt->next < tt->naddrs) {
-		const struct tcp_addr *a = &tt->addrs[tt->next++];
-		const struct sockaddr *sa;
-		int fd, err;
+	const struct sockaddr *sa;
+	int fd, err;
 
-		sa = (const struct sockaddr *)&a->addr;
+	sa = (const struct sockaddr *)&tt->addrs[a].addr;
+	fd = socket(sa->sa_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC,
+		    0);
+	if (fd < 0)
+		return -errno;
 
-		tcp_describe(tt, a);
-		fd = socket(sa->sa_family,
-			    SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-		if (fd < 0) {
-			tt->err = -errno;
-			continue;
-		}
+	tcp_mark(fd, tt->tos);
+	err = tcp_bind_source(fd, sa->sa_family, &tt->opts);
+	if (!err) {
+		if (connect(fd, sa, tt->addrs[a].len) && errno != EINPROGRESS)
+			err = -errno;
 
-		tt->io.in = fd;
-		tt->io.out = fd;
-		tcp_mark(tt);
-
-		err = tcp_bind_source(fd, sa->sa_family, &tt->opts);
-		if (err) {
-			tt->err = err;
-			tcp_drop_socket(tt);
-			continue;
-		}
-
-		if (!connect(fd, sa, a->len))
-			return tcp_opened(tt);
-
-		if (errno == EINPROGRESS) {
-			tt->t.state = TRANSPORT_CONNECTING;
-			tt->deadline = tt->opts.timeout_ms > 0 ?
-				       now_ms() + tt->opts.timeout_ms : 0;
-			return 0;
-		}
-
-		tt->err = -errno;
-		tcp_drop_socket(tt);
+		/* Not before it, or the next could come too early. */
+		tt->last_at = now_ms();
 	}
 
-	return tt->err ? tt->err : -EHOSTUNREACH;
+	if (err) {
+		close(fd);
+		return err;
+	}
+
+	tt->tries[i] = (struct tcp_try){ fd, a };
+
+	return 0;
+}
+
+/*
+ * Start on the next address, if it is time and there is room, or past
+ * those that fail at once: 0 while an attempt is under way or to come,
+ * else the error of the last one.
+ */
+static int tcp_try_next(struct tcp_transport *tt)
+{
+	while (tt->next < tt->naddrs && tt->ntries < TCP_TRIES_MAX &&
+	       now_ms() >= tt->next_at) {
+		size_t a = tt->next++;
+		int err;
+
+		err = tcp_start(tt, tt->ntries, a);
+		if (err) {
+			tt->err = err;
+			tcp_describe(tt, &tt->addrs[a]);
+			tt->next_at = tt->last_at + TCP_MIN_DELAY_MS;
+			continue;
+		}
+
+		tt->ntries++;
+		tt->next_at = tt->last_at + TCP_DELAY_MS;
+	}
+
+	return tt->ntries || tt->next < tt->naddrs ? 0 : tt->err;
 }
 
 static int gai_errno(int ret)
@@ -202,7 +252,29 @@ static int tcp_take_addrs(struct tcp_transport *tt, const struct addrinfo *ai)
 	return 0;
 }
 
-/* Name resolution blocks; nothing after it does. */
+void tcp_interleave(struct tcp_addr *a, size_t n)
+{
+	for (size_t i = 1; i < n; i++) {
+		sa_family_t last = a[i - 1].addr.ss_family;
+		struct tcp_addr next;
+		size_t j = i;
+
+		while (j < n && a[j].addr.ss_family == last)
+			j++;
+
+		if (j == n)
+			break;
+
+		next = a[j];
+		memmove(&a[i + 1], &a[i], (j - i) * sizeof(*a));
+		a[i] = next;
+	}
+}
+
+/*
+ * Name resolution blocks, here and for a BindAddress that is a name, as
+ * each attempt starts; nothing else does.
+ */
 static int tcp_connect(struct transport *t)
 {
 	struct tcp_transport *tt = to_tcp(t);
@@ -229,6 +301,10 @@ static int tcp_connect(struct transport *t)
 			return ret;
 	}
 
+	tcp_interleave(tt->addrs, tt->naddrs);
+	t->state = TRANSPORT_CONNECTING;
+	tt->err = -EHOSTUNREACH;
+
 	return tcp_try_next(tt);
 }
 
@@ -250,12 +326,13 @@ static int tcp_pollfds(struct transport *t, bool want_write,
 	if (t->state == TRANSPORT_OPEN)
 		return fdio_pollfds(&tt->io, want_write, fds, max);
 
-	if (max < 1)
+	if (max < tt->ntries)
 		return -EINVAL;
 
-	fds[0] = (struct pollfd){ tt->io.in, POLLOUT, 0 };
+	for (size_t i = 0; i < tt->ntries; i++)
+		fds[i] = (struct pollfd){ tt->tries[i].fd, POLLOUT, 0 };
 
-	return 1;
+	return tt->ntries;
 }
 
 static int tcp_timeout(const struct transport *t)
@@ -263,55 +340,69 @@ static int tcp_timeout(const struct transport *t)
 	const struct tcp_transport *tt = to_tcp(t);
 	uint64_t now;
 
-	if (t->state != TRANSPORT_CONNECTING || !tt->deadline)
+	if (t->state != TRANSPORT_CONNECTING || tt->next == tt->naddrs ||
+	    tt->ntries == TCP_TRIES_MAX)
 		return -1;
 
 	now = now_ms();
 
-	return now >= tt->deadline ? 0 : (int)(tt->deadline - now);
+	return now >= tt->next_at ? 0 : (int)(tt->next_at - now);
 }
 
-/* A connect attempt has finished, or run out of time. */
-static int tcp_attempt_done(struct tcp_transport *tt, int err)
+/* The attempt on the descriptor @fd has ended, well or not. */
+static int tcp_try_ended(struct tcp_transport *tt, int fd)
 {
-	if (!err)
-		return tcp_opened(tt);
+	socklen_t len = sizeof(int);
+	int soerr;
 
-	tt->err = err;
-	tcp_drop_socket(tt);
+	for (size_t i = 0; i < tt->ntries; i++) {
+		if (tt->tries[i].fd != fd)
+			continue;
 
-	return tcp_try_next(tt);
+		if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) < 0)
+			soerr = errno;
+
+		if (!soerr)
+			return tcp_opened(tt, i);
+
+		tcp_failed(tt, i, -soerr);
+		break;
+	}
+
+	return 0;
 }
 
 static int tcp_process(struct transport *t, const struct pollfd *fds,
 		       size_t n)
 {
 	struct tcp_transport *tt = to_tcp(t);
-	socklen_t len = sizeof(int);
-	int soerr;
+	int err;
 
 	if (t->state == TRANSPORT_OPEN)
 		return fdio_check(fds, n);
 
-	if (n && fds[0].revents & (POLLOUT | POLLERR | POLLHUP)) {
-		if (getsockopt(tt->io.in, SOL_SOCKET, SO_ERROR, &soerr,
-			       &len) < 0)
-			soerr = errno;
+	for (size_t i = 0; i < n; i++) {
+		if (!(fds[i].revents & (POLLOUT | POLLERR | POLLHUP)))
+			continue;
 
-		return tcp_attempt_done(tt, -soerr);
+		err = tcp_try_ended(tt, fds[i].fd);
+		if (err || t->state == TRANSPORT_OPEN)
+			return err;
 	}
 
-	if (tt->deadline && now_ms() >= tt->deadline)
-		return tcp_attempt_done(tt, -ETIMEDOUT);
-
-	return 0;
+	return tcp_try_next(tt);
 }
 
 static void tcp_close(struct transport *t)
 {
 	struct tcp_transport *tt = to_tcp(t);
 
-	tcp_drop_socket(tt);
+	if (tt->io.in >= 0)
+		close(tt->io.in);
+
+	for (size_t i = 0; i < tt->ntries; i++)
+		close(tt->tries[i].fd);
+
 	free(tt->addrs);
 	free(tt->host);
 	free(tt->port);
