@@ -153,6 +153,10 @@ bool kex_rekey_due(const struct kex *k)
 {
 	const struct packet *p = k->p;
 
+	/* What came counts until the peer's NEWKEYS, some time after ours. */
+	if (!k->done || k->state != KEX_IDLE)
+		return false;
+
 	return p->send_seq >= KEX_REKEY_PACKETS ||
 	       p->recv_seq >= KEX_REKEY_PACKETS ||
 	       p->send_bytes >= KEX_REKEY_BYTES ||
