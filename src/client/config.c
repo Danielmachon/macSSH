@@ -29,6 +29,7 @@ enum kind {
 	K_PORT,
 	K_USER,
 	K_PROXY_COMMAND,
+	K_PROXY_USE_FDPASS,
 	K_CONNECT_TIMEOUT,
 	K_USER_KNOWN_HOSTS,
 	K_GLOBAL_KNOWN_HOSTS,
@@ -54,6 +55,7 @@ static const struct {
 	{ "Port", K_PORT },
 	{ "User", K_USER },
 	{ "ProxyCommand", K_PROXY_COMMAND },
+	{ "ProxyUseFdpass", K_PROXY_USE_FDPASS },
 	{ "ConnectTimeout", K_CONNECT_TIMEOUT },
 	{ "UserKnownHostsFile", K_USER_KNOWN_HOSTS },
 	{ "GlobalKnownHostsFile", K_GLOBAL_KNOWN_HOSTS },
@@ -159,6 +161,7 @@ static int fail(struct config *c, const struct where *w, const char *fmt,
 void config_init(struct config *c)
 {
 	memset(c, 0, sizeof(*c));
+	c->proxy_use_fdpass = -1;
 	c->connect_timeout = -1;
 	c->hash_known_hosts = -1;
 	c->log_level = -1;
@@ -600,15 +603,19 @@ static int line(struct config *c, const struct where *w, char *s,
 			c->strict = mode;
 		break;
 	}
+	case K_PROXY_USE_FDPASS:
 	case K_HASH_KNOWN_HOSTS: {
-		int yes;
+		int yes, *set = &c->hash_known_hosts;
+
+		if (keywords[k].kind == K_PROXY_USE_FDPASS)
+			set = &c->proxy_use_fdpass;
 
 		err = one_arg(c, w, kw, argc);
 		if (!err)
 			err = yes_no(c, w, kw, arg[0], &yes);
 
-		if (!err && *active && c->hash_known_hosts < 0)
-			c->hash_known_hosts = yes;
+		if (!err && *active && *set < 0)
+			*set = yes;
 		break;
 	}
 	case K_UPDATE_HOST_KEYS: {
@@ -1026,6 +1033,9 @@ int config_finish(struct config *c, const char *host, const char *user,
 
 	if (!c->strict)
 		c->strict = CONFIG_STRICT_ASK;
+
+	if (c->proxy_use_fdpass < 0)
+		c->proxy_use_fdpass = 0;
 
 	if (c->connect_timeout < 0)
 		c->connect_timeout = 0;

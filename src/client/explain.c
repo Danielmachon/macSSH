@@ -243,6 +243,12 @@ void conn_explain(const struct conn *c, int err)
 		return;
 	}
 
+	if (err == -ENOTCONN && c->cfg->proxy_use_fdpass) {
+		log_err("%s: the ProxyCommand passed back no connection "
+			"(ProxyUseFdpass)", c->name);
+		return;
+	}
+
 	switch (err) {
 	case -ETIMEDOUT:
 		log_err("%s: no answer within %d s (ConnectTimeout)", c->name,

@@ -171,6 +171,16 @@ sign.
 .B none
 for TCP.
 .TP
+.BR ProxyUseFdpass " yes | no"
+The program that
+.B ProxyCommand
+runs makes the connection, passes its descriptor back over its stdout
+and ends, as
+.B nc \-F
+and
+.B systemd-ssh-proxy
+do, instead of carrying all the data. Default no.
+.TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange; 0, the
 default, for no limit.

@@ -327,6 +327,7 @@ TEST(errors)
 		{ -ECONNRESET, false, "closed the connection before" },
 		{ -ECONNRESET, true, "closed the connection\n" },
 		{ -ECONNREFUSED, false, "example.org: Connection refused" },
+		{ -ENOTCONN, false, "example.org: Transport endpoint" },
 	};
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {

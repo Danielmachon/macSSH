@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -36,6 +38,7 @@ struct command_transport {
 	struct transport t;
 	struct fdio io;
 	char *command;		/* with "exec " in front */
+	bool fdpass;		/* it passes us the connection */
 	pid_t pid;
 };
 
@@ -117,9 +120,53 @@ static int cmd_connect(struct transport *t)
 		return err;
 	}
 
-	t->state = TRANSPORT_OPEN;
+	t->state = ct->fdpass ? TRANSPORT_CONNECTING : TRANSPORT_OPEN;
 
 	return 0;
+}
+
+/*
+ * Take the connection the program passes, which comes with one byte,
+ * in place of the socket to the program. If it passes more than one,
+ * the kernel closes those there is no room for. Until it has come
+ * there is nothing to do.
+ */
+static int cmd_receive(struct command_transport *ct)
+{
+	const struct cmsghdr *cmsg;
+	int fd, one = 1, err;
+	char byte;
+	struct iovec iov = { .iov_base = &byte, .iov_len = sizeof(byte) };
+	union {
+		struct cmsghdr first;
+		char room[CMSG_SPACE(sizeof(int))];
+	} control;
+	struct msghdr msg = {
+		.msg_iov = &iov,
+		.msg_iovlen = 1,
+		.msg_control = &control,
+		.msg_controllen = CMSG_LEN(sizeof(int)),
+	};
+
+	if (recvmsg(ct->io.in, &msg, MSG_CMSG_CLOEXEC) < 0)
+		return errno == EAGAIN || errno == EINTR ? 0 : -errno;
+
+	cmsg = CMSG_FIRSTHDR(&msg);
+	if (!cmsg || cmsg->cmsg_level != SOL_SOCKET ||
+	    cmsg->cmsg_type != SCM_RIGHTS)
+		return -ENOTCONN;
+
+	memcpy(&fd, CMSG_DATA(cmsg), sizeof(fd));
+	fdio_close(&ct->io);
+
+	/* As for our own TCP connections; others do not have it. */
+	(void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+
+	err = fdio_init(&ct->io, fd, fd);
+	if (!err)
+		ct->t.state = TRANSPORT_OPEN;
+
+	return err;
 }
 
 static ssize_t cmd_read(struct transport *t, void *buf, size_t len)
@@ -135,6 +182,9 @@ static ssize_t cmd_write(struct transport *t, const void *buf, size_t len)
 static int cmd_pollfds(struct transport *t, bool want_write,
 		       struct pollfd *fds, size_t max)
 {
+	/* Until the connection is there, nothing is written. */
+	want_write = want_write && t->state == TRANSPORT_OPEN;
+
 	return fdio_pollfds(&to_cmd(t)->io, want_write, fds, max);
 }
 
@@ -146,7 +196,12 @@ static int cmd_timeout(const struct transport *t)
 static int cmd_process(struct transport *t, const struct pollfd *fds,
 		       size_t n)
 {
-	return fdio_check(fds, n);
+	int err = fdio_check(fds, n);
+
+	if (!err && t->state == TRANSPORT_CONNECTING)
+		err = cmd_receive(to_cmd(t));
+
+	return err;
 }
 
 static bool cmd_reaped(pid_t pid)
@@ -264,4 +319,14 @@ int transport_command_new(struct transport **tp, const char *command)
 	*tp = &ct->t;
 
 	return 0;
+}
+
+int transport_fdpass_new(struct transport **tp, const char *command)
+{
+	int err = transport_command_new(tp, command);
+
+	if (!err)
+		to_cmd(*tp)->fdpass = true;
+
+	return err;
 }

@@ -38,7 +38,8 @@
 enum { PIPE_READ, PIPE_WRITE, PIPE_ENDS };
 
 static const char *dir;
-static char macssh_path[4096], run_dir[4096], home[2 * PATH_SIZE];
+static char macssh_path[4096], peer_path[4096], run_dir[4096];
+static char home[2 * PATH_SIZE];
 static char known[2 * PATH_SIZE], keygen[PATH_SIZE], agent_bin[PATH_SIZE];
 /* "HOST ssh-mldsa44-ed25519 BASE64", as known_hosts lists sshd's key. */
 static char host_line[16384];
@@ -1342,6 +1343,30 @@ TEST(reader_gone)
 	CHECK(!strcmp(buf, ""));
 }
 
+/* ProxyUseFdpass: sshd at a TCP connection that a program passes us. */
+TEST(fdpass)
+{
+	char log[PATH_SIZE], script[PATH_SIZE], cmd[3 * PATH_SIZE];
+	const char *sshd;
+	struct result r;
+	FILE *f;
+
+	put_known(host_line);
+	sshd = proxy("fdpass", NULL, log) + strlen("ProxyCommand ");
+	snprintf(script, sizeof(script), "%s/fdpass.peer", run_dir);
+	f = fopen(script, "w");
+	CHECK(f);
+	fprintf(f, "pass tcp\nexec exec %s\n", sshd);
+	fclose(f);
+	snprintf(cmd, sizeof(cmd), "ProxyCommand %s %s", peer_path, script);
+
+	MACSSH(&r, "-o", cmd, "-o", "ProxyUseFdpass yes", "-o", identity,
+	       HOST, "echo there; exit 3");
+	CHECK_EQ(r.status, 3);
+	CHECK(!strcmp(r.out, "there\n"));
+	CHECK(grep_count(log, "Connection from 127.0.0.1 port") >= 1);
+}
+
 TEST(probe)
 {
 	static char want[OUT_MAX];
@@ -1380,6 +1405,10 @@ int main(int argc, char **argv)
 	/* macssh is built in .. from here. */
 	snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh",
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+
+	/* The peer is built in ../tests from here. */
+	snprintf(peer_path, sizeof(peer_path), "%.*s../tests/macssh-peer",
+		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 	snprintf(keygen, sizeof(keygen), "%s/" OPENSSH "/ssh-keygen", dir);
 	snprintf(agent_bin, sizeof(agent_bin), "%s/" OPENSSH "/ssh-agent",
 		 dir);
@@ -1402,6 +1431,7 @@ int main(int argc, char **argv)
 	RUN(changed_and_revoked);
 	RUN(refusals);
 	RUN(probe);
+	RUN(fdpass);
 	RUN(login);
 	RUN(session);
 	RUN(pty_modes);

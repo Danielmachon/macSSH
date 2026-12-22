@@ -127,6 +127,14 @@ int transport_tcp_new(struct transport **t, const char *host,
 int transport_command_new(struct transport **t, const char *command);
 
 /*
+ * The same with OpenSSH's ProxyUseFdpass: @command makes a connection
+ * and passes its descriptor to us over its stdout, and the transport
+ * is that connection. It is open once the descriptor has come, and
+ * fails with -ENOTCONN if the program ends or writes without one.
+ */
+int transport_fdpass_new(struct transport **t, const char *command);
+
+/*
  * Memory transport: two connected ends in this process, for tests.
  * The options shape how bytes move. Zero, or NULL options, give 64 KiB
  * of buffer each way and no limit per read or write. Closing one end
