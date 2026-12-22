@@ -2,6 +2,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -47,21 +49,21 @@ static void set_deadline(struct conn *c)
 	c->deadline = secs > 0 ? now_ms() + (uint64_t)secs * MS_PER_SEC : 0;
 }
 
-static int look_up(struct conn *c, const uint8_t *pub)
+static int look_up(const struct conn *c, const char *name, const uint8_t *pub,
+		   struct kh_result *kh)
 {
 	/* The user's files, then the system's. */
 	const struct config_files *lists[] = {
 		&c->cfg->user_known_hosts, &c->cfg->global_known_hosts,
 	};
 
-	kh_result_init(&c->kh);
+	kh_result_init(kh);
 
 	for (size_t i = 0; i < ARRAY_SIZE(lists); i++) {
 		const struct config_files *f = lists[i];
 
 		for (size_t j = 0; j < f->n; j++) {
-			int err = kh_check_file(f->path[j], c->name, pub,
-						&c->kh);
+			int err = kh_check_file(f->path[j], name, pub, kh);
 
 			/* Without every file, a changed key could pass. */
 			if (err) {
@@ -71,6 +73,35 @@ static int look_up(struct conn *c, const uint8_t *pub)
 			}
 		}
 	}
+
+	return 0;
+}
+
+/*
+ * For a new host on another port than 22, whether the key is known, or
+ * revoked, under the host's name alone. As OpenSSH does: the servers on
+ * one host often have the same key. Another key there says nothing.
+ */
+static int look_up_plain(struct conn *c, const uint8_t *pub)
+{
+	const struct config *cfg = c->cfg;
+	char name[KH_NAME_MAX + 1];
+	struct kh_result kh;
+	int err;
+
+	if (cfg->host_key_alias || cfg->port == KH_DEFAULT_PORT)
+		return 0;
+
+	err = kh_name(name, cfg->host_name, KH_DEFAULT_PORT);
+	if (!err)
+		err = look_up(c, name, pub, &kh);
+
+	if (err || kh.status == KH_NEW || kh.status == KH_CHANGED)
+		return err;
+
+	log_debug("%s: the host key is listed for %s", c->name, name);
+	c->kh = kh;
+	c->by_plain_name = true;
 
 	return 0;
 }
@@ -101,10 +132,11 @@ static int say_changed(struct conn *c, const char *fp)
 	return refuse(c);
 }
 
-static int say_revoked(struct conn *c, const char *fp)
+static int say_revoked(struct conn *c, const char *name, const char *fp,
+		       const struct kh_place *at)
 {
-	log_err("%s: the host key %s is revoked in %s:%lu", c->name, fp,
-		c->kh.at.file, c->kh.at.line);
+	log_err("%s: the host key %s is revoked in %s:%lu", name, fp, at->file,
+		at->line);
 
 	return refuse(c);
 }
@@ -136,20 +168,27 @@ static int add_key(struct conn *c, const char *fp)
 	return 0;
 }
 
+/* The terminal to ask on, or -ENXIO if there is none. */
+static int open_tty(const struct conn *c)
+{
+	int fd = -1;
+
+	if (c->opts.tty)
+		fd = open(c->opts.tty, O_RDWR | O_NOCTTY | O_CLOEXEC);
+
+	return fd < 0 ? -ENXIO : fd;
+}
+
 /*
  * Ask on the terminal: PROMPT_YES, PROMPT_NO, -ENXIO if there is none,
  * or an error.
  */
 static int ask(struct conn *c, const char *fp)
 {
-	int fd, err;
+	int fd = open_tty(c), err;
 
-	if (!c->opts.tty)
-		return -ENXIO;
-
-	fd = open(c->opts.tty, O_RDWR | O_NOCTTY | O_CLOEXEC);
 	if (fd < 0)
-		return -ENXIO;
+		return fd;
 
 	err = prompt_say(fd, "The authenticity of host '%s' cannot be "
 			 "established.", c->name);
@@ -219,7 +258,7 @@ static int new_host(struct conn *c, const char *fp)
 		log_err("%s: the host key %s is not known, and BatchMode asks "
 			"nothing; macssh --probe %s shows the line to add to "
 			"known_hosts once the key is checked", c->name, fp,
-			c->cfg->host_name);
+			c->cfg->host);
 		return refuse(c);
 	}
 
@@ -245,9 +284,161 @@ static int new_host(struct conn *c, const char *fp)
 	log_err("%s: the host key %s is not known and there is no terminal "
 		"to ask on; macssh --probe %s shows the line to add to "
 		"known_hosts once the key is checked", c->name, fp,
-		c->cfg->host_name);
+		c->cfg->host);
 
 	return refuse(c);
+}
+
+/* The same for a key that is not the one known for the server's address. */
+static int ask_ip(struct conn *c, const char *fp)
+{
+	int fd = open_tty(c), err;
+
+	if (fd < 0)
+		return fd;
+
+	err = prompt_say(fd, "The address of host '%s', %s, is known with "
+			 "another key, in %s:%lu.", c->name, c->ip_name,
+			 c->ip_kh.at.file, c->ip_kh.at.line);
+	if (!err)
+		err = prompt_say(fd, "The %s key fingerprint of the server is "
+				 "%s.", KEX_HOST_KEY_ALG, fp);
+
+	if (!err)
+		err = prompt_host_key(fd, fp);
+
+	close(fd);
+	set_deadline(c);
+
+	return err;
+}
+
+static int ip_changed(struct conn *c, const char *fp)
+{
+	int answer = PROMPT_NO;
+
+	if (c->cfg->strict == CONFIG_STRICT_ASK && !c->cfg->batch_mode &&
+	    !c->opts.probe)
+		answer = ask_ip(c, fp);
+
+	if (answer == PROMPT_YES)
+		return 0;
+
+	log_err("%s: the host key %s is not the one known for its address "
+		"%s, in %s:%lu", c->name, fp, c->ip_name, c->ip_kh.at.file,
+		c->ip_kh.at.line);
+	log_err("the name may lead to another server than it should, or the "
+		"address was given to another host; if %s is right, remove "
+		"that line and connect again", fp);
+
+	return refuse(c);
+}
+
+static bool is_loopback(const struct sockaddr_storage *sa)
+{
+	const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)sa;
+	const struct sockaddr_in *sin = (const struct sockaddr_in *)sa;
+
+	if (sa->ss_family == AF_INET6)
+		return IN6_IS_ADDR_LOOPBACK(&sin6->sin6_addr);
+
+	return ntohl(sin->sin_addr.s_addr) >> IN_CLASSA_NSHIFT ==
+	       IN_LOOPBACKNET;
+}
+
+/*
+ * The server's address as known_hosts has it, for CheckHostIP. There is
+ * none behind a ProxyCommand. One of this machine's own says nothing, as
+ * in OpenSSH, nor does one that is the name just looked up.
+ */
+static int name_ip(struct conn *c, unsigned int port)
+{
+	const struct config *cfg = c->cfg;
+	struct sockaddr_storage sa;
+	char ip[NI_MAXHOST];
+	socklen_t len;
+	int err;
+
+	if (!cfg->check_host_ip)
+		return 0;
+
+	err = transport_peer(c->t, &sa, &len);
+	if (err)
+		return err == -ENOTSUP ? 0 : err;
+
+	if (is_loopback(&sa))
+		return 0;
+
+	if (getnameinfo((struct sockaddr *)&sa, len, ip, sizeof(ip), NULL, 0,
+			NI_NUMERICHOST))
+		return -EINVAL;
+
+	err = kh_name(c->ip_name, ip, port);
+	if (!err && !strcmp(c->ip_name, c->name))
+		c->ip_name[0] = '\0';
+
+	return err;
+}
+
+static int check_ip_at(struct conn *c, unsigned int port, const uint8_t *pub,
+		       const char *fp)
+{
+	int err = name_ip(c, port);
+
+	if (!err && !c->ip_name[0])
+		return 0;
+
+	if (err) {
+		log_err("%s: cannot check the server's address: %s", c->name,
+			strerror(-err));
+		return refuse(c);
+	}
+
+	err = look_up(c, c->ip_name, pub, &c->ip_kh);
+	if (err) {
+		c->key = CONN_KEY_REFUSED;
+		return err;
+	}
+
+	if (c->ip_kh.status == KH_REVOKED_KEY)
+		return say_revoked(c, c->ip_name, fp, &c->ip_kh.at);
+
+	return c->ip_kh.status == KH_CHANGED ? ip_changed(c, fp) : 0;
+}
+
+static int check_ip(struct conn *c, const uint8_t *pub, const char *fp)
+{
+	int err = check_ip_at(c, c->cfg->port, pub, fp);
+
+	/* Known without the port: then its address is looked up so, too. */
+	if (!err && c->by_plain_name)
+		err = check_ip_at(c, KH_DEFAULT_PORT, pub, fp);
+
+	return err;
+}
+
+/*
+ * The key was taken for the host, so it is its address's from now on. As
+ * with OpenSSH, not if it is only listed for the host's other port.
+ */
+static void add_ip(struct conn *c)
+{
+	const struct config_files *f = &c->cfg->user_known_hosts;
+	int err;
+
+	if (!c->ip_name[0] || c->ip_kh.status != KH_NEW || !f->n ||
+	    c->opts.probe || c->cfg->strict == CONFIG_STRICT_YES ||
+	    c->key == CONN_KEY_UNSAVED || c->by_plain_name)
+		return;
+
+	err = kh_add(f->path[0], c->ip_name, c->host_pub,
+		     c->cfg->hash_known_hosts, c->opts.ssh_dir);
+	if (err)
+		log_warn("cannot add the address %s of %s to %s: %s",
+			 c->ip_name, c->name, f->path[0], strerror(-err));
+	else
+		log_info("%s: its address %s added to %s", c->name, c->ip_name,
+			 f->path[0]);
 }
 
 /* The host key callback: the key has signed the exchange hash. */
@@ -263,11 +454,21 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 	memcpy(c->host_pub, pub, len);
 	err = hostkey_fingerprint(pub, fp);
 	if (!err)
-		err = look_up(c, pub);
+		err = look_up(c, c->name, pub, &c->kh);
+
+	if (!err && c->kh.status == KH_NEW)
+		err = look_up_plain(c, pub);
 
 	if (err) {
 		c->key = CONN_KEY_REFUSED;
 		return err;
+	}
+
+	/* Before a new host is asked about, and added. */
+	if (c->kh.status == KH_KNOWN || c->kh.status == KH_NEW) {
+		err = check_ip(c, pub, fp);
+		if (err)
+			return err;
 	}
 
 	switch (c->kh.status) {
@@ -275,7 +476,7 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 		c->key = CONN_KEY_KNOWN;
 		break;
 	case KH_REVOKED_KEY:
-		err = say_revoked(c, fp);
+		err = say_revoked(c, c->name, fp, &c->kh.at);
 		break;
 	case KH_CHANGED:
 		err = say_changed(c, fp);
@@ -284,6 +485,9 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 		err = new_host(c, fp);
 		break;
 	}
+
+	if (!err)
+		add_ip(c);
 
 	return err;
 }
@@ -311,6 +515,7 @@ static int start_transport(struct conn *c)
 int conn_open(struct conn *c, const struct config *cfg,
 	      const struct conn_opts *opts)
 {
+	const char *alias;
 	int err;
 
 	memset(c, 0, sizeof(*c));
@@ -320,9 +525,12 @@ int conn_open(struct conn *c, const struct config *cfg,
 	packet_init(&c->p);
 	kex_setup(&c->k, &c->p, &c->v, check_host_key, c);
 	buf_init(&c->kexinit, PACKET_LEN_MAX);
-	err = kh_name(c->name, cfg->host_name, cfg->port);
+	alias = cfg->host_key_alias;
+	err = alias ? kh_alias(c->name, alias) :
+		      kh_name(c->name, cfg->host_name, cfg->port);
 	if (err) {
-		log_err("%s: not a host name macSSH can check", cfg->host_name);
+		log_err("%s: not a host name macSSH can check",
+			alias ? alias : cfg->host_name);
 		return err;
 	}
 

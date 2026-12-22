@@ -219,6 +219,16 @@ TEST(errors)
 		{ "\n# x\nPort 22\nBogus\n", "cfg:4: unknown keyword" },
 		{ "Host\n", "cfg:1: Host needs a pattern" },
 		{ "User\n", "User needs an argument" },
+		{ "HostName \"\"\n", "HostName needs an argument" },
+		{ "HostKeyAlias ''\n", "HostKeyAlias needs an argument" },
+		{ "User ''\n", "User needs an argument" },
+		{ "IdentityAgent ''\n", "IdentityAgent needs an argument" },
+		{ "Port ''\n", "Port needs an argument" },
+		{ "SendEnv LANG ''\n", "SendEnv needs a pattern" },
+		{ "UserKnownHostsFile \"\"\n",
+		  "UserKnownHostsFile needs a file" },
+		{ "GlobalKnownHostsFile /a ''\n",
+		  "GlobalKnownHostsFile needs a file" },
 		{ "User a b\n", "User takes one argument" },
 		{ "User \"a\n", "unterminated quote" },
 		{ "HashKnownHosts maybe\n", "takes yes or no" },
@@ -982,6 +992,14 @@ TEST(tokens)
 	CHECK(!strcmp(c.user_known_hosts.path[1], "/23"));
 	config_free(&c);
 
+	/* %k is the HostKeyAlias, once there is one. */
+	config_init(&c);
+	parse(&c, "Include %k/none\nHostKeyAlias Box\nHostKeyAlias two\n"
+		  "RemoteCommand %k %n\n", "Alias", 0, NULL);
+	CHECK_EQ(finish(&c, "Alias"), 0);
+	CHECK(!strcmp(c.remote_command, "box Alias"));
+	config_free(&c);
+
 	/* The user of the command line is no pattern. */
 	config_init(&c);
 	CHECK_EQ(config_target(&c, "h", "a%u", "/home/u", "u"), 0);
@@ -1107,6 +1125,7 @@ TEST(dump)
 		"hostname real\n"
 		"port 2222\n"
 		"batchmode no\n"
+		"checkhostip no\n"
 		"compression no\n"
 		"controlmaster false\n"
 		"clearallforwardings no\n"
@@ -1386,6 +1405,7 @@ TEST(include)
 	put("inc.d/hosts", "Host h\nPort 7\nHost *\nUser all\n", 0600);
 	put("inc.d/h-22", "Port 5\n", 0600);
 	put("inc.d/real-9-me", "ConnectTimeout 9\n", 0600);
+	put("inc.d/REAL", "Port 7\n", 0600);
 	put("open", "Port 5\n", 0622);
 
 	/*
@@ -1440,6 +1460,10 @@ TEST(include)
 	CHECK_EQ(include(&c, "HostName real\nPort 9\nUser me\n"
 			     "Include \"${SUB}/%k-%p-%r\"\n"), 0);
 	CHECK_EQ(c.connect_timeout, 9);
+	config_free(&c);
+	CHECK_EQ(include(&c, "HostName no\nHostKeyAlias REAL\n"
+			     "Include inc.d/%k\n"), 0);
+	CHECK_EQ(c.port, 7);
 	config_free(&c);
 
 	/* An absolute name, and a directory that looks like a pattern. */

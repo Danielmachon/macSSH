@@ -318,8 +318,11 @@ TEST(not_updated)
 	CHECK_EQ(asked(&s, idx), 0);
 	teardown(&s);
 
-	/* UpdateHostKeys no; a key from GlobalKnownHostsFile; first contact. */
-	for (int i = 0; i < 3; i++) {
+	/*
+	 * UpdateHostKeys no; a key from GlobalKnownHostsFile; first contact;
+	 * a key known under the host's plain name, for another port.
+	 */
+	for (int i = 0; i < 4; i++) {
 		setup(&s, i ? NULL : "UpdateHostKeys no");
 
 		if (i == 1)
@@ -327,6 +330,9 @@ TEST(not_updated)
 
 		if (i == 2)
 			s.c.key = CONN_KEY_UNSAVED;
+
+		if (i == 3)
+			s.c.by_plain_name = true;
 
 		CHECK_EQ(OFFER(&s, 0, 1), 0);
 		CHECK_EQ(asked(&s, idx), 0);

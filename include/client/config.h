@@ -90,6 +90,7 @@ struct config {
 	const char *host, *home, *login;
 	bool user_given;
 	char *host_name;
+	char *host_key_alias;		/* the name in known_hosts, if set */
 	unsigned int port;		/* 0 until set */
 	char *user;
 	bool user_from_option;		/* -o, not a file: it is checked */
@@ -100,6 +101,7 @@ struct config {
 	struct config_files user_known_hosts, global_known_hosts;
 	int strict;			/* an enum config_strict */
 	int hash_known_hosts;
+	int check_host_ip;		/* its address in known_hosts, too */
 	int log_level;			/* an enum config_log */
 	struct config_list identities;	/* IdentityFile */
 	struct config_list send_env;	/* SendEnv patterns */

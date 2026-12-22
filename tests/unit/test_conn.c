@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <dlfcn.h>
 #include <errno.h>
+#include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
 #include <pty.h>
@@ -31,6 +33,8 @@
 #define KEXED		"version\nexpect-version\nhostkey " SEED_HEX \
 			"\nkex\nexpect 1\n"
 
+/* The address a connection seems to have, as text; NULL for its own. */
+static const char *peer_ip;
 static char peer_path[4096], dir[TEST_DIR_MAX];
 static char user_file[TEST_DIR_MAX + 32], ssh_dir[TEST_DIR_MAX + 8];
 static uint8_t pub[CRYPTO_SIG_PUB_LEN], other[CRYPTO_SIG_PUB_LEN];
@@ -40,6 +44,25 @@ static char fp[HOSTKEY_FP_SIZE], other_fp[HOSTKEY_FP_SIZE];
 static char said[8192];
 /* The terminal a connection asks on, if any. */
 static const char *ask_tty;
+
+/* Instead of the C library's: the peer is behind a ProxyCommand. */
+int getpeername(int fd, struct sockaddr *sa, socklen_t *len)
+{
+	struct addrinfo hints = { .ai_flags = AI_NUMERICHOST }, *ai;
+	typeof(getpeername) *next;
+
+	if (!peer_ip) {
+		next = (typeof(next))dlsym(RTLD_NEXT, "getpeername");
+		return next(fd, sa, len);
+	}
+
+	CHECK_EQ(getaddrinfo(peer_ip, NULL, &hints, &ai), 0);
+	memcpy(sa, ai->ai_addr, ai->ai_addrlen);
+	*len = ai->ai_addrlen;
+	freeaddrinfo(ai);
+
+	return 0;
+}
 
 struct run {
 	struct config cfg;
@@ -84,13 +107,18 @@ static const char *known_text(void)
 	return text;
 }
 
+static void put_line(char *line, const char *name, const uint8_t *key)
+{
+	CHECK_EQ(kh_entry(line, name, key, false), 0);
+	strcat(line, "\n");
+}
+
 /* A known_hosts line for @name with @key. */
 static const char *line_for(const char *name, const uint8_t *key)
 {
 	static char line[KH_ENTRY_MAX + 1];
 
-	CHECK_EQ(kh_entry(line, name, key, false), 0);
-	strcat(line, "\n");
+	put_line(line, name, key);
 
 	return line;
 }
@@ -287,6 +315,10 @@ TEST(files)
 TEST(port)
 {
 	static const char *const opts[] = { "Port 2222", NULL };
+	static const char *const alias[] = {
+		"Port 2222", "HostKeyAlias other", NULL
+	};
+	char text[2 * KH_ENTRY_MAX + 16];
 	struct run r;
 
 	put_known(line_for("[testhost]:2222", pub), 0600);
@@ -295,20 +327,231 @@ TEST(port)
 	CHECK(!strcmp(r.c.name, "[testhost]:2222"));
 	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
 	done(&r);
+
+	/* The key of the host's port 22 is as good; another says nothing. */
 	put_known(line_for("testhost", pub), 0600);
 	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
+	CHECK(r.c.by_plain_name);
+	done(&r);
+	put_known(line_for("testhost", other), 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("[testhost]:2222: the host key");
+	check_said("is not known");
+	done(&r);
+
+	/* Its own line counts first. */
+	snprintf(text, sizeof(text), "%s", line_for("testhost", pub));
+	snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s",
+		 line_for("[testhost]:2222", other));
+	put_known(text, 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("[testhost]:2222: the host key has changed");
+	done(&r);
+
+	/* One revoked there is refused, and an alias stands alone. */
+	snprintf(text, sizeof(text), "@revoked %s", line_for("testhost", pub));
+	put_known(text, 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("is revoked in ");
+	done(&r);
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, KEXED, alias, false);
 	CHECK_EQ(r.err, -EPERM);
 	done(&r);
+}
+
+/* HostKeyAlias stands for the host and its port. */
+TEST(alias)
+{
+	static const char *const bad[] = { "HostKeyAlias a,b", NULL };
+	static const char *const with_port[] = {
+		"HostKeyAlias [tunnel3]:24", NULL
+	};
+	static const char *const opts[] = {
+		"Port 2222", "HostKeyAlias Tunnel3",
+		"StrictHostKeyChecking accept-new", NULL
+	};
+	struct run r;
+
+	put_known(line_for("[testhost]:2222", other), 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
+	CHECK(strstr(known_text(), line_for("tunnel3", pub)));
+	done(&r);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
+	done(&r);
+	put_known(line_for("tunnel3", other), 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("tunnel3: the host key has changed");
+	done(&r);
+	put_known(line_for("[tunnel3]:24", pub), 0600);
+	run(&r, KEXED, with_port, false);
+	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
+	done(&r);
+	run(&r, KEXED, bad, false);
+	CHECK_EQ(r.err, -EINVAL);
+	check_said("a,b: not a host name macSSH can check");
+	CHECK(!strstr(said, "Invalid argument"));
+	done(&r);
+}
+
+/* CheckHostIP: that the known_hosts @text becomes @want, or stays. */
+static void with_ip(const char *const *opts, const char *text,
+		    const char *want, int err)
+{
+	struct run r;
+
+	put_known(text, 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, err);
+
+	if (strcmp(known_text(), want ? want : text))
+		fprintf(stderr, "known_hosts is\n%s\nafter: %s\n", known_text(),
+			said);
+
+	CHECK(!strcmp(known_text(), want ? want : text));
+	done(&r);
+}
+
+/* The lines of two names with their keys. */
+static const char *lines_for(const char *a, const uint8_t *key_a,
+			     const char *b, const uint8_t *key_b)
+{
+	static char text[2 * KH_ENTRY_MAX + 1];
+
+	/* Not line_for()'s buffer, which may hold the caller's other text. */
+	put_line(text, a, key_a);
+	put_line(text + strlen(text), b, key_b);
+
+	return text;
+}
+
+TEST(host_ip)
+{
+	static const char *const opts[] = { "CheckHostIP yes", NULL };
+	const char *host = "testhost", *ip = "192.0.2.7";
+	static char global[sizeof(user_file) + 32];
+	static const char *const by_ip_port[] = {
+		"CheckHostIP yes", "HostName 192.0.2.7", "Port 2222", NULL
+	};
+	static const char *const no_file[] = {
+		"CheckHostIP yes", "UserKnownHostsFile none", global, NULL
+	};
+	static const char *const strict[] = {
+		"CheckHostIP yes", "StrictHostKeyChecking yes", NULL
+	};
+	static const char *const accept[] = {
+		"CheckHostIP yes", "StrictHostKeyChecking accept-new", NULL
+	};
+	static const char *const by_ip[] = {
+		"CheckHostIP yes", "HostName 192.0.2.7",
+		"StrictHostKeyChecking accept-new", NULL
+	};
+	static const char *const alias[] = {
+		"CheckHostIP yes", "HostName 192.0.2.7", "HostKeyAlias box",
+		NULL
+	};
+	static const char *const port[] = {
+		"CheckHostIP yes", "Port 2222", NULL
+	};
+	char text[2 * KH_ENTRY_MAX + 16];
+	struct run r;
+
+	/* Of a known host the address is added, once, but by yes. */
+	peer_ip = ip;
+	with_ip(NULL, line_for(host, pub), NULL, 0);
+	with_ip(strict, line_for(host, pub), NULL, 0);
+	with_ip(opts, line_for(host, pub), lines_for(host, pub, ip, pub), 0);
+	check_said("testhost: its address 192.0.2.7 added to ");
+	with_ip(opts, lines_for(host, pub, ip, pub), NULL, 0);
+	CHECK(!strstr(said, "its address"));
+	with_ip(port, line_for("[testhost]:2222", pub),
+		lines_for("[testhost]:2222", pub, "[192.0.2.7]:2222", pub), 0);
+	with_ip(port, line_for(host, pub), NULL, 0);
+
+	/* A host known without its port: so is the address looked up. */
+	with_ip(port, lines_for(host, pub, ip, pub), NULL, 0);
+	with_ip(port, lines_for(host, pub, ip, other), NULL, -EPERM);
+	check_said("is not the one known for its address 192.0.2.7, in ");
+	with_ip(port, lines_for(host, pub, "[192.0.2.7]:2222", other), NULL,
+		-EPERM);
+
+	/* With another key it is refused; so is a new host, not added. */
+	with_ip(opts, lines_for(host, pub, ip, other), NULL, -EPERM);
+	check_said("is not the one known for its address 192.0.2.7, in ");
+	check_said("known_hosts:2");
+	with_ip(accept, line_for(ip, other), NULL, -EPERM);
+	with_ip(accept, "", lines_for(host, pub, ip, pub), 0);
+
+	/* A revoked one, too. */
+	snprintf(text, sizeof(text), "%s@revoked ", line_for(host, pub));
+	strcat(text, line_for(ip, pub));
+	with_ip(opts, text, NULL, -EPERM);
+	check_said("192.0.2.7: the host key ");
+	check_said("is revoked in ");
+
+	/* Not where it says nothing: the name is the address already. */
+	with_ip(by_ip, "", line_for(ip, pub), 0);
+	with_ip(by_ip_port, line_for("[192.0.2.7]:2222", pub), NULL, 0);
+	with_ip(by_ip_port, line_for(ip, pub), NULL, 0);
+	with_ip(alias, lines_for("box", pub, ip, other), NULL, -EPERM);
+	peer_ip = "127.0.0.9";
+	with_ip(opts, line_for(host, pub), NULL, 0);
+	peer_ip = "::1";
+	with_ip(opts, line_for(host, pub), NULL, 0);
+	peer_ip = NULL;
+	with_ip(opts, line_for(host, pub), NULL, 0);
+
+	/* IPv6, with a scope. */
+	peer_ip = "2001:db8::7";
+	with_ip(opts, line_for(host, pub),
+		lines_for(host, pub, "2001:db8::7", pub), 0);
+	peer_ip = "fe80::7%1";
+	with_ip(opts, line_for(host, pub),
+		lines_for(host, pub, "fe80::7%lo", pub), 0);
+
+	/* If the host cannot be added, its address is not tried. */
+	if (geteuid()) {
+		put_known("", 0400);
+		run(&r, KEXED, accept, false);
+		CHECK_EQ(r.err, 0);
+		check_said("cannot add testhost ");
+		CHECK(!strstr(said, "cannot add the address"));
+		done(&r);
+	}
+
+	/* A probe, or no file of the user's, adds none. */
+	peer_ip = ip;
+	put_known(line_for(host, pub), 0600);
+	run(&r, KEXED, opts, true);
+	CHECK_EQ(r.err, 0);
+	CHECK(!strcmp(known_text(), line_for(host, pub)));
+	done(&r);
+	snprintf(global, sizeof(global), "GlobalKnownHostsFile %s", user_file);
+	run(&r, KEXED, no_file, false);
+	CHECK_EQ(r.err, 0);
+	CHECK(!strcmp(known_text(), line_for(host, pub)));
+	done(&r);
+	peer_ip = NULL;
 }
 
 TEST(refused)
 {
 	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
+	static const char *const renamed[] = { "HostName real", NULL };
 	static const char *const batch[] = { "BatchMode yes", NULL };
 	static const char *const accept_new[] = {
 		"StrictHostKeyChecking accept-new", NULL,
 	};
-	char text[2 * KH_ENTRY_MAX];
+	char text[2 * KH_ENTRY_MAX + 16];
 	struct run r;
 
 	/* Not known: yes, and ask without a terminal. */
@@ -327,10 +570,12 @@ TEST(refused)
 	r.c.k.why = KEX_HOST_KEY_REFUSED;
 	CHECK(!conn_refused(&r.c, -EBADMSG));
 	done(&r);
-	run(&r, KEXED, NULL, false);
+	run(&r, KEXED, renamed, false);
 	CHECK_EQ(r.err, -EPERM);
 	check_said("no terminal to ask on");
-	check_said("macssh --probe testhost");
+
+	/* By the name that the configuration goes by. */
+	check_said("macssh --probe testhost ");
 	done(&r);
 	CHECK(!known_text()[0]);
 
@@ -926,6 +1171,9 @@ static void *person_run(void *arg)
 	return NULL;
 }
 
+/* Whether run_asked() only probes. */
+static bool probing;
+
 /* run(), with someone at @t giving @answers, each after @delay_ms. */
 static void run_asked(struct run *r, struct pty *t, const char *script,
 		      const char *const *opts, const char *const *answers,
@@ -936,7 +1184,7 @@ static void run_asked(struct run *r, struct pty *t, const char *script,
 	t->shown[0] = '\0';
 	atomic_init(&p.done, false);
 	CHECK_EQ(pthread_create(&p.thread, NULL, person_run, &p), 0);
-	run(r, script, opts, false);
+	run(r, script, opts, probing);
 	atomic_store(&p.done, true);
 	CHECK_EQ(pthread_join(p.thread, NULL), 0);
 }
@@ -1068,6 +1316,66 @@ TEST(prompt)
 	done(&r);
 }
 
+/* CheckHostIP asks where the address is known with another key. */
+TEST(prompt_ip)
+{
+	static const char *const opts[] = { "CheckHostIP yes", NULL };
+	static const char *const say_yes[] = { "yes\n", NULL };
+	const char *const twice[] = { "yes\n", "no\n", NULL };
+	static const char *const say_no[] = { "no\n", NULL };
+	static const char *const accept[] = {
+		"CheckHostIP yes", "StrictHostKeyChecking accept-new", NULL
+	};
+	static const char *const batch[] = {
+		"CheckHostIP yes", "BatchMode yes", NULL
+	};
+	char text[2 * KH_ENTRY_MAX + 1];
+	struct pty t;
+	struct run r;
+
+	peer_ip = "192.0.2.7";
+	pty_open(&t);
+	snprintf(text, sizeof(text), "%s",
+		 lines_for("testhost", pub, "192.0.2.7", other));
+	put_known(text, 0600);
+	run_asked(&r, &t, KEXED, opts, say_yes, 0);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
+	check_shown(&t, "The address of host 'testhost', 192.0.2.7, is known "
+		    "with another key, in ");
+	check_shown(&t, "key fingerprint of the server is ");
+	check_shown(&t, fp);
+	done(&r);
+	run_asked(&r, &t, KEXED, opts, say_no, 0);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("is not the one known for its address 192.0.2.7");
+	done(&r);
+
+	/* Neither by a program, a probe nor accept-new, which ask nothing. */
+	run_asked(&r, &t, KEXED, batch, say_yes, 0);
+	CHECK_EQ(r.err, -EPERM);
+	done(&r);
+	run_asked(&r, &t, KEXED, accept, say_yes, 0);
+	CHECK_EQ(r.err, -EPERM);
+	done(&r);
+	probing = true;
+	run_asked(&r, &t, KEXED, opts, say_yes, 0);
+	probing = false;
+	CHECK_EQ(r.err, -EPERM);
+	done(&r);
+	CHECK(!strcmp(known_text(), text));
+
+	/* A new host is asked about after that. */
+	put_known(line_for("192.0.2.7", other), 0600);
+	run_asked(&r, &t, KEXED, opts, twice, 0);
+	CHECK_EQ(r.err, -EPERM);
+	check_shown(&t, "The authenticity of host 'testhost' cannot be ");
+	done(&r);
+	CHECK(!strcmp(known_text(), line_for("192.0.2.7", other)));
+	pty_close(&t);
+	peer_ip = NULL;
+}
+
 static uint64_t ms_now(void)
 {
 	struct timespec ts;
@@ -1082,6 +1390,9 @@ TEST(prompt_deadline)
 {
 	static const char *const opts[] = { "ConnectTimeout 1", NULL };
 	static const char *const say_yes[] = { "yes\n", NULL };
+	static const char *const check_ip[] = {
+		"ConnectTimeout 1", "CheckHostIP yes", NULL
+	};
 	uint64_t start;
 	struct pty t;
 	struct run r;
@@ -1095,6 +1406,18 @@ TEST(prompt_deadline)
 	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
 	CHECK(r.c.deadline >= start + 1500 + 1000);
 	done(&r);
+
+	/* The same for the question about the address. */
+	peer_ip = "192.0.2.7";
+	put_known(lines_for("testhost", pub, peer_ip, other), 0600);
+	start = ms_now();
+	run_asked(&r, &t, "version\nexpect-version\nhostkey " SEED_HEX
+		  "\nkex\nsleep 5000\n", check_ip, say_yes, 1500);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
+	CHECK(r.c.deadline >= start + 1500 + 1000);
+	done(&r);
+	peer_ip = NULL;
 	pty_close(&t);
 }
 
@@ -1138,6 +1461,8 @@ int main(int argc, char **argv)
 	RUN(accept_new);
 	RUN(files);
 	RUN(port);
+	RUN(alias);
+	RUN(host_ip);
 	RUN(refused);
 	RUN(probe);
 	RUN(unreadable);
@@ -1153,6 +1478,7 @@ int main(int argc, char **argv)
 	RUN(bad_name);
 	RUN(bad_server);
 	RUN(prompt);
+	RUN(prompt_ip);
 	RUN(prompt_deadline);
 	crypto_exit();
 

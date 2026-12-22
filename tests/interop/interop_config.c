@@ -260,6 +260,7 @@ TEST(include)
 		{ "2", "Port 12\nHost a\nUser ay\n" },
 		{ "a-23-x", "ConnectTimeout 5\n" },
 		{ "c.example.org-22-x", "ConnectTimeout 6\n" },
+		{ "Box-22-x", "ConnectTimeout 7\n" },
 	};
 
 	CHECK(realpath(cfg, d));
@@ -275,6 +276,7 @@ TEST(include)
 	snprintf(text, sizeof(text),
 		 "Host c\n  HostName %%h.example.org\n  Port 22\n"
 		 "Host x\n  Port 99\n  Include %s/2\n"
+		 "Host k\n  HostName c.example.org\n  HostKeyAlias Box\n"
 		 "Host *\n  Include %s/none/* %s/%%k-%%p-x %s/[0-9]\n"
 		 "  User last\n" COMMON, d, d, d, d);
 	compare(text, (const char *const[]){ "a", NULL }, "port 11");
@@ -287,6 +289,7 @@ TEST(include)
 	compare(text, (const char *const[]){ "-p23", "c", NULL },
 		"connecttimeout none");
 	compare(text, (const char *const[]){ "c", NULL }, "connecttimeout 6");
+	compare(text, (const char *const[]){ "k", NULL }, "connecttimeout 7");
 }
 
 TEST(command_line)

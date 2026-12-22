@@ -97,6 +97,32 @@ TEST(parse_line)
 	}
 }
 
+TEST(alias)
+{
+	char name[KH_NAME_MAX + 1], longest[KH_NAME_MAX + 2];
+	static const char *const bad[] = {
+		"", "a b", "a,b", "a*", "|1|x", "@a", "[a]", "[a]:", "[a]:22",
+		"[a]:0", "[a]:65536", "[a]:+1", "[a]:1 ", "[a]:1x", "[]:1",
+		"[a:1", "a]:1", "[a*]:1",
+	};
+
+	CHECK_EQ(kh_alias(name, "Build-Box"), 0);
+	CHECK(!strcmp(name, "build-box"));
+	CHECK_EQ(kh_alias(name, "[Box]:2222"), 0);
+	CHECK(!strcmp(name, "[box]:2222"));
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		CHECK_EQ(kh_alias(name, bad[i]), -EINVAL);
+		CHECK(!name[0]);
+	}
+
+	memset(longest, 'a', sizeof(longest));
+	longest[KH_NAME_MAX + 1] = '\0';
+	CHECK_EQ(kh_alias(name, longest), -EINVAL);
+	longest[KH_HOST_MAX] = '\0';
+	CHECK_EQ(kh_alias(name, longest), 0);
+}
+
 TEST(name)
 {
 	char name[KH_NAME_MAX + 1], longest[HOST_TOO_LONG + 1];
@@ -839,6 +865,7 @@ int main(void)
 	make_key(key_c, b64_c);
 	RUN(parse_line);
 	RUN(name);
+	RUN(alias);
 	RUN(match_hosts);
 	RUN(long_pattern);
 	RUN(check_file);
