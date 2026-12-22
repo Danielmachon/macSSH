@@ -29,6 +29,12 @@
 #define NO_STRICT	"version\nexpect-version\nkex no-strict\nsleep 2000\n"
 #define SIG_FLIP	"version\nexpect-version\nkex sig-flip\nsleep 2000\n"
 
+/* What -Q answers. */
+#define QUERY_KEX	"mlkem768x25519-sha256\n"
+#define QUERY_CIPHERS	"aes256-gcm@openssh.com\n" \
+			"chacha20-poly1305@openssh.com\n"
+#define QUERY_KEYS	"ssh-mldsa44-ed25519\n"
+
 #define ARGS_MAX	32
 #define PATH_SIZE	(TEST_DIR_MAX + 64)
 #define OUT_MAX		16384
@@ -248,6 +254,63 @@ TEST(usage)
 	MACSSH(&r, "-V");
 	CHECK_EQ(r.status, 0);
 	has(r.out, "macssh " MACSSH_VERSION "\n");
+}
+
+/* -Q: what macSSH offers, a name a line, as ssh -Q answers. */
+TEST(query)
+{
+	static const struct {
+		const char *query, *answer;
+	} cases[] = {
+		{ "kex", QUERY_KEX },
+		{ "KEXALGORITHMS", QUERY_KEX },
+		{ "cipher", QUERY_CIPHERS },
+		{ "cipher-auth", QUERY_CIPHERS },
+		{ "Ciphers", QUERY_CIPHERS },
+		{ "key", QUERY_KEYS },
+		{ "key-plain", QUERY_KEYS },
+		{ "key-sig", QUERY_KEYS },
+		{ "sig", QUERY_KEYS },
+		{ "HostKeyAlgorithms", QUERY_KEYS },
+		{ "HostbasedAcceptedAlgorithms", QUERY_KEYS },
+		{ "HostbasedAcceptedKeyTypes", QUERY_KEYS },
+		{ "HostbasedKeyTypes", QUERY_KEYS },
+		{ "PubkeyAcceptedAlgorithms", QUERY_KEYS },
+		{ "pubkeyacceptedkeytypes", QUERY_KEYS },
+		{ "key-cert", "" },
+		{ "key-ca-sign", "" },
+		{ "CASignatureAlgorithms", "" },
+		{ "mac", "" },
+		{ "MACs", "" },
+		{ "compression", "none\n" },
+		{ "protocol-version", "2\n" },
+	};
+	struct result r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		MACSSH(&r, "-Q", cases[i].query);
+		CHECK_EQ(r.status, 0);
+
+		if (strcmp(r.out, cases[i].answer))
+			fprintf(stderr, "-Q %s: %s\n", cases[i].query, r.out);
+
+		CHECK(!strcmp(r.out, cases[i].answer));
+	}
+
+	MACSSH(&r, "-Q", "help");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "cipher\ncipher-auth\ncompression\nkex\n");
+
+	/* OpenSSH's own names only as written. */
+	MACSSH(&r, "-Q", "KEX");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "unsupported query \"KEX\"");
+	MACSSH(&r, "-Q");
+	CHECK_EQ(r.status, 255);
+	full_stdout = true;
+	MACSSH(&r, "-Q", "kex");
+	full_stdout = false;
+	CHECK_EQ(r.status, 255);
 }
 
 TEST(config_errors)
@@ -629,6 +692,7 @@ int main(int argc, char **argv)
 
 	RUN(usage);
 	RUN(config_errors);
+	RUN(query);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(utf8);

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -23,8 +24,10 @@
 #include "client/login.h"
 #include "client/prompt.h"
 #include "client/session.h"
+#include "core/kex.h"
 #include "crypto/crypto.h"
 #include "util/log.h"
+#include "util/mem.h"
 
 /* As OpenSSH, 255 for macssh's own failures; 1 is a refusal. */
 #define EXIT_REACHED	0
@@ -36,7 +39,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:hl:o:p:qtTvV"
+#define SHORT_OPTS	"+:F:hl:o:p:Q:qtTvV"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -47,6 +50,14 @@
 #define SSH_DIR		".ssh"
 /* "Port " and a port number. */
 #define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
+
+/* -Q's answers, a name a line, as macSSH has no choice to offer. */
+#define Q_CIPHERS	KEX_AES256_GCM "\n" KEX_CHACHA20 "\n"
+#define Q_KEYS		KEX_HOST_KEY_ALG "\n"
+#define Q_NONE		""
+#define Q_HELP		"cipher\ncipher-auth\ncompression\nkex\nkey\n" \
+			"key-cert\nkey-plain\nkey-sig\nmac\n" \
+			"protocol-version\nsig\n"
 
 enum {
 	OPT_SELFTEST = UCHAR_MAX + 1,
@@ -61,6 +72,40 @@ static const struct option long_opts[] = {
 	{ 0 }
 };
 
+/*
+ * What -Q answers, as OpenSSH's ssh.c does: its own names as given, the
+ * keywords' in any case. Certificates and MACs are not used.
+ */
+static const struct {
+	const char *name;
+	bool keyword;
+	const char *answer;
+} queries[] = {
+	{ "CASignatureAlgorithms", true, Q_NONE },
+	{ "Ciphers", true, Q_CIPHERS },
+	{ "HostKeyAlgorithms", true, Q_KEYS },
+	{ "HostbasedAcceptedAlgorithms", true, Q_KEYS },
+	{ "HostbasedAcceptedKeyTypes", true, Q_KEYS },
+	{ "HostbasedKeyTypes", true, Q_KEYS },
+	{ "KexAlgorithms", true, KEX_METHOD "\n" },
+	{ "MACs", true, Q_NONE },
+	{ "PubkeyAcceptedAlgorithms", true, Q_KEYS },
+	{ "PubkeyAcceptedKeyTypes", true, Q_KEYS },
+	{ "cipher", false, Q_CIPHERS },
+	{ "cipher-auth", false, Q_CIPHERS },
+	{ "compression", false, "none\n" },
+	{ "help", false, Q_HELP },
+	{ "kex", false, KEX_METHOD "\n" },
+	{ "key", false, Q_KEYS },
+	{ "key-ca-sign", false, Q_NONE },
+	{ "key-cert", false, Q_NONE },
+	{ "key-plain", false, Q_KEYS },
+	{ "key-sig", false, Q_KEYS },
+	{ "mac", false, Q_NONE },
+	{ "protocol-version", false, "2\n" },
+	{ "sig", false, Q_KEYS },
+};
+
 /* An -o option, or -p. */
 struct opt {
 	const char *text;
@@ -71,6 +116,7 @@ struct opt {
 struct args {
 	bool help, version, selftest, probe;
 	int level;		/* an enum log_level, -1 if not given */
+	const char *query;	/* -Q */
 	const char *config;	/* -F, NULL for the default file */
 	const char *user;	/* -l or user@, whichever came first */
 	char *host;
@@ -85,7 +131,29 @@ static void print_usage(FILE *f)
 {
 	fprintf(f, "usage: macssh [-qtTv] [-F file] [-l user] [-o option] "
 		"[-p port] [--probe] [user@]host [command]\n"
-		"       macssh [-h] [-V] [--selftest]\n");
+		"       macssh [-h] [-V] [-Q query] [--selftest]\n");
+}
+
+/* -Q: what macSSH offers of what @query names, as ssh -Q says it. */
+static int answer_query(const char *what)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(queries); i++) {
+		bool match = queries[i].keyword ?
+			     !strcasecmp(what, queries[i].name) :
+			     !strcmp(what, queries[i].name);
+
+		if (!match)
+			continue;
+
+		if (fputs(queries[i].answer, stdout) < 0 || fflush(stdout))
+			return EXIT_ERROR;
+
+		return EXIT_SUCCESS;
+	}
+
+	log_err("unsupported query \"%s\": -Q help lists them", what);
+
+	return EXIT_ERROR;
 }
 
 /* What went wrong in a self-test: -EDOM is a wrong answer. */
@@ -230,6 +298,9 @@ static int parse_opts(int argc, char **argv, struct args *a)
 			if (add_port(a, optarg))
 				return -EINVAL;
 			break;
+		case 'Q':
+			a->query = optarg;
+			break;
 		case 'q':
 			a->level = LOG_ERR;
 			break;
@@ -291,7 +362,7 @@ static int parse_args(int argc, char **argv, struct args *a)
 	if (i < 0)
 		return i;
 
-	if (a->help || a->version || a->selftest)
+	if (a->help || a->version || a->selftest || a->query)
 		return 0;
 
 	if (i == argc)
@@ -661,6 +732,8 @@ int main(int argc, char **argv)
 		ret = EXIT_SUCCESS;
 	} else if (a.selftest) {
 		ret = run_selftest();
+	} else if (a.query) {
+		ret = answer_query(a.query);
 	} else {
 		if (a.level >= 0)
 			log_set_level(a.level);

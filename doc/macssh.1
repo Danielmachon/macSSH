@@ -20,6 +20,8 @@ macssh \- strictly post-quantum SSH client
 .B macssh
 .RB [ \-h ]
 .RB [ \-V ]
+.RB [ \-Q
+.IR query ]
 .RB [ \-\-selftest ]
 .SH DESCRIPTION
 .B macssh
@@ -95,6 +97,33 @@ A configuration line, as in the file, such as
 .BI \-p " port"
 Connect to
 .IR port .
+.TP
+.BI \-Q " query"
+Print what macssh offers of what
+.I query
+names, one name a line, as
+.B "ssh \-Q"
+does:
+.BR cipher ,
+.BR cipher-auth ,
+.BR compression ,
+.BR kex ,
+.BR key ,
+.BR key-cert ,
+.BR key-plain ,
+.BR key-sig ,
+.BR mac ,
+.BR protocol-version ,
+.BR sig ,
+or the name of a keyword such as
+.BR Ciphers ;
+.B help
+lists them.
+As macssh's algorithms are fixed, each has one or two names, and
+.B mac
+and
+.B key-cert
+none: no MAC is used, and certificates are not taken yet.
 .TP
 .B \-q
 Say only errors: no connection line, no warnings.
