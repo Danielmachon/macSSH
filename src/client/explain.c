@@ -245,8 +245,12 @@ void conn_explain(const struct conn *c, int err)
 
 	switch (err) {
 	case -ETIMEDOUT:
-		log_err("%s: no answer within %d s (ConnectTimeout)", c->name,
-			c->cfg->connect_timeout);
+		/* The kernel gives up on a connection too, in its own time. */
+		if (conn_out_of_time(c))
+			log_err("%s: no answer within %d s (ConnectTimeout)",
+				c->name, c->cfg->connect_timeout);
+		else
+			log_err("%s: %s", c->name, strerror(-err));
 		break;
 	case -EPROTONOSUPPORT:
 		log_err("%s does not speak SSH 2.0", c->name);

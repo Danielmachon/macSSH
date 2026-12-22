@@ -420,6 +420,12 @@ TEST(outcomes)
 	read_file(known, text, sizeof(text));
 	CHECK(!strcmp(text, line_for("testhost")));
 	has(r.err, "added");
+
+	/* A server that says nothing, for as long as we are to wait. */
+	MACSSH(&r, "-F", "none", "-o", "ProxyCommand sleep 5", "-o",
+	       "ConnectTimeout 1", "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "testhost: no answer within 1 s (ConnectTimeout)");
 }
 
 /*
