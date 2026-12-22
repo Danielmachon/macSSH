@@ -1051,12 +1051,13 @@ TEST(command_transport)
 	/*
 	 * What was sent last still reaches a program that takes a while
 	 * to pass it on once its input ends, and closing does not wait
-	 * longer than it takes.
+	 * longer than it takes. Its start is not timed.
 	 */
-	snprintf(cmd, sizeof(cmd), "sh -c 'read x; sleep 0.1; echo $x >%s'",
-		 path);
+	snprintf(cmd, sizeof(cmd),
+		 "sh -c 'echo up; read x; sleep 0.1; echo $x >%s'", path);
 	unlink(path);
 	t = command(cmd);
+	CHECK(read_line(t, buf, 16) > 0);
 	CHECK_EQ(transport_write(t, "bye\n", 4), 4);
 	t0 = now_ms();
 	transport_close(t);
