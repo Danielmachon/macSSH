@@ -78,6 +78,10 @@ static ssize_t io_error(void)
 	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
 		return -EAGAIN;
 
+	/* A virtual machine's connection that was reset. */
+	if (errno == ENOTCONN)
+		return -ECONNRESET;
+
 	return -errno;
 }
 

@@ -46,7 +46,7 @@ lacks any of these is refused with a message saying what it lacks.
 | `src/util` | Wire buffers, logging, memory helpers | libc |
 | `src/crypto` | Our crypto API and its OpenSSL backend | util, OpenSSL |
 | `src/core` | SSH protocol: packets, key exchange, login, channels | util, crypto API |
-| `src/transport` | Memory, TCP, descriptor and command transports | util, libc |
+| `src/transport` | Memory, socket, descriptor and command transports | util, libc |
 | `src/client` | The macssh program: config, known_hosts, terminal | all of the above |
 
 `core` does no I/O and never calls OpenSSL. It takes received bytes
@@ -62,8 +62,9 @@ and writes may be partial. The one call that waits is
 `transport_wait()`, the event loop's poll. The one exception is name
 resolution, which happens once, when a TCP transport starts
 connecting; it then tries each address in turn. SSH encryption and
-host key checks stay on whatever the transport is. 0.1 has memory,
-TCP, descriptor and command transports; MPTCP and QUIC may follow.
+host key checks stay on whatever the transport is. There are memory,
+TCP, descriptor and command transports, and those to Unix and virtual
+machine sockets, which share TCP's code; MPTCP and QUIC may follow.
 
 ## Conventions
 

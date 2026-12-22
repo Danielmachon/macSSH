@@ -34,10 +34,18 @@ int fdio_pollfds(const struct fdio *io, bool want_write,
 int fdio_check(const struct pollfd *fds, size_t n);
 void fdio_close(struct fdio *io);
 
+/* An address of any kind of stream socket. */
 struct tcp_addr {
 	struct sockaddr_storage addr;
 	socklen_t len;
 };
+
+/*
+ * A transport to @addr, which messages call @desc: a TCP transport with
+ * nothing to resolve, and other kinds of sockets work the same way.
+ */
+int transport_addr_new(struct transport **t, const struct tcp_addr *addr,
+		       const char *desc, int timeout_ms);
 
 /*
  * A TCP transport to the @n addresses at @addrs, tried in order without
