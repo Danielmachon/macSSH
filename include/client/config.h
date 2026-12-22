@@ -115,6 +115,7 @@ struct config {
 	int update_host_keys;
 	char *ignore_unknown;		/* IgnoreUnknown's patterns */
 	char *remote_command;		/* NULL for none */
+	char *pre_connect_command;	/* the same, for macSSH's own */
 	char *local_command;		/* the same; if it is permitted */
 	int permit_local_command;
 	int batch_mode;			/* never ask anything */

@@ -234,6 +234,7 @@ static const struct keyword keywords[] = {
 	SPECIAL("Match", S_MATCH),
 	FLAG("PermitLocalCommand", permit_local_command, 0),
 	SPECIAL("Port", S_PORT),
+	COMMAND("PreConnectCommand", pre_connect_command),
 	SPECIAL("ProxyCommand", S_PROXY_COMMAND),
 	LATER("ProxyJump"),
 	FIXED("PubkeyAcceptedAlgorithms", KEX_HOST_KEY_ALG),
@@ -300,6 +301,7 @@ static const char *const dump_order[] = {
 	"escapechar", "ipqos", "rekeylimit", "streamlocalbindmask",
 	"syslogfacility", "proxycommand", "proxyjump",
 	/* macSSH's own */
+	"preconnectcommand",
 };
 
 /* The known_hosts files OpenSSH reads. */
@@ -1497,6 +1499,10 @@ int config_finish(struct config *c)
 	if (!err && c->remote_command)
 		err = expand(c, "RemoteCommand", &c->remote_command, &t,
 			     TOKENS_ALL, false);
+
+	if (!err && c->pre_connect_command)
+		err = expand(c, "PreConnectCommand", &c->pre_connect_command,
+			     &t, TOKENS_ALL, false);
 
 	if (!err && c->local_command)
 		err = expand(c, "LocalCommand", &c->local_command, &t,

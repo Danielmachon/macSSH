@@ -975,6 +975,7 @@ TEST(tokens)
 		{ "RemoteCommand %f", "RemoteCommand" },
 		{ "RemoteCommand %T", "RemoteCommand" },
 		{ "LocalCommand %f", "LocalCommand" },
+		{ "PreConnectCommand %T", "PreConnectCommand" },
 		{ "RemoteCommand %", "RemoteCommand" },
 		{ "IdentityFile ~/%x", "IdentityFile" },
 		{ "IdentityAgent /%x", "IdentityAgent" },
@@ -1157,7 +1158,8 @@ TEST(dump)
 		"sendenv LC_*\n"
 		"forwardagent no\n"
 		"connecttimeout 10\n"
-		"proxycommand nc real 2222\n";
+		"proxycommand nc real 2222\n"
+		"preconnectcommand knock real\n";
 	struct config c;
 	char out[2048];
 	size_t n;
@@ -1173,7 +1175,7 @@ TEST(dump)
 		  "GlobalKnownHostsFile none\nUserKnownHostsFile /kh/1 /kh/2\n"
 		  "SendEnv LANG LC_*\nConnectTimeout 10\n"
 		  "ProxyCommand nc %h %p\nRemoteCommand echo %r\n"
-		  "LocalCommand echo %h\n", "h", 0,
+		  "LocalCommand echo %h\nPreConnectCommand knock %h\n", "h", 0,
 		  NULL);
 	CHECK_EQ(finish(&c, "h"), 0);
 	f = tmpfile();

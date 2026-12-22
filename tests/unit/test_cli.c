@@ -537,6 +537,65 @@ TEST(outcomes)
 	has(r.err, "added");
 }
 
+/* PreConnectCommand comes before the connection, which needs it. */
+TEST(pre_connect)
+{
+	char path[2 * PATH_SIZE], cmd[4 * PATH_SIZE], late[4 * PATH_SIZE];
+	struct result r;
+	int in, saved;
+
+	snprintf(path, sizeof(path), "%s/knocked", dir);
+	snprintf(cmd, sizeof(cmd), "PreConnectCommand=read x; echo %%n$x; "
+		 "touch %s", path);
+	snprintf(late, sizeof(late), "ProxyCommand=ls %s >&2", path);
+
+	/* macssh's stdin has a line, which is not for the command. */
+	put_file(path, "line\n");
+	in = open(path, O_RDONLY);
+	unlink(path);
+	saved = dup(STDIN_FILENO);
+	CHECK(in >= 0 && dup2(in, STDIN_FILENO) == STDIN_FILENO);
+	MACSSH(&r, "-F", "none", "-o", cmd, "-o", late, "--probe", "h");
+	dup2(saved, STDIN_FILENO);
+	close(saved);
+	close(in);
+	CHECK_EQ(r.status, 255);
+	CHECK(!r.out[0]);
+	CHECK(!strncmp(r.err, "h\n", strlen("h\n")));
+	has(r.err, "/knocked\n");
+	CHECK(!strstr(r.err, "No such file"));
+	unlink(path);
+
+	/* If it fails, there is none. */
+	snprintf(late, sizeof(late), "ProxyCommand=touch %s", path);
+	MACSSH(&r, "-F", "none", "-o", "PreConnectCommand=exit 3", "-o", late,
+	       "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "not connecting, as PreConnectCommand failed: exit 3");
+	CHECK(access(path, F_OK));
+	MACSSH(&r, "-F", "none", "-o", "PreConnectCommand=kill -9 $$", "-o",
+	       late, "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "not connecting, as PreConnectCommand failed: kill");
+	CHECK(access(path, F_OK));
+
+	/* Nor if it cannot be run. */
+	extra_env = "SHELL=/nonexistent/sh";
+	MACSSH(&r, "-F", "none", "-o", "PreConnectCommand=true", "-o", late,
+	       "h");
+	extra_env = NULL;
+	CHECK_EQ(r.status, 255);
+	has(r.err, "PreConnectCommand: cannot run /nonexistent/sh: ");
+	CHECK(!strstr(r.err, "ProxyCommand"));
+
+	/* -G only shows it. */
+	snprintf(cmd, sizeof(cmd), "PreConnectCommand=touch %s", path);
+	MACSSH(&r, "-F", "none", "-G", "-o", cmd, "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\npreconnectcommand touch ");
+	CHECK(access(path, F_OK));
+}
+
 /*
  * The server's words as text in a UTF-8 locale, but for what could
  * reorder or end the line; in any other, escaped.
@@ -748,6 +807,7 @@ int main(int argc, char **argv)
 	RUN(openssl_config);
 	RUN(probe);
 	RUN(outcomes);
+	RUN(pre_connect);
 	RUN(utf8);
 	RUN(changed);
 	RUN(user);

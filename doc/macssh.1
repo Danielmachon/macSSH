@@ -270,6 +270,17 @@ Default 22.
 Default: the local user's name.
 Takes tokens.
 .TP
+.BI PreConnectCommand " command"
+Run
+.I command
+by the user's shell before connecting, such as one that starts a virtual
+machine or knocks on a port; the rest of the line as it is, with tokens.
+.B none
+for none.
+What it prints goes to stderr, and it has no stdin.
+If it fails, macssh does not connect.
+OpenSSH has no such keyword.
+.TP
 .BI ProxyCommand " command"
 Run
 .I command
