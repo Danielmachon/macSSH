@@ -144,7 +144,18 @@ An unknown keyword is an error, with its file and line.
 The lines that follow apply to hosts that match.
 .TP
 .BI HostName " name"
-The real host name;
+The real host name, or
+.BI unix/ path
+for a Unix socket on this machine, such as unix/run/ssh.sock for
+/run/ssh.sock, or
+.BI vsock/ number
+for a virtual machine on it by its number (CID).
+A host given on the command line can be one of these too.
+Any other name with a / in it needs a
+.BR ProxyCommand .
+They are in known_hosts by that name; as for all names there, capital
+and small letters are the same.
+In the name,
 .B %h
 is the name given and
 .B %%

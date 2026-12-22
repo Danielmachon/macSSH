@@ -17,7 +17,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1342,6 +1344,51 @@ TEST(reader_gone)
 	CHECK(!strcmp(buf, ""));
 }
 
+/* A host that is a Unix socket, with sshd behind it as inetd has it. */
+TEST(unix_socket)
+{
+	char log[PATH_SIZE], host[PATH_SIZE], cmd[3 * PATH_SIZE];
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	int listener, fd, status;
+	struct result r;
+	pid_t pid;
+
+	put_known(NULL);
+	snprintf(cmd, sizeof(cmd), "exec %s", proxy("unix", NULL, log) +
+		 strlen("ProxyCommand "));
+	CHECK((size_t)snprintf(a.sun_path, sizeof(a.sun_path), "%s/s",
+			       run_dir) < sizeof(a.sun_path));
+	snprintf(host, sizeof(host), "unix%s", a.sun_path);
+	unlink(a.sun_path);
+	listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	CHECK_EQ(bind(listener, (struct sockaddr *)&a, sizeof(a)), 0);
+	CHECK_EQ(listen(listener, 1), 0);
+	pid = fork();
+	CHECK(pid >= 0);
+
+	if (!pid) {
+		/* A failure, not a wait, if no one connects. */
+		alarm(WAIT_MS / 1000);
+		fd = accept(listener, NULL, NULL);
+		alarm(0);
+		dup2(fd, STDIN_FILENO);
+		dup2(fd, STDOUT_FILENO);
+		close(fd);
+		execl("/bin/sh", "sh", "-c", cmd, NULL);
+		_exit(EXIT_FAILURE);
+	}
+
+	MACSSH(&r, "-o", identity, "-o", "StrictHostKeyChecking accept-new",
+	       host, "echo there; exit 3");
+	CHECK_EQ(r.status, 3);
+	CHECK(!strcmp(r.out, "there\n"));
+
+	/* It is known by that name. */
+	CHECK_EQ(known_count("unix/"), 1);
+	CHECK_EQ(waitpid(pid, &status, 0), pid);
+	close(listener);
+}
+
 TEST(probe)
 {
 	static char want[OUT_MAX];
@@ -1402,6 +1449,7 @@ int main(int argc, char **argv)
 	RUN(changed_and_revoked);
 	RUN(refusals);
 	RUN(probe);
+	RUN(unix_socket);
 	RUN(login);
 	RUN(session);
 	RUN(pty_modes);

@@ -74,6 +74,9 @@ macSSH 0.1 is the first release. Its supported features are below.
 
 - TCP to each address of a host in turn, IPv4 and IPv6, with
   ConnectTimeout; or a ProxyCommand.
+- Hosts that are sockets on this machine, named as for
+  systemd-ssh-proxy: `unix/run/ssh.sock` for a Unix socket, `vsock/3`
+  for a virtual machine by its number.
 - A configuration file in `ssh_config` syntax, with Host blocks; see
   Use for its keywords. Keywords that would choose algorithms, and
   StrictHostKeyChecking `no`, are refused.

@@ -356,6 +356,12 @@ TEST(probe)
 
 TEST(outcomes)
 {
+	static const char *const no_machine[] = {
+		"vsock/", "vsock/x", "vsock/1x", "vsock/-1", "vsock/4294967296",
+	};
+	static const char *const no_kind[] = {
+		"machine/x", "vsock-mux/run/x", "UNIX/run/x", "/run/x", "a/b",
+	};
 	char text[2 * KH_ENTRY_MAX];
 	struct result r;
 
@@ -426,6 +432,37 @@ TEST(outcomes)
 	       "ConnectTimeout 1", "testhost");
 	CHECK_EQ(r.status, 255);
 	has(r.err, "testhost: no answer within 1 s (ConnectTimeout)");
+
+	/* Hosts that are sockets on this machine. */
+	MACSSH(&r, "-F", "none", "unix/nonexistent/s");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "unix/nonexistent/s: No such file or directory");
+	MACSSH(&r, "-F", "none", "-p", "2222", "unix/None/S");
+	CHECK_EQ(r.status, 255);
+	has(r.err, " unix/None/S: No such file or directory");
+
+	for (size_t i = 0; i < ARRAY_SIZE(no_machine); i++) {
+		MACSSH(&r, "-F", "none", no_machine[i]);
+		CHECK_EQ(r.status, 255);
+		has(r.err, ": a virtual machine is vsock/ and its number\n");
+
+		/* That says it all. */
+		CHECK(strchr(r.err, '\n') == strrchr(r.err, '\n'));
+	}
+
+	for (size_t i = 0; i < ARRAY_SIZE(no_kind); i++) {
+		MACSSH(&r, "-F", "none", no_kind[i]);
+		CHECK_EQ(r.status, 255);
+		has(r.err, no_kind[i]);
+		has(r.err, ": a host with a / in it is unix/ and a path or ");
+		CHECK(strchr(r.err, '\n') == strrchr(r.err, '\n'));
+	}
+
+	/* A ProxyCommand reaches such hosts in its own way. */
+	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "vsock/x");
+	CHECK_EQ(r.status, 0);
+	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "machine/x");
+	CHECK_EQ(r.status, 0);
 }
 
 /*

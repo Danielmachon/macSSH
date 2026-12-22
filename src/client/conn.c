@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -18,10 +21,14 @@
 #define CONN_CLOSE_MS	1000
 #define MS_PER_SEC	1000
 #define NS_PER_MS	1000000
+#define DECIMAL		10
 /* What a keepalive asks for, as OpenSSH's do. */
 #define CONN_KEEPALIVE	"keepalive@openssh.com"
 #define CONN_KEEPALIVE_MAX \
 	(1 + BUF_U32_LEN + sizeof(CONN_KEEPALIVE) + 1)
+/* Hosts that are sockets on this machine, as systemd-ssh-proxy has them. */
+#define UNIX_PREFIX	"unix/"
+#define VSOCK_PREFIX	"vsock/"
 /* Bytes taken from the transport at a time. */
 #define CONN_READ_MAX	16384
 /* Our DISCONNECT: message number, reason and two empty strings. */
@@ -281,19 +288,80 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 	return err;
 }
 
+static bool has_prefix(const char *s, const char *prefix)
+{
+	return !strncmp(s, prefix, strlen(prefix));
+}
+
+/* The virtual machine @s names: decimal digits, of a number that fits. */
+static int vsock_cid(const char *s, unsigned int *cid)
+{
+	unsigned long v;
+	char *end;
+
+	errno = 0;
+	v = strtoul(s, &end, DECIMAL);
+
+	if (!isdigit((unsigned char)s[0]) || *end || errno || v > UINT32_MAX)
+		return -EINVAL;
+
+	*cid = v;
+
+	return 0;
+}
+
+/* No host has such a name; nothing is left for conn_explain() to say. */
+static int bad_name(struct conn *c, const char *why)
+{
+	log_err("%s: %s", c->cfg->host_name, why);
+	c->name[0] = '\0';
+
+	return -EINVAL;
+}
+
+/* A transport to the host itself, whatever kind of address it has. */
+static int direct_transport(struct conn *c)
+{
+	int timeout_ms = c->cfg->connect_timeout * MS_PER_SEC;
+	const char *host = c->cfg->host_name;
+	char port[CONFIG_PORT_SIZE];
+	unsigned int cid;
+
+	/* The path starts with the / of the prefix. */
+	if (has_prefix(host, UNIX_PREFIX))
+		return transport_unix_new(&c->t, strchr(host, '/'),
+					  timeout_ms);
+
+	if (has_prefix(host, VSOCK_PREFIX)) {
+		if (vsock_cid(host + strlen(VSOCK_PREFIX), &cid))
+			return bad_name(c, "a virtual machine is " VSOCK_PREFIX
+					" and its number");
+
+		return transport_vsock_new(&c->t, cid, c->cfg->port,
+					   timeout_ms);
+	}
+
+	/* Not for the network, where no name has one. */
+	if (strchr(host, '/'))
+		return bad_name(c, "a host with a / in it is " UNIX_PREFIX
+				" and a path or " VSOCK_PREFIX " and a number; "
+				"others, such as machine/, need a ProxyCommand "
+				"(systemd-ssh-proxy)");
+
+	snprintf(port, sizeof(port), "%u", c->cfg->port);
+
+	return transport_tcp_new(&c->t, host, port, timeout_ms);
+}
+
 static int start_transport(struct conn *c)
 {
 	const struct config *cfg = c->cfg;
-	char port[CONFIG_PORT_SIZE];
 	int err;
 
-	if (cfg->proxy_command) {
+	if (cfg->proxy_command)
 		err = transport_command_new(&c->t, cfg->proxy_command);
-	} else {
-		snprintf(port, sizeof(port), "%u", cfg->port);
-		err = transport_tcp_new(&c->t, cfg->host_name, port,
-					cfg->connect_timeout * MS_PER_SEC);
-	}
+	else
+		err = direct_transport(c);
 
 	if (!err)
 		err = transport_connect(c->t);
