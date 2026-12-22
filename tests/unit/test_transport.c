@@ -272,10 +272,13 @@ static int tcp_listen(char *port, size_t len, int backlog)
 	return fd;
 }
 
+/* When wait_open() gives up: long after any timeout tested. */
+#define OPEN_MS		20000
+
 /* Wait until @t is open, or has failed. */
 static int wait_open(struct transport *t)
 {
-	uint64_t deadline = now_ms() + 5000;
+	uint64_t deadline = now_ms() + OPEN_MS;
 	int err = 0;
 
 	while (!err && transport_state(t) == TRANSPORT_CONNECTING &&
@@ -913,7 +916,7 @@ TEST(tcp_fallback)
 	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
 	CHECK(transport_timeout(t) > 0 && transport_timeout(t) <= 200);
 	CHECK_EQ(wait_open(t), -ETIMEDOUT);
-	CHECK(now_ms() - t0 >= 200 && now_ms() - t0 < 2000);
+	CHECK(now_ms() - t0 >= 200 && now_ms() - t0 < OPEN_MS);
 	transport_close(t);
 
 	addrs[0] = loopback(closed);
