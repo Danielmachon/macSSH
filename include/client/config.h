@@ -173,6 +173,12 @@ int config_error(struct config *c, const char *fmt, ...)
 	__attribute__((format(printf, 2, 3)));
 
 /*
+ * The same for the machine's file, which need not exist. As with
+ * OpenSSH 10.7p2, the names on its Include lines cannot begin with ~.
+ */
+int config_read_system(struct config *c, const char *path);
+
+/*
  * Fill in what was not set: HostName is the host given, Port 22, User
  * the login name, the known_hosts files OpenSSH reads,
  * StrictHostKeyChecking ask, IdentityFile CONFIG_DEFAULT_IDENTITY,

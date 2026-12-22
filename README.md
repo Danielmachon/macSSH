@@ -48,6 +48,7 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 - TCP to each address of a host in turn, IPv4 and IPv6
 - ProxyCommand
 - A configuration file in `ssh_config` syntax, with Host, Match and Include
+- One for every user of the machine, `/etc/macssh/config`
 - Tokens such as %h and %C, and ${VARIABLE}, where OpenSSH has them
 - `-G` prints the configuration for a host, as `ssh -G` does
 - One line on stderr for each connection says what protected it
@@ -116,8 +117,9 @@ OpenSSH. A new host is asked about on the terminal; `--probe` prints a
 host's key line without asking or writing anything. Each connection
 says on stderr what protected it, in one line (`-q` hides it).
 
-The configuration is `~/.config/macssh/config` (or `-F file`), in
-`ssh_config` syntax. Keywords that choose algorithms are refused.
+The configuration is `~/.config/macssh/config` and then
+`/etc/macssh/config`, or only the file that `-F` names, in `ssh_config`
+syntax. Keywords that choose algorithms are refused.
 
 The exit status is the remote command's; otherwise 1 when a server is
 refused before login, by what it offers or by its host key, and 255

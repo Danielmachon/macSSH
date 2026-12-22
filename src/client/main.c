@@ -46,6 +46,10 @@
 /* The configuration, under $XDG_CONFIG_HOME or else ~/.config. */
 #define CONFIG_HOME	".config"
 #define CONFIG_FILE	"macssh/config"
+/* For every user of the machine, read after theirs. test_cli has its own. */
+#ifndef SYSTEM_CONFIG
+#define SYSTEM_CONFIG	"/etc/macssh/config"
+#endif
 #define SSH_DIR		".ssh"
 /* What -x stands for. */
 #define NO_X11_OPT	"ForwardX11 no"
@@ -477,13 +481,16 @@ static int find_user(const char **home, const char **login)
 	return 0;
 }
 
-/* -F, else $XDG_CONFIG_HOME/macssh/config or ~/.config/macssh/config. */
+/*
+ * -F, else $XDG_CONFIG_HOME/macssh/config or ~/.config/macssh/config, and
+ * then the machine's, for what the user's leaves unset.
+ */
 static int read_config(struct config *cfg, const struct args *a,
 		       const char *home)
 {
 	const char *xdg = getenv("XDG_CONFIG_HOME");
 	char path[PATH_MAX];
-	int n;
+	int err, n;
 
 	if (a->config && !strcmp(a->config, "none"))
 		return 0;
@@ -501,7 +508,11 @@ static int read_config(struct config *cfg, const struct args *a,
 	if (n < 0 || (size_t)n >= sizeof(path))
 		return -ENAMETOOLONG;
 
-	return config_read(cfg, path, false);
+	err = config_read(cfg, path, false);
+	if (err)
+		return err;
+
+	return config_read_system(cfg, SYSTEM_CONFIG);
 }
 
 static int setup(struct config *cfg, const struct args *a, const char *home,

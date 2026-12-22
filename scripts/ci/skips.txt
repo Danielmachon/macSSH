@@ -5,7 +5,6 @@
 # namespace. The other jobs run these tests.
 make cross|no namespaces here:
 make cross|no network namespace or ip here
-make cross|no mount namespace here:
 make cross|so -y is not tested
 # The container of make cross has no vsock loopback.
 make cross|no vsock loopback:

@@ -10,6 +10,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
@@ -49,7 +50,11 @@
 #define PATH_SIZE	(TEST_DIR_MAX + 64)
 #define OUT_MAX		16384
 
-static char macssh_path[4096], peer_path[4096];
+/* Where tests/macssh looks for the machine's file: TEST_CONFIG. */
+#define ETC		"etc"
+#define ETC_MACSSH	ETC "/macssh"
+
+static char ours[PATH_MAX], installed[PATH_MAX], peer_path[4096];
 static char dir[TEST_DIR_MAX], known[PATH_SIZE], xdg[PATH_SIZE];
 static char proxy[8192], proxy_no_strict[8192], proxy_closes[8192];
 static char proxy_sig_flip[8192], proxy_user[8192], proxy_utf8[8192];
@@ -66,6 +71,10 @@ static const char *extra_env;
 /* Run without HOME, or with this one; with stdout on /dev/full. */
 static bool no_home, full_stdout;
 static const char *home_env;
+/* The directory to run in, if not the one we are in. */
+static const char *run_in;
+/* The macssh to run: the one built for this test, or the installed one. */
+static char *macssh_path = ours;
 
 struct result {
 	int status;	/* the exit status, or -1 */
@@ -133,6 +142,10 @@ static void run(struct result *res, const char *const *args)
 		dup2(full_stdout ? open("/dev/full", O_WRONLY) : fileno(out),
 		     STDOUT_FILENO);
 		dup2(fileno(err), STDERR_FILENO);
+
+		if (run_in && chdir(run_in))
+			_exit(EXIT_FAILURE);
+
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
@@ -828,6 +841,114 @@ TEST(changed)
 	CHECK(!r.out[0]);
 }
 
+/* Put @text into the machine's file @name, for macssh run in @dir. */
+static void put_etc(const char *name, const char *text)
+{
+	char path[2 * PATH_SIZE];
+
+	snprintf(path, sizeof(path), "%s/" ETC_MACSSH "/%s", dir, name);
+	put_file(path, text);
+}
+
+/* The machine's file is refused, for @why, unless -F leaves it out. */
+static void check_etc_refused(const char *why)
+{
+	struct result r;
+
+	MACSSH(&r, "-G", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, why);
+	CHECK(!r.out[0]);
+	MACSSH(&r, "-G", "-F", "none", "h");
+	CHECK_EQ(r.status, 0);
+}
+
+/* The machine's file: after the user's, and not with -F. */
+TEST(system_config)
+{
+	char path[PATH_SIZE], etc[2 * PATH_SIZE];
+	struct result r;
+
+	snprintf(etc, sizeof(etc), "%s/" ETC, dir);
+	CHECK_EQ(mkdir(etc, 0700), 0);
+	snprintf(etc, sizeof(etc), "%s/" ETC_MACSSH, dir);
+	CHECK_EQ(mkdir(etc, 0700), 0);
+	snprintf(etc, sizeof(etc), "%s/" ETC_MACSSH "/config", dir);
+	snprintf(path, sizeof(path), "%s/.config/macssh/config", dir);
+	put_file(path, "Host h\nPort 5\nIdentityFile ~/a\n");
+	put_etc("config", "Port 6\nUser all\nInclude more\nHost x\nUser x\n");
+	put_etc("more", "ConnectTimeout 3\nIdentityFile ~/b\n");
+	run_in = dir;
+
+	MACSSH(&r, "-G", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nport 5\n");
+	has(r.out, "\nuser all\n");
+	has(r.out, "\nconnecttimeout 3\n");
+	has(r.out, "\nidentityfile ~/a\nidentityfile ~/b\n");
+
+	MACSSH(&r, "-G", "-F", path, "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nport 5\n");
+	CHECK(!strstr(r.out, "\nuser all\n"));
+	MACSSH(&r, "-G", "-F", "none", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nport 22\n");
+	CHECK(!strstr(r.out, "\nuser all\n"));
+
+	/* Its Match lines see what the user's file has set. */
+	put_file(path, "Host h\nTag site\nPort 5\n");
+	put_etc("config", "Match tagged site user me\nConnectTimeout 4\n"
+		"Match tagged other\nConnectTimeout 5\n"
+		"Match all\nUser all\nConnectTimeout 6\n");
+	MACSSH(&r, "-G", "-l", "me", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nconnecttimeout 4\n");
+	MACSSH(&r, "-G", "-l", "me", "-P", "other", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nconnecttimeout 5\n");
+	MACSSH(&r, "-G", "x");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nuser all\n");
+	has(r.out, "\nconnecttimeout 6\n");
+
+	/* Without one of the user's. */
+	CHECK_EQ(unlink(path), 0);
+	put_etc("config", "Port 6\n");
+	MACSSH(&r, "-G", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nport 6\n");
+
+	/* With a mistake, and for others to write or not for us to read. */
+	put_etc("config", "Port 6\n\nFoo\n");
+	check_etc_refused(ETC_MACSSH "/config:3: unknown keyword Foo");
+	put_etc("config", "Include ~/x\n");
+	check_etc_refused(ETC_MACSSH
+			  "/config:1: Include: in the file for every "
+			  "user a name cannot begin with ~");
+	put_etc("config", "Port 6\n");
+	CHECK_EQ(chmod(etc, 0664), 0);
+	check_etc_refused(ETC_MACSSH "/config: bad owner or permissions");
+	CHECK_EQ(chmod(etc, 0), 0);
+
+	if (geteuid())
+		check_etc_refused(ETC_MACSSH "/config: cannot open: ");
+
+	CHECK_EQ(unlink(etc), 0);
+	run_in = NULL;
+}
+
+/* The macssh that is installed has the machine's own file. */
+TEST(system_path)
+{
+	struct result r;
+
+	macssh_path = installed;
+	MACSSH(&r, "-v", "-G", "h");
+	has(r.err, " /etc/macssh/config");
+	macssh_path = ours;
+}
+
 /*
  * A HOME that is relative, or not ours, is not taken: the password
  * file's is. Seen in the file a failed write names, under a directory
@@ -951,10 +1072,12 @@ int main(int argc, char **argv)
 
 	(void)argc;
 
-	/* The peer is built next to this test, macssh one level up. */
+	/* The peer and a macssh for us are built next to this test. */
 	snprintf(peer_path, sizeof(peer_path), "%.*smacssh-peer", n, argv[0]);
-	snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh", n,
-		 argv[0]);
+	snprintf(path, sizeof(path), "%.*smacssh", n, argv[0]);
+	CHECK(realpath(path, ours));
+	snprintf(path, sizeof(path), "%.*s../macssh", n, argv[0]);
+	CHECK(realpath(path, installed));
 	signal(SIGPIPE, SIG_IGN);
 	test_tmpdir(dir, sizeof(dir), "test_cli");
 
@@ -1014,6 +1137,8 @@ int main(int argc, char **argv)
 	RUN(user);
 	RUN(levels);
 	RUN(home);
+	RUN(system_config);
+	RUN(system_path);
 	crypto_exit();
 
 	return test_result();

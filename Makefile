@@ -93,6 +93,10 @@ TLIB_OBJS	:= $(TLIB_SRCS:%.c=$(O)/%.o)
 INTEROPS	:= $(INTEROP_SRCS:tests/interop/%.c=$(O)/interop/%)
 # The scripted peer, which tests run next to themselves.
 PEER		:= $(O)/tests/macssh-peer
+# macssh for test_cli, with a file for every user of the machine that the
+# test can write: below the directory it runs in.
+TEST_CLIENT	:= $(O)/tests/macssh
+TEST_CONFIG	:= etc/macssh/config
 
 LIB := $(O)/libmacssh.a
 CLIENT_LIB := $(O)/libclient.a
@@ -132,7 +136,17 @@ $(PEER): $(PEER_OBJS) $(LIB)
 	@mkdir -p $(@D)
 	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-check: all $(PEER) $(TESTS)
+$(O)/tests/main.o: src/client/main.c
+	$(call quiet,CC,$@)
+	@mkdir -p $(@D)
+	$(Q)$(CC) $(CPPFLAGS) -DSYSTEM_CONFIG='"$(TEST_CONFIG)"' $(CFLAGS) \
+		-c -o $@ $<
+
+$(TEST_CLIENT): $(O)/tests/main.o $(CLIENT_LIB) $(LIB)
+	$(call quiet,LD,$@)
+	$(Q)$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+check: all $(PEER) $(TEST_CLIENT) $(TESTS)
 	@fail=0; for t in $(TESTS); do \
 		if $$t; then printf '  %-7s %s\n' PASS $$t; \
 		else printf '  %-7s %s\n' FAIL $$t; fail=1; fi; \
@@ -224,6 +238,7 @@ clean:
 	$(Q)rm -rf build build-san build-ct
 
 -include $(LIB_OBJS:.o=.d) $(CLIENT_OBJS:.o=.d) $(PEER_OBJS:.o=.d) \
+	 $(O)/tests/main.d \
 	 $(TLIB_OBJS:.o=.d) $(INTEROP_SRCS:%.c=$(O)/%.d) \
 	 $(CT_SRCS:%.c=$(O)/%.d) \
 	 $(TEST_SRCS:tests/unit/%.c=$(O)/tests/unit/%.d)

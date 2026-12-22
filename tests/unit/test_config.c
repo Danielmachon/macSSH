@@ -1734,6 +1734,28 @@ TEST(include)
 
 	alarm(0);
 
+	/* The machine's: names from its directory, and none in a home. */
+	config_init(&c);
+	CHECK_EQ(config_target(&c, "h", NULL, odd, "u"), 0);
+	snprintf(path, sizeof(path), "%s/nonexistent", dir);
+	CHECK_EQ(config_read_system(&c, path), 0);
+	snprintf(path, sizeof(path), "%s",
+		 put("system", "Include inc.d/2 inc.d/home\n", 0600));
+	put("inc.d/home", "Include ~/y\n", 0600);
+	CHECK_EQ(config_read_system(&c, path), -EINVAL);
+	CHECK_EQ(c.port, 2);
+	CHECK(strstr(c.err, "/inc.d/home:1: Include: in the file for every "
+			    "user a name cannot begin with ~"));
+	config_free(&c);
+
+	/* But by a token, for the home directory of each user. */
+	config_init(&c);
+	CHECK_EQ(config_target(&c, "h", NULL, dir, "u"), 0);
+	put("system", "Include %d/inc.d/2\n", 0600);
+	CHECK_EQ(config_read_system(&c, path), 0);
+	CHECK_EQ(c.port, 2);
+	config_free(&c);
+
 	/* 16 deep, as OpenSSH; and not from -o. */
 	for (int i = 0; i <= CONFIG_DEPTH_MAX; i++) {
 		char name[16];

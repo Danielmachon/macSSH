@@ -94,12 +94,13 @@ cd "$top"
 tests=$(ls tests/unit/test_*.c | sed "s|tests/unit/\(.*\)\.c|$out/tests/\1|")
 interops=$(ls tests/interop/interop_*.c |
 	   sed "s|tests/interop/\(.*\)\.c|$out/interop/\1|")
-rm -f "$out/macssh" "$out/tests/macssh-peer"
+progs="$out/macssh $out/tests/macssh $out/tests/macssh-peer"
+rm -f $progs
 make -j"$(nproc)" O="$out" CC="$cc" AR="$ar" CPPFLAGS="-I$ssl/include" \
-	LDFLAGS="-L$ssl" all "$out/tests/macssh-peer" $tests $interops \
+	LDFLAGS="-L$ssl" $progs $tests $interops \
 	>"$dir/build-$triplet.log" 2>&1 ||
 	{ tail -20 "$dir/build-$triplet.log"; exit 1; }
-for prog in "$out/macssh" "$out/tests/macssh-peer"; do
+for prog in $progs; do
 	mv "$prog" "$prog.bin"
 	{
 		echo '#!/bin/sh'

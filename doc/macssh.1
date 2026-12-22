@@ -190,6 +190,19 @@ or else
 It is not
 .IR ~/.ssh/config ,
 whose keywords macssh would mostly have to refuse.
+Without
+.B \-F
+the machine's
+.I /etc/macssh/config
+is read too, after the user's.
+So where both set a keyword the user's value counts, but
+.B IdentityFile
+takes the files of both.
+Every user must be able to read the machine's file.
+It must belong to root and not be writable by its group or others.
+If it is there and this is not so, macssh does not connect;
+.B \-F
+leaves it out.
 The syntax is that of
 .BR ssh_config (5):
 .B Host
@@ -224,6 +237,11 @@ or that of
 .BR \-F 's
 file, where OpenSSH takes it from
 .IR ~/.ssh .
+In
+.I /etc/macssh/config
+a name cannot begin with ~, but
+.B %d
+stands for the home directory of the user.
 In a
 .B Host
 or
@@ -365,6 +383,7 @@ for none.
 .BI GlobalKnownHostsFile " file ..."
 Default
 .IR "/etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2" .
+A relative name is looked for in the directory that macssh runs in.
 .TP
 .BR StrictHostKeyChecking " ask | yes | accept-new"
 What to do with a host whose key is not known:
@@ -668,6 +687,9 @@ remote command ended by a signal.
 .TP
 .I ~/.config/macssh/config
 The configuration.
+.TP
+.I /etc/macssh/config
+The configuration for every user of the machine.
 .TP
 .I ~/.ssh/known_hosts
 Host keys, shared with OpenSSH, which reads macssh's lines from 10.6.
