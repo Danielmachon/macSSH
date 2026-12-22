@@ -117,7 +117,9 @@ struct tcp_opts {
 /*
  * TCP transport to @host and @port, a name or number each. Connecting
  * resolves the name, which blocks, then tries each address in turn, as
- * @opts says.
+ * @opts says. -ENOENT is a name with no address, and -EAGAIN one that
+ * cannot be looked up for now: transport_desc() says why. For other
+ * errors it names the address tried last.
  */
 int transport_tcp_new(struct transport **t, const char *host,
 		      const char *port, const struct tcp_opts *opts);

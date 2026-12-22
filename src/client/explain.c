@@ -222,6 +222,20 @@ static void say_disconnect(const struct conn *c)
 			"before the keys)");
 }
 
+/*
+ * A failure of the connection itself. One that never got to send
+ * anything says which address it was, or why the name has none.
+ */
+static void say_failed(const struct conn *c, int err)
+{
+	if (!c->t || c->out_bytes)
+		log_err("%s: %s", c->name, strerror(-err));
+	else if (err == -ENOENT || err == -EAGAIN)
+		log_err("%s", transport_desc(c->t));
+	else
+		log_err("%s: %s", transport_desc(c->t), strerror(-err));
+}
+
 void conn_explain(const struct conn *c, int err)
 {
 	/* conn_open() said why it could not name the host. */
@@ -274,7 +288,7 @@ void conn_explain(const struct conn *c, int err)
 			c->v.done ? "" : " before identifying itself");
 		break;
 	default:
-		log_err("%s: %s", c->name, strerror(-err));
+		say_failed(c, err);
 		break;
 	}
 }

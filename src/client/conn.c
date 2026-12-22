@@ -355,6 +355,8 @@ static int write_out(struct conn *c)
 	if (n < 0)
 		return n;
 
+	c->out_bytes += n;
+
 	return packet_out_done(&c->p, n);
 }
 

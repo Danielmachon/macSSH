@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -509,6 +510,40 @@ TEST(outcomes)
 	has(r.err, "added");
 }
 
+/* A connection that never was: which address, or why there is none. */
+TEST(address)
+{
+	struct sockaddr_in sin = {
+		.sin_family = AF_INET,
+		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+	};
+	char port[16], text[128];
+	struct result r;
+	socklen_t len;
+	int fd;
+
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	len = sizeof(sin);
+
+	/* Bound, but nobody listens. */
+	CHECK_EQ(bind(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin, &len), 0);
+	snprintf(port, sizeof(port), "%u", ntohs(sin.sin_port));
+
+	MACSSH(&r, "-F", "none", "-p", port, "127.0.0.1");
+	CHECK_EQ(r.status, 255);
+	snprintf(text, sizeof(text), "error: 127.0.0.1 port %s (127.0.0.1): "
+		 "Connection refused\n", port);
+	has(r.err, text);
+
+	MACSSH(&r, "-F", "none", "-p", port, "-6", "127.0.0.1");
+	CHECK_EQ(r.status, 255);
+	snprintf(text, sizeof(text), "error: 127.0.0.1 port %s: ", port);
+	has(r.err, text);
+	CHECK(!strstr(r.err, "route"));
+	close(fd);
+}
+
 /*
  * The server's words as text in a UTF-8 locale, but for what could
  * reorder or end the line; in any other, escaped.
@@ -719,6 +754,7 @@ int main(int argc, char **argv)
 	RUN(dump);
 	RUN(probe);
 	RUN(outcomes);
+	RUN(address);
 	RUN(utf8);
 	RUN(changed);
 	RUN(user);

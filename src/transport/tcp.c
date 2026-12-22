@@ -131,8 +131,10 @@ static int gai_errno(int ret)
 		return -ENOMEM;
 	case EAI_SYSTEM:
 		return -errno;
+	case EAI_AGAIN:
+		return -EAGAIN;
 	default:
-		return -EHOSTUNREACH;
+		return -ENOENT;
 	}
 }
 
@@ -168,14 +170,15 @@ static int tcp_connect(struct transport *t)
 		.ai_socktype = SOCK_STREAM,
 	};
 	struct addrinfo *ai;
-	int ret;
+	int ret, err;
 
 	if (!tt->addrs) {
 		ret = getaddrinfo(tt->host, tt->port, &hints, &ai);
 		if (ret) {
+			err = gai_errno(ret);
 			snprintf(t->desc, sizeof(t->desc), "%s port %s: %s",
 				 tt->host, tt->port, gai_strerror(ret));
-			return gai_errno(ret);
+			return err;
 		}
 
 		ret = tcp_take_addrs(tt, ai);

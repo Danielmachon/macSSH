@@ -69,6 +69,7 @@ struct conn {
 	bool disconnected, disconnect_keyed;
 	uint32_t disconnect_code;
 	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
+	uint64_t out_bytes;		/* sent so far */
 	uint64_t deadline;		/* in ms, 0 for none */
 	bool late;			/* ConnectTimeout ran out */
 	/* ServerAliveInterval: when the next keepalive is due, in ms. */

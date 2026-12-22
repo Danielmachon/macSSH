@@ -834,7 +834,7 @@ TEST(tcp_transport)
 
 	/* An unknown service is found out without asking the network. */
 	CHECK_EQ(tcp_try("127.0.0.1", "no-such-service-x", &opts, &t),
-		 -EHOSTUNREACH);
+		 -ENOENT);
 	CHECK(strstr(transport_desc(t), "no-such-service-x: "));
 	transport_close(t);
 
@@ -874,8 +874,7 @@ TEST(tcp_family)
 
 	for (size_t i = 0; i < ARRAY_SIZE(other); i++) {
 		opts.family = other[i].family;
-		CHECK_EQ(tcp_try(other[i].host, port, &opts, &t),
-			 -EHOSTUNREACH);
+		CHECK_EQ(tcp_try(other[i].host, port, &opts, &t), -ENOENT);
 		CHECK(strstr(transport_desc(t), other[i].host));
 		CHECK(!strstr(transport_desc(t), "("));
 		transport_close(t);
