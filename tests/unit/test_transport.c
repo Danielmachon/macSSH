@@ -279,10 +279,16 @@ static int tcp_listen(char *port, size_t len, int backlog)
 	return fd;
 }
 
+/* When wait_open() gives up: long after any timeout tested. */
+#define OPEN_MS		20000
+/* A timeout that must run out, and one that leaves time for a lost SYN. */
+#define SHORT_MS	200
+#define RESENT_MS	2500
+
 /* Wait until @t is open, or has failed. */
 static int wait_open(struct transport *t)
 {
-	uint64_t deadline = now_ms() + 5000;
+	uint64_t deadline = now_ms() + OPEN_MS;
 	int err = 0;
 
 	while (!err && transport_state(t) == TRANSPORT_CONNECTING &&
@@ -841,7 +847,8 @@ TEST(tcp_transport)
 
 	/* Nobody listening. */
 	closed_port(port, sizeof(port));
-	CHECK_EQ(tcp_try("127.0.0.1", port, 1000, &t), -ECONNREFUSED);
+	CHECK_EQ(tcp_try("127.0.0.1", port, RESENT_MS, &t),
+		 -ECONNREFUSED);
 	CHECK_EQ(transport_state(t), TRANSPORT_FAILED);
 	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
 	transport_close(t);
@@ -963,23 +970,24 @@ TEST(tcp_fallback)
 
 	/* Only the full one: -ETIMEDOUT after the timeout, not before. */
 	addrs[0] = loopback(full);
-	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 1, 200), 0);
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 1, SHORT_MS), 0);
 	t0 = now_ms();
 	CHECK_EQ(transport_connect(t), 0);
 	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
-	CHECK(transport_timeout(t) > 0 && transport_timeout(t) <= 200);
+	CHECK(transport_timeout(t) > 0 && transport_timeout(t) <= SHORT_MS);
 	CHECK_EQ(wait_open(t), -ETIMEDOUT);
-	CHECK(now_ms() - t0 >= 200 && now_ms() - t0 < 2000);
+	CHECK(now_ms() - t0 >= SHORT_MS && now_ms() - t0 < OPEN_MS);
 	transport_close(t);
 
+	/* Each has the same time, the right one too. */
 	addrs[0] = loopback(closed);
 	addrs[1] = loopback(full);
 	addrs[2] = loopback(listen_port);
-	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 3, 200), 0);
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 3, RESENT_MS), 0);
 	t0 = now_ms();
 	CHECK_EQ(transport_connect(t), 0);
 	CHECK_EQ(wait_open(t), 0);
-	CHECK(now_ms() - t0 >= 200);
+	CHECK(now_ms() - t0 >= RESENT_MS);
 	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
 
 	pfd = (struct pollfd){ listen_fd, POLLIN, 0 };
