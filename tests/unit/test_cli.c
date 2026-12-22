@@ -544,6 +544,7 @@ TEST(outcomes)
 	MACSSH(&r, "-F", "none", "-o", proxy, "testhost");
 	CHECK_EQ(r.status, 1);
 	has(r.err, "no terminal to ask on");
+	has(r.err, "macssh --probe -p 22 testhost ");
 	MACSSH(&r, "-F", "none", "-o", proxy, "-o",
 	       "StrictHostKeyChecking yes", "--probe", "testhost");
 	CHECK_EQ(r.status, 0);

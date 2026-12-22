@@ -560,6 +560,7 @@ static int run(const struct args *a)
 	}
 
 	o.ssh_dir = ssh_dir;
+	o.host = a->host;
 
 	if (setup(&cfg, a, home, login))
 		goto out;

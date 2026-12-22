@@ -286,10 +286,12 @@ static int new_host(struct conn *c, const char *fp)
 	}
 
 	say_known_otherwise(c);
+
+	/* Always with the port: 22 may be from -p, against a Host block's. */
 	log_err("%s: the host key %s is not known and there is no terminal "
-		"to ask on; macssh --probe %s shows the line to add to "
+		"to ask on; macssh --probe -p %u %s shows the line to add to "
 		"known_hosts once the key is checked", c->name, fp,
-		c->cfg->host_name);
+		c->cfg->port, c->opts.host);
 
 	return refuse(c);
 }
