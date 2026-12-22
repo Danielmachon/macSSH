@@ -9,6 +9,7 @@
 #include "core/ssh.h"
 #include "util/log.h"
 #include "util/mem.h"
+#include "util/spawn.h"
 
 /* The names of the post-quantum method OpenSSH 8.5 to 9.8 has. */
 #define SNTRUP_OPENSSH	"sntrup761x25519-sha512@openssh.com"
@@ -227,6 +228,12 @@ void conn_explain(const struct conn *c, int err)
 	/* conn_open() said why it could not name the host. */
 	if (!c->name[0] || said_by_kex(c))
 		return;
+
+	if (c->no_shell) {
+		log_err("ProxyCommand: cannot run %s: %s", user_shell(),
+			strerror(-err));
+		return;
+	}
 
 	if (c->disconnected) {
 		say_disconnect(c);

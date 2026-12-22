@@ -537,6 +537,35 @@ TEST(outcomes)
 	has(r.err, "added");
 }
 
+/* ProxyCommand is run by $SHELL, or not at all. */
+TEST(proxy_shell)
+{
+	char path[2 * PATH_SIZE], var[3 * PATH_SIZE];
+	struct result r;
+
+	snprintf(path, sizeof(path), "%s/shell", dir);
+	snprintf(var, sizeof(var), "SHELL=%s", path);
+	extra_env = var;
+	MACSSH(&r, "-F", "none", "-o", "ProxyCommand=true", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "ProxyCommand: cannot run ");
+	has(r.err, "/shell: No such file or directory\n");
+	CHECK(!strstr(r.err, "h: No such file"));
+	put_file(path, "#!/bin/sh\necho \"mine: $*\" >&2\n");
+	CHECK_EQ(chmod(path, 0700), 0);
+	MACSSH(&r, "-F", "none", "-o", "ProxyCommand=true", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "mine: -c exec true\n");
+	unlink(path);
+
+	/* An address TCP never connects to: not the shell's fault. */
+	MACSSH(&r, "-F", "none", "255.255.255.255");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "255.255.255.255: Network is unreachable\n");
+	CHECK(!strstr(r.err, "ProxyCommand"));
+	extra_env = NULL;
+}
+
 /* PreConnectCommand comes before the connection, which needs it. */
 TEST(pre_connect)
 {
@@ -807,6 +836,7 @@ int main(int argc, char **argv)
 	RUN(openssl_config);
 	RUN(probe);
 	RUN(outcomes);
+	RUN(proxy_shell);
 	RUN(pre_connect);
 	RUN(utf8);
 	RUN(changed);

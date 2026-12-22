@@ -20,9 +20,16 @@ static const int default_signals[] = {
 	SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD,
 };
 
-int spawn_shell(const char *shell, const char *command, int in, int out,
-		pid_t *pid)
+const char *user_shell(void)
 {
+	const char *shell = getenv("SHELL");
+
+	return shell && *shell ? shell : DEFAULT_SHELL;
+}
+
+int spawn_shell(const char *command, int in, int out, pid_t *pid)
+{
+	const char *shell = user_shell();
 	posix_spawn_file_actions_t fa;
 	sigset_t none, defaults;
 	posix_spawnattr_t attr;
@@ -74,19 +81,12 @@ int spawn_shell(const char *shell, const char *command, int in, int out,
 	return -err;
 }
 
-const char *user_shell(void)
-{
-	const char *shell = getenv("SHELL");
-
-	return shell && *shell ? shell : DEFAULT_SHELL;
-}
-
 int run_user_shell(const char *command, int in, int out, int *status)
 {
 	pid_t pid;
 	int err;
 
-	err = spawn_shell(user_shell(), command, in, out, &pid);
+	err = spawn_shell(command, in, out, &pid);
 	if (err)
 		return err;
 

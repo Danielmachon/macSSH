@@ -769,8 +769,9 @@ TEST(session)
 /* LocalCommand runs before the session, which does not depend on it. */
 TEST(local_command)
 {
-	char log[PATH_SIZE], in[PATH_SIZE];
+	char log[PATH_SIZE], in[PATH_SIZE], path[PATH_SIZE + 16];
 	static char known_line[OUT_MAX];
+	char shell[2 * PATH_SIZE];
 	struct result r;
 	FILE *f;
 
@@ -812,15 +813,25 @@ TEST(local_command)
 	CHECK_EQ(r.status, 255);
 	CHECK(!r.out[0]);
 
-	/* It is said if there is no shell for it. */
-	envp[2] = (char *)"SHELL=/nonexistent/sh";
+	/* It is said if its shell is gone, once the ProxyCommand has it. */
+	snprintf(path, sizeof(path), "%s/shell-once", run_dir);
+	f = fopen(path, "w");
+	CHECK(f && fputs("#!/bin/sh\nrm $0; exec /bin/sh \"$@\"\n", f) >= 0);
+
+	if (f)
+		fclose(f);
+
+	CHECK_EQ(chmod(path, 0700), 0);
+	snprintf(shell, sizeof(shell), "SHELL=%s", path);
+	envp[2] = shell;
 	MACSSH(&r, "-o", proxy("local-shell", NULL, log), "-o", identity, "-o",
 	       "PermitLocalCommand=yes", "-o", "LocalCommand=echo local", HOST,
 	       "echo remote");
 	envp[2] = NULL;
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "remote\n"));
-	has(r.err, "LocalCommand: cannot run /nonexistent/sh: ");
+	has(r.err, "LocalCommand: cannot run ");
+	has(r.err, "/shell-once: No such file or directory\n");
 }
 
 /*
