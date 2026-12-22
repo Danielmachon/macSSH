@@ -311,6 +311,7 @@ static int start_transport(struct conn *c)
 int conn_open(struct conn *c, const struct config *cfg,
 	      const struct conn_opts *opts)
 {
+	const char *alias;
 	int err;
 
 	memset(c, 0, sizeof(*c));
@@ -320,9 +321,12 @@ int conn_open(struct conn *c, const struct config *cfg,
 	packet_init(&c->p);
 	kex_setup(&c->k, &c->p, &c->v, check_host_key, c);
 	buf_init(&c->kexinit, PACKET_LEN_MAX);
-	err = kh_name(c->name, cfg->host_name, cfg->port);
+	alias = cfg->host_key_alias;
+	err = alias ? kh_alias(c->name, alias) :
+		      kh_name(c->name, cfg->host_name, cfg->port);
 	if (err) {
-		log_err("%s: not a host name macSSH can check", cfg->host_name);
+		log_err("%s: not a host name macSSH can check",
+			alias ? alias : cfg->host_name);
 		return err;
 	}
 

@@ -982,6 +982,14 @@ TEST(tokens)
 	CHECK(!strcmp(c.user_known_hosts.path[1], "/23"));
 	config_free(&c);
 
+	/* %k is the HostKeyAlias, once there is one. */
+	config_init(&c);
+	parse(&c, "Include %k/none\nHostKeyAlias Box\nHostKeyAlias two\n"
+		  "RemoteCommand %k %n\n", "Alias", 0, NULL);
+	CHECK_EQ(finish(&c, "Alias"), 0);
+	CHECK(!strcmp(c.remote_command, "box Alias"));
+	config_free(&c);
+
 	/* The user of the command line is no pattern. */
 	config_init(&c);
 	CHECK_EQ(config_target(&c, "h", "a%u", "/home/u", "u"), 0);
@@ -1386,6 +1394,7 @@ TEST(include)
 	put("inc.d/hosts", "Host h\nPort 7\nHost *\nUser all\n", 0600);
 	put("inc.d/h-22", "Port 5\n", 0600);
 	put("inc.d/real-9-me", "ConnectTimeout 9\n", 0600);
+	put("inc.d/REAL", "Port 7\n", 0600);
 	put("open", "Port 5\n", 0622);
 
 	/*
@@ -1440,6 +1449,10 @@ TEST(include)
 	CHECK_EQ(include(&c, "HostName real\nPort 9\nUser me\n"
 			     "Include \"${SUB}/%k-%p-%r\"\n"), 0);
 	CHECK_EQ(c.connect_timeout, 9);
+	config_free(&c);
+	CHECK_EQ(include(&c, "HostName no\nHostKeyAlias REAL\n"
+			     "Include inc.d/%k\n"), 0);
+	CHECK_EQ(c.port, 7);
 	config_free(&c);
 
 	/* An absolute name, and a directory that looks like a pattern. */

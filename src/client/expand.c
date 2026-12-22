@@ -25,8 +25,8 @@ int tokens_init(struct tokens *t, const struct config *c)
 	t->value['n'] = c->host;
 	t->value['u'] = c->login;
 
-	/* Until there are HostKeyAlias and ProxyJump. */
-	t->value['k'] = c->host;
+	/* Until there is a ProxyJump. */
+	t->value['k'] = c->host_key_alias ? c->host_key_alias : c->host;
 	t->value['j'] = "";
 
 	/* HostName's own %h. */
@@ -61,7 +61,8 @@ int tokens_now(struct tokens *t, struct config *c)
 	t->value['r'] = c->user ? c->user : c->login;
 
 	/* As OpenSSH: not the host as given, which it is in the end. */
-	t->value['k'] = t->value['h'];
+	if (!c->host_key_alias)
+		t->value['k'] = t->value['h'];
 
 	return 0;
 }

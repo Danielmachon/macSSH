@@ -301,10 +301,48 @@ TEST(port)
 	done(&r);
 }
 
+/* HostKeyAlias stands for the host and its port. */
+TEST(alias)
+{
+	static const char *const bad[] = { "HostKeyAlias a,b", NULL };
+	static const char *const with_port[] = {
+		"HostKeyAlias [tunnel3]:24", NULL
+	};
+	static const char *const opts[] = {
+		"Port 2222", "HostKeyAlias Tunnel3",
+		"StrictHostKeyChecking accept-new", NULL
+	};
+	struct run r;
+
+	put_known(line_for("[testhost]:2222", other), 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
+	CHECK(strstr(known_text(), line_for("tunnel3", pub)));
+	done(&r);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
+	done(&r);
+	put_known(line_for("tunnel3", other), 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("tunnel3: the host key has changed");
+	done(&r);
+	put_known(line_for("[tunnel3]:24", pub), 0600);
+	run(&r, KEXED, with_port, false);
+	CHECK_EQ(r.c.key, CONN_KEY_KNOWN);
+	done(&r);
+	run(&r, KEXED, bad, false);
+	CHECK_EQ(r.err, -EINVAL);
+	check_said("a,b: not a host name macSSH can check");
+	CHECK(!strstr(said, "Invalid argument"));
+	done(&r);
+}
+
 TEST(refused)
 {
-	static const char *const renamed[] = { "HostName real", NULL };
 	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
+	static const char *const renamed[] = { "HostName real", NULL };
 	static const char *const batch[] = { "BatchMode yes", NULL };
 	static const char *const accept_new[] = {
 		"StrictHostKeyChecking accept-new", NULL,
@@ -331,6 +369,7 @@ TEST(refused)
 	run(&r, KEXED, renamed, false);
 	CHECK_EQ(r.err, -EPERM);
 	check_said("no terminal to ask on");
+
 	/* By the name that the configuration goes by. */
 	check_said("macssh --probe testhost ");
 	done(&r);
@@ -1140,6 +1179,7 @@ int main(int argc, char **argv)
 	RUN(accept_new);
 	RUN(files);
 	RUN(port);
+	RUN(alias);
 	RUN(refused);
 	RUN(probe);
 	RUN(unreadable);

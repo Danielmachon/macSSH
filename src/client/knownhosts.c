@@ -242,6 +242,24 @@ int kh_name(char out[KH_NAME_MAX + 1], const char *host, unsigned int port)
 	return 0;
 }
 
+int kh_alias(char out[KH_NAME_MAX + 1], const char *alias)
+{
+	size_t len = strlen(alias);
+
+	if (len > KH_NAME_MAX)
+		return -EINVAL;
+
+	for (size_t i = 0; i <= len; i++)
+		out[i] = match_lower(alias[i]);
+
+	if (valid_name(out))
+		return 0;
+
+	out[0] = '\0';
+
+	return -EINVAL;
+}
+
 void kh_result_init(struct kh_result *r)
 {
 	memset(r, 0, sizeof(*r));

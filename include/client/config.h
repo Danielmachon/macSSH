@@ -90,6 +90,7 @@ struct config {
 	const char *host, *home, *login;
 	bool user_given;
 	char *host_name;
+	char *host_key_alias;		/* the name in known_hosts, if set */
 	unsigned int port;		/* 0 until set */
 	char *user;
 	bool user_from_option;		/* -o, not a file: it is checked */

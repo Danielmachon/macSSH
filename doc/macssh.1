@@ -240,6 +240,12 @@ asking.
 .B no
 is refused: macssh always checks host keys.
 .TP
+.BI HostKeyAlias " name"
+The name to look up and to add in known_hosts, in place of the host's
+name and port: for hosts reached through a tunnel, or for several
+servers behind one name.
+It may have the form [host]:port, too.
+.TP
 .BR HashKnownHosts " yes | no"
 Hash the host names it adds to known_hosts. Default no.
 .TP
@@ -377,7 +383,9 @@ The local user's number.
 The jump host; empty, as macssh has none yet.
 .TP
 .B %k
-The host as given on the command line.
+The
+.BR HostKeyAlias ,
+or without one the host as given on the command line.
 .TP
 .BR %L ", " %l
 This machine's name, without its domain and as it is.

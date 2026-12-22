@@ -69,6 +69,12 @@ enum kh_match kh_match_hosts(const char *hosts, size_t len,
  */
 int kh_name(char out[KH_NAME_MAX + 1], const char *host, unsigned int port);
 
+/*
+ * The same for a HostKeyAlias, which stands for the host and its port:
+ * a name alone, or "[host]:port" as it is.
+ */
+int kh_alias(char out[KH_NAME_MAX + 1], const char *alias);
+
 enum kh_status {
 	KH_NEW,		/* no ML-DSA key known for the host */
 	KH_CHANGED,	/* ML-DSA keys known, but not this one */

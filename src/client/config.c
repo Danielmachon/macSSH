@@ -221,6 +221,7 @@ static const struct keyword keywords[] = {
 	FIXED("HostbasedAcceptedAlgorithms", NULL),
 	FIXED("HostbasedKeyTypes", NULL),
 	FIXED("HostKeyAlgorithms", KEX_HOST_KEY_ALG),
+	STRING("HostKeyAlias", host_key_alias),
 	STRING("HostName", host_name),
 	SPECIAL("IdentityAgent", S_IDENTITY_AGENT),
 	SPECIAL("IdentityFile", S_IDENTITY_FILE),
@@ -1466,6 +1467,10 @@ int config_finish(struct config *c)
 
 	if (!err)
 		err = one_spelling(&c->host_name);
+
+	/* As OpenSSH: %k is in lower case, too. */
+	for (char *p = c->host_key_alias; p && *p; p++)
+		*p = match_lower(*p);
 
 	snprintf(t.port, sizeof(t.port), "%u", c->port);
 	t.value['h'] = c->host_name;
