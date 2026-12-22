@@ -47,6 +47,11 @@ static void set_deadline(struct conn *c)
 	c->deadline = secs > 0 ? now_ms() + (uint64_t)secs * MS_PER_SEC : 0;
 }
 
+bool conn_out_of_time(const struct conn *c)
+{
+	return !c->k.done && c->deadline && now_ms() >= c->deadline;
+}
+
 static int look_up(struct conn *c, const uint8_t *pub)
 {
 	/* The user's files, then the system's. */

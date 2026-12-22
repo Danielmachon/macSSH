@@ -89,6 +89,9 @@ struct conn {
 int conn_open(struct conn *c, const struct config *cfg,
 	      const struct conn_opts *opts);
 
+/* Whether ConnectTimeout has run out for the first key exchange. */
+bool conn_out_of_time(const struct conn *c);
+
 /*
  * Run until the first key exchange is done. Errors are those of the
  * layers, -ECONNRESET if the server closed or disconnected, and
