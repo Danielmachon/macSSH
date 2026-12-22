@@ -736,7 +736,8 @@ static int take_command(struct config *c, const struct keyword *k,
 {
 	char **field = string_field(c, k);
 
-	if (!l->argc || !*rest(l->raw))
+	/* Not by the words: what a # begins is part of the command. */
+	if (!*rest(l->raw))
 		return fail(c, l->w, "%s needs a command", k->name);
 
 	if (!*l->active)
@@ -851,7 +852,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		return err;
 	case S_PROXY_COMMAND:
-		if (!argc || !*rest(l->raw))
+		if (!*rest(l->raw))
 			return fail(c, w, "ProxyCommand needs a command");
 
 		if (!*l->active || c->proxy_command_set)

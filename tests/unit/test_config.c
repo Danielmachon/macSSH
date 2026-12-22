@@ -433,6 +433,11 @@ TEST(proxy_command)
 	config_free(&c);
 
 	config_init(&c);
+	parse(&c, "ProxyCommand = #42 x\n", "h", 0, NULL);
+	CHECK(!strcmp(c.proxy_command, "#42 x"));
+	config_free(&c);
+
+	config_init(&c);
 	parse(&c, "ProxyCommand nc %x\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), -EINVAL);
 	CHECK(strstr(c.err, "ProxyCommand: unknown token %x"));
@@ -858,6 +863,11 @@ TEST(remote_command)
 	parse(&c, "RemoteCommand none of it\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), 0);
 	CHECK(!strcmp(c.remote_command, "none of it"));
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "RemoteCommand #42\n", "h", 0, NULL);
+	CHECK(!strcmp(c.remote_command, "#42"));
 	config_free(&c);
 
 	config_init(&c);
