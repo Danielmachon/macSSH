@@ -80,6 +80,44 @@ static size_t slurp(int fd, char *buf, size_t size)
 	return n;
 }
 
+/* "SSH-2.0-OpenSSH_10.6 x", as the server's identification line. */
+#define OPENSSH_HEX	"5353482d322e302d4f70656e5353485f31302e362078"
+/* no-more-sessions@openssh.com, wanting no reply. */
+#define NO_MORE_HEX	"0000001c 6e6f2d6d6f72652d73657373696f6e73" \
+			"406f70656e7373682e636f6d 00"
+
+/*
+ * An OpenSSH server is told that no more sessions will come, and only
+ * after the open of ours has come to it: an open that waits for a key
+ * exchange goes later than a global request would.
+ */
+TEST(no_more_sessions)
+{
+	int null = open("/dev/null", O_RDWR);
+	struct session_opts o = {
+		.command = "cmd", .in = null, .out = null, .err = null,
+	};
+	struct run r;
+
+	CHECK_EQ(start(&r, "version " OPENSSH_HEX "\nexpect-version\nkex\n"
+		"kex\n"
+		CONFIRM
+		"expect 80 " NO_MORE_HEX "\n"
+		"expect 98 00000005 " EXEC_HEX " 00000003 636d64\n"
+		"packet 63 00000000\n"
+		"expect 96 00000005\n"
+		"packet 62 00000000 " EXIT3_HEX "\n"
+		"packet 61 00000000\n"
+		"expect 97 00000005\n"
+		"sleep 300\n"), 0);
+	CHECK_EQ(kex_rekey(&r.c.k), 0);
+	CHECK_EQ(session_run(&r.c, &o), 3);
+	CHECK_EQ(r.c.k.done, 2);
+	stop(&r);
+	CHECK(!access(ok_path, F_OK));
+	close(null);
+}
+
 /*
  * A command: its input, output, stderr and exit status. No input goes
  * before the server has taken the command: what it asks meanwhile is
@@ -266,6 +304,7 @@ int main(int argc, char **argv)
 	/* The verdict and the host key added are not this test's. */
 	log_set_level(LOG_ERR);
 	RUN(command);
+	RUN(no_more_sessions);
 	RUN(rekey_across_close);
 	RUN(late_reader);
 	crypto_exit();

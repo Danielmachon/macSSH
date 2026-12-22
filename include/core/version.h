@@ -52,4 +52,10 @@ int version_put(const struct version *v, struct buf *out);
 int version_feed(struct version *v, const uint8_t *data, size_t len,
 		 size_t *used);
 
+/*
+ * The peer's softwareversion and what follows it, such as
+ * "OpenSSH_10.6 comments", once its line is in.
+ */
+const char *version_software(const struct version *v);
+
 #endif

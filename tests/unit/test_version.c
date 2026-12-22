@@ -239,12 +239,24 @@ TEST(limits)
 	CHECK_EQ(used, 0);
 }
 
+/* What the server runs, whichever of the two protoversions it gives. */
+TEST(software)
+{
+	struct version v;
+
+	CHECK_EQ(feed_str(&v, "SSH-2.0-Open-SSH_10.6 a-b\r\n"), 0);
+	CHECK(!strcmp(version_software(&v), "Open-SSH_10.6 a-b"));
+	CHECK_EQ(feed_str(&v, "SSH-1.99-x\n"), 0);
+	CHECK(!strcmp(version_software(&v), "x"));
+}
+
 int main(void)
 {
 	RUN(local);
 	RUN(accepted);
 	RUN(refused);
 	RUN(limits);
+	RUN(software);
 
 	return test_result();
 }

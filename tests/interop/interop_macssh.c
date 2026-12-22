@@ -666,6 +666,7 @@ TEST(session)
 {
 	char path[2 * PATH_SIZE], log[PATH_SIZE];
 	char var[] = "MACSSH_TEST=sent along";
+	static char sshd_log[OUT_MAX];
 	struct result r;
 	FILE *f;
 
@@ -675,6 +676,11 @@ TEST(session)
 	CHECK_EQ(r.status, 3);
 	CHECK(!strcmp(r.out, "out\n"));
 	has(r.err, "err\n");
+
+	/* sshd was told that this is the only session. */
+	read_log(log, sshd_log, sizeof(sshd_log));
+	CHECK_EQ(count(sshd_log, "rtype no-more-sessions@openssh.com "
+		       "want_reply 0"), 1);
 
 	/* stdin, and nothing more than it. */
 	snprintf(path, sizeof(path), "%s/stdin", run_dir);

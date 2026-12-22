@@ -181,3 +181,9 @@ int version_feed(struct version *v, const uint8_t *data, size_t len,
 
 	return v->done ? 0 : -EAGAIN;
 }
+
+/* parse_ident() has found the minus sign that ends the protoversion. */
+const char *version_software(const struct version *v)
+{
+	return strchr(v->peer + strlen(IDENT_PREFIX), '-') + 1;
+}

@@ -194,7 +194,7 @@ static int event(struct loop *l, void *arg, struct channel *ch, int ev)
 		return -ECONNREFUSED;
 	case CHANNEL_OPENED:
 		r->start_due = true;
-		return 0;
+		return conn_no_more_sessions(r->c);
 	case CHANNEL_REPLY:
 		return reply(r);
 	case CHANNEL_CLOSED:

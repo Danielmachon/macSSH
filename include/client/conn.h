@@ -138,6 +138,16 @@ int conn_flush(struct conn *c);
 int conn_global_request(struct conn *c, const uint8_t *msg, size_t len,
 			conn_reply_fn fn, void *arg);
 
+/*
+ * Tell an OpenSSH server that no more sessions will be opened, so that
+ * no one else can have one opened: no-more-sessions@openssh.com, section
+ * 2.2 of OpenSSH's PROTOCOL. Others are told nothing. Only once the
+ * server has answered the open of the last session: during a key
+ * exchange an open is held back longer than this is, and one that came
+ * after it would end the connection.
+ */
+int conn_no_more_sessions(struct conn *c);
+
 /* @arg is going: the replies it waits for will only be counted. */
 void conn_forget(struct conn *c, void *arg);
 
