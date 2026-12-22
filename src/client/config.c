@@ -16,6 +16,7 @@
 
 #include "client/config.h"
 #include "client/expand.h"
+#include "client/hostkey.h"
 #include "core/kex.h"
 #include "util/log.h"
 #include "util/match.h"
@@ -57,6 +58,7 @@ enum special {
 	S_NONE,
 	S_GLOBAL_KNOWN_HOSTS,
 	S_HOST,
+	S_HOST_KEY_FINGERPRINT,
 	S_IDENTITY_AGENT,
 	S_IDENTITY_FILE,
 	S_INCLUDE,
@@ -223,6 +225,7 @@ static const struct keyword keywords[] = {
 	FIXED("HostbasedKeyTypes", NULL),
 	FIXED("HostKeyAlgorithms", KEX_HOST_KEY_ALG),
 	STRING("HostKeyAlias", host_key_alias),
+	SPECIAL("HostKeyFingerprint", S_HOST_KEY_FINGERPRINT),
 	STRING("HostName", host_name),
 	SPECIAL("IdentityAgent", S_IDENTITY_AGENT),
 	SPECIAL("IdentityFile", S_IDENTITY_FILE),
@@ -299,6 +302,7 @@ static const char *const dump_order[] = {
 	"escapechar", "ipqos", "rekeylimit", "streamlocalbindmask",
 	"syslogfacility", "proxycommand", "proxyjump",
 	/* macSSH's own */
+	"hostkeyfingerprint",
 };
 
 /* The known_hosts files OpenSSH reads. */
@@ -465,6 +469,7 @@ void config_free(struct config *c)
 	free(c->proxy_command);
 	free_files(&c->user_known_hosts);
 	free_files(&c->global_known_hosts);
+	free_list(&c->fingerprints);
 	free_list(&c->identities);
 	free_list(&c->send_env);
 	free(c->identity_agent);
@@ -712,6 +717,37 @@ static int add_item(struct config *c, const struct where *w,
 	l->n++;
 
 	return 0;
+}
+
+/*
+ * HostKeyFingerprint: the keys a host may have, all on the first line
+ * that applies, so that no later one adds to them; none is any key.
+ */
+static int fingerprints(struct config *c, const struct line *l)
+{
+	bool none = l->argc == 1 && !strcmp(l->arg[0], "none");
+	const char *name = "HostKeyFingerprint";
+	int err = 0;
+
+	if (!l->argc)
+		return fail(c, l->w, "%s needs a fingerprint", name);
+
+	for (int i = 0; !none && i < l->argc; i++) {
+		if (!hostkey_is_fingerprint(l->arg[i]))
+			return fail(c, l->w, "%s: \"%s\" is not "
+				    HOSTKEY_FP_PREFIX " and 43 characters of "
+				    "base64", name, l->arg[i]);
+	}
+
+	if (!*l->active || c->fingerprints_set)
+		return 0;
+
+	c->fingerprints_set = true;
+
+	for (int i = 0; !none && !err && i < l->argc; i++)
+		err = add_item(c, l->w, &c->fingerprints, name, l->arg[i]);
+
+	return err;
 }
 
 static int send_env(struct config *c, const struct line *l)
@@ -1002,6 +1038,8 @@ static int special(struct config *c, const struct keyword *k,
 
 		*l->active = !w->dead && host_matches(arg, argc, c->host);
 		return 0;
+	case S_HOST_KEY_FINGERPRINT:
+		return fingerprints(c, l);
 	case S_IDENTITY_AGENT:
 		err = one_arg(c, l, k->name);
 		if (err || !*l->active || c->identity_agent_set)
@@ -1576,16 +1614,17 @@ static const char *choice_name(const struct choices *ch, int v)
 	return UNKNOWN;
 }
 
-static void dump_files(FILE *f, const char *name,
-		       const struct config_files *files)
+/* A keyword with all of its @n values on one line. */
+static void dump_values(FILE *f, const char *name, char *const *value,
+			size_t n)
 {
 	fputs(name, f);
 
-	if (!files->n)
+	if (!n)
 		fputs(" none", f);
 
-	for (size_t i = 0; i < files->n; i++)
-		fprintf(f, " %s", files->path[i]);
+	for (size_t i = 0; i < n; i++)
+		fprintf(f, " %s", value[i]);
 
 	fputc('\n', f);
 }
@@ -1601,7 +1640,13 @@ static void dump_special(FILE *f, const char *name, const struct config *c,
 {
 	switch (k->kind) {
 	case S_GLOBAL_KNOWN_HOSTS:
-		dump_files(f, name, &c->global_known_hosts);
+		dump_values(f, name, c->global_known_hosts.path,
+			    c->global_known_hosts.n);
+		break;
+	case S_HOST_KEY_FINGERPRINT:
+		if (c->fingerprints.n)
+			dump_values(f, name, c->fingerprints.item,
+				    c->fingerprints.n);
 		break;
 	case S_IDENTITY_AGENT:
 		fprintf(f, "%s %s\n", name,
@@ -1624,7 +1669,8 @@ static void dump_special(FILE *f, const char *name, const struct config *c,
 		fprintf(f, "%s %s\n", name, c->user);
 		break;
 	case S_USER_KNOWN_HOSTS:
-		dump_files(f, name, &c->user_known_hosts);
+		dump_values(f, name, c->user_known_hosts.path,
+			    c->user_known_hosts.n);
 		break;
 	case S_HOST:
 	case S_INCLUDE:

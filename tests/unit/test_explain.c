@@ -386,6 +386,7 @@ TEST(verdict)
 		const char *where;
 	} cases[] = {
 		{ CONN_KEY_KNOWN, "(known, /k:3)" },
+		{ CONN_KEY_PINNED, "(as HostKeyFingerprint has it)" },
 		{ CONN_KEY_ADDED, "(added to " },
 		{ CONN_KEY_UNSAVED, "(taken, not saved)" },
 		{ CONN_KEY_PROBED, "(not in known_hosts)" },

@@ -248,6 +248,18 @@ name and port: for hosts reached through a tunnel, or for several
 servers behind one name.
 It may have the form [host]:port, too.
 .TP
+.BI HostKeyFingerprint " fingerprint ..."
+Take only a host key with one of these fingerprints, SHA256: and 43
+characters as macssh shows them, whatever known_hosts says, but for a
+key that is revoked there.
+Nothing is asked about the key, looked up with
+.B CheckHostIP
+or written to known_hosts.
+The first line that applies has all of them.
+.B none
+for any key, the default.
+OpenSSH has no such keyword.
+.TP
 .BR CheckHostIP " yes | no"
 Look the server's address up in known_hosts as well, to notice when the
 host's name leads to another server.

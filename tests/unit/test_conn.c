@@ -543,6 +543,84 @@ TEST(host_ip)
 	peer_ip = NULL;
 }
 
+/*
+ * With HostKeyFingerprint its keys are taken and no others, whatever
+ * known_hosts has, but for a revoked one; and it is left as it is.
+ */
+TEST(pinned)
+{
+	char pin[2 * HOSTKEY_FP_SIZE + 32], text[2 * KH_ENTRY_MAX + 16];
+	const char *opts[3] = { pin, "StrictHostKeyChecking yes" };
+	/* Known and changed. */
+	const uint8_t *const keys[] = { pub, other };
+	struct run r;
+	int n;
+
+	snprintf(pin, sizeof(pin), "HostKeyFingerprint %s %s", other_fp, fp);
+
+	for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
+		put_known(line_for("testhost", keys[i]), 0600);
+		run(&r, KEXED, opts, false);
+		CHECK_EQ(r.err, 0);
+		CHECK_EQ(r.c.key, CONN_KEY_PINNED);
+		done(&r);
+	}
+
+	CHECK(!strcmp(known_text(), line_for("testhost", other)));
+
+	/* Nor is a new host added. */
+	put_known(NULL, 0);
+	opts[1] = "StrictHostKeyChecking accept-new";
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_PINNED);
+	done(&r);
+	CHECK(access(user_file, F_OK));
+
+	snprintf(text, sizeof(text), "@revoked %s", line_for("testhost", pub));
+	put_known(text, 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("is revoked in ");
+	done(&r);
+
+	/* Under the name alone as well, with any key known for the port. */
+	opts[1] = "Port 2222";
+
+	for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
+		n = snprintf(text, sizeof(text), "@revoked %s",
+			     line_for("testhost", pub));
+		snprintf(text + n, sizeof(text) - n, "%s",
+			 line_for("[testhost]:2222", keys[i]));
+		put_known(text, 0600);
+		run(&r, KEXED, opts, false);
+		CHECK_EQ(r.err, -EPERM);
+		check_said("is revoked in ");
+		done(&r);
+
+		/* And under the port's, with the name alone well known. */
+		n = snprintf(text, sizeof(text), "@revoked %s",
+			     line_for("[testhost]:2222", pub));
+		snprintf(text + n, sizeof(text) - n, "%s",
+			 line_for("testhost", keys[i]));
+		put_known(text, 0600);
+		run(&r, KEXED, opts, false);
+		CHECK_EQ(r.err, -EPERM);
+		check_said("is revoked in ");
+		done(&r);
+	}
+
+	/* The key of known_hosts, but not the pinned one. */
+	snprintf(pin, sizeof(pin), "HostKeyFingerprint %s", other_fp);
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	CHECK_EQ(r.c.key, CONN_KEY_REFUSED);
+	check_said("is not one that HostKeyFingerprint has");
+	check_said(fp);
+	done(&r);
+}
+
 TEST(refused)
 {
 	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
@@ -1463,6 +1541,7 @@ int main(int argc, char **argv)
 	RUN(port);
 	RUN(alias);
 	RUN(host_ip);
+	RUN(pinned);
 	RUN(refused);
 	RUN(probe);
 	RUN(unreadable);

@@ -225,6 +225,11 @@ TEST(errors)
 		{ "IdentityAgent ''\n", "IdentityAgent needs an argument" },
 		{ "Port ''\n", "Port needs an argument" },
 		{ "SendEnv LANG ''\n", "SendEnv needs a pattern" },
+		{ "HostKeyFingerprint\n", "HostKeyFingerprint needs a finger" },
+		{ "HostKeyFingerprint MD5:00\n",
+		  "HostKeyFingerprint: \"MD5:00\" is not SHA256: and 43 " },
+		{ "Host no\nHostKeyFingerprint none none\n",
+		  "cfg:2: HostKeyFingerprint: \"none\" is not SHA256:" },
 		{ "UserKnownHostsFile \"\"\n",
 		  "UserKnownHostsFile needs a file" },
 		{ "GlobalKnownHostsFile /a ''\n",
@@ -1116,6 +1121,32 @@ TEST(not_yet)
 	config_free(&c);
 }
 
+#define FP_A	"SHA256:mb2/mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhROLZM"
+#define FP_B	"SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"
+
+/* HostKeyFingerprint: the first line that applies has them all. */
+TEST(host_key_fingerprint)
+{
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "Host other\nHostKeyFingerprint " FP_B "\nHost h\n"
+		  "HostKeyFingerprint " FP_A " " FP_B "\nHost *\n"
+		  "HostKeyFingerprint " FP_B "\n", "h", 0, NULL);
+	CHECK_EQ(c.fingerprints.n, 2);
+	CHECK(!strcmp(c.fingerprints.item[0], FP_A));
+	CHECK(!strcmp(c.fingerprints.item[1], FP_B));
+	config_free(&c);
+	CHECK_EQ(c.fingerprints.n, 0);
+	CHECK(!c.fingerprints_set);
+
+	/* None is any key, whatever a later line says. */
+	parse(&c, "HostKeyFingerprint none\nHostKeyFingerprint " FP_A "\n",
+	      "h", 0, NULL);
+	CHECK_EQ(c.fingerprints.n, 0);
+	config_free(&c);
+}
+
 /* -G's lines, in OpenSSH's order and words, for a finished config. */
 TEST(dump)
 {
@@ -1153,7 +1184,8 @@ TEST(dump)
 		"sendenv LC_*\n"
 		"forwardagent no\n"
 		"connecttimeout 10\n"
-		"proxycommand nc real 2222\n";
+		"proxycommand nc real 2222\n"
+		"hostkeyfingerprint " FP_A " " FP_B "\n";
 	struct config c;
 	char out[2048];
 	size_t n;
@@ -1168,8 +1200,8 @@ TEST(dump)
 		  "IdentityFile /k/a\nIdentityFile ~/b\n"
 		  "GlobalKnownHostsFile none\nUserKnownHostsFile /kh/1 /kh/2\n"
 		  "SendEnv LANG LC_*\nConnectTimeout 10\n"
-		  "ProxyCommand nc %h %p\nRemoteCommand echo %r\n", "h", 0,
-		  NULL);
+		  "ProxyCommand nc %h %p\nRemoteCommand echo %r\n"
+		  "HostKeyFingerprint " FP_A " " FP_B "\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), 0);
 	f = tmpfile();
 	CHECK(f);
@@ -1545,6 +1577,7 @@ int main(void)
 	RUN(read);
 	RUN(include);
 	RUN(session);
+	RUN(host_key_fingerprint);
 	RUN(dump);
 	RUN(log_levels);
 	RUN(ignore_unknown);
