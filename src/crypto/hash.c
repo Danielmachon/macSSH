@@ -35,12 +35,14 @@ int crypto_hash_new(struct crypto_hash **hp, enum crypto_hash_alg alg)
 	struct crypto_hash *h;
 
 	*hp = NULL;
+
 	if (!md)
 		return -EINVAL;
 
 	h = calloc(1, sizeof(*h));
 	if (!h)
 		return -ENOMEM;
+
 	h->len = crypto_hash_len(alg);
 
 	h->ctx = EVP_MD_CTX_new();
@@ -48,6 +50,7 @@ int crypto_hash_new(struct crypto_hash **hp, enum crypto_hash_alg alg)
 		free(h);
 		return -ENOMEM;
 	}
+
 	if (!EVP_DigestInit_ex2(h->ctx, md, NULL)) {
 		crypto_hash_free(h);
 		return -EIO;
@@ -62,6 +65,7 @@ int crypto_hash_update(struct crypto_hash *h, const void *p, size_t n)
 {
 	if (h->done)
 		return -EINVAL;
+
 	if (!EVP_DigestUpdate(h->ctx, p, n))
 		return -EIO;
 
@@ -72,7 +76,9 @@ int crypto_hash_final(struct crypto_hash *h, uint8_t *out, size_t len)
 {
 	if (h->done || len != h->len)
 		return -EINVAL;
+
 	h->done = true;
+
 	if (!EVP_DigestFinal_ex(h->ctx, out, NULL)) {
 		OPENSSL_cleanse(out, len);
 		return -EIO;
@@ -85,6 +91,7 @@ void crypto_hash_free(struct crypto_hash *h)
 {
 	if (!h)
 		return;
+
 	/* Frees and cleanses the digest state. */
 	EVP_MD_CTX_free(h->ctx);
 	free(h);
@@ -97,6 +104,7 @@ int crypto_hash(enum crypto_hash_alg alg, const void *p, size_t n,
 
 	if (!md || len != crypto_hash_len(alg))
 		return -EINVAL;
+
 	if (!EVP_Digest(p, n, out, NULL, md, NULL)) {
 		OPENSSL_cleanse(out, len);
 		return -EIO;
@@ -114,20 +122,24 @@ int crypto_hmac_sha1(const void *key, size_t key_len, const void *p,
 		OSSL_PARAM_construct_end(),
 	};
 	EVP_MAC_CTX *ctx;
-	size_t len;
 	int err = -EIO;
+	size_t len;
 
 	if (!crypto_hmac())
 		return -EINVAL;
+
 	ctx = EVP_MAC_CTX_new(crypto_hmac());
 	if (!ctx)
 		return -ENOMEM;
+
 	if (EVP_MAC_init(ctx, key, key_len, params) &&
 	    EVP_MAC_update(ctx, p, n) &&
 	    EVP_MAC_final(ctx, out, &len, CRYPTO_HMAC_SHA1_LEN))
 		err = 0;
+
 	if (err)
 		OPENSSL_cleanse(out, CRYPTO_HMAC_SHA1_LEN);
+
 	EVP_MAC_CTX_free(ctx);
 
 	return err;

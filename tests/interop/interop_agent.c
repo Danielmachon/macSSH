@@ -41,15 +41,19 @@ static pid_t start_agent(void)
 	unlink(sock);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		if (!freopen("/dev/null", "w", stdout) ||
 		    !freopen("/dev/null", "w", stderr))
 			_exit(EXIT_FAILURE);
+
 		execl(agent, "ssh-agent", "-D", "-a", sock, (char *)NULL);
 		_exit(EXIT_FAILURE);
 	}
+
 	for (int i = 0; i < WAIT_STEPS && stat(sock, &st); i++)
 		nanosleep(&step, NULL);
+
 	CHECK(!stat(sock, &st));
 
 	return pid;
@@ -68,8 +72,8 @@ static void add_key(void)
 TEST(agent)
 {
 	static const char data[] = "the session's userauth request";
-	struct agent_key keys[4];
 	uint8_t sig[CRYPTO_SIG_LEN];
+	struct agent_key keys[4];
 	struct keyfile k;
 	struct agent a;
 	size_t n = 0;
@@ -87,12 +91,15 @@ TEST(agent)
 	CHECK_EQ(agent_keys(&a, keys, ARRAY_SIZE(keys), &n), 0);
 	CHECK_EQ(n, 1);
 	CHECK_MEM(keys[0].pub, k.pub, sizeof(k.pub));
+
 	/* ssh-add gives the file's own comment. */
 	CHECK(!strcmp(keys[0].comment, k.comment));
+
 	/* Its signature verifies, and so does one made from the file. */
 	CHECK_EQ(agent_sign(&a, keys[0].pub, data, sizeof(data), sig), 0);
 	CHECK_EQ(crypto_sig_verify(k.pub, sizeof(k.pub), data, sizeof(data),
 				   sig, sizeof(sig)), 0);
+
 	/* A key it does not hold. */
 	k.pub[0] ^= 1;
 	CHECK_EQ(agent_sign(&a, k.pub, data, sizeof(data), sig), -EPERM);
@@ -111,13 +118,16 @@ int main(int argc, char **argv)
 		fputs("usage: interop_agent DIR\n", stderr);
 		return EXIT_FAILURE;
 	}
+
 	dir = argv[1];
 	snprintf(sock, sizeof(sock), "%s/run/agent.sock", dir);
 	snprintf(key, sizeof(key), "%s/keys/user_mldsa", dir);
 	snprintf(run, sizeof(run), "%s/run", dir);
 	mkdir(run, 0700);
+
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	RUN(agent);
 	crypto_exit();
 

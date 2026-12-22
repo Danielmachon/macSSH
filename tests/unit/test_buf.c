@@ -9,9 +9,9 @@
 
 TEST(rd_integers)
 {
-	struct rd r;
 	uint64_t u64;
 	uint32_t u32;
+	struct rd r;
 	uint8_t u8;
 	bool b;
 
@@ -32,9 +32,9 @@ TEST(rd_integers)
 
 TEST(rd_short_input_is_not_consumed)
 {
-	struct rd r;
 	uint32_t u32;
 	uint64_t u64;
+	struct rd r;
 
 	RD(&r, "\x01\x02\x03");
 	CHECK_EQ(rd_u32(&r, &u32), -EBADMSG);
@@ -119,12 +119,15 @@ TEST(name_length_limit)
 
 TEST(name_list_walk)
 {
+	const uint8_t *name, *l;
 	const uint8_t *list =
 		(const uint8_t *)"mlkem768x25519-sha256,ext-info-c";
-	size_t len = strlen((const char *)list);
-	const uint8_t *name, *l = list;
-	size_t n, left = len;
+	size_t n, left;
+	size_t len;
 
+	len = strlen((const char *)list);
+	l = list;
+	left = len;
 	CHECK(name_list_next(&l, &left, &name, &n));
 	CHECK_EQ(n, 21);
 	CHECK_MEM(name, "mlkem768x25519-sha256", n);
@@ -245,13 +248,17 @@ TEST(buf_growth_keeps_data)
 	int ok = 1;
 
 	buf_init(&b, 1 << 20);
+
 	for (uint32_t i = 0; i < 100000; i++)
 		ok &= buf_put_u32(&b, i) == 0;
+
 	CHECK(ok);
 
 	rd_init(&r, b.data, b.len);
+
 	for (uint32_t i = 0; i < 100000; i++)
 		ok &= rd_u32(&r, &v) == 0 && v == i;
+
 	CHECK(ok);
 	CHECK_EQ(rd_end(&r), 0);
 	buf_free(&b);
@@ -336,6 +343,7 @@ TEST(buf_consume)
 	CHECK_EQ(buf_consume(&b, 2), 0);
 	CHECK_EQ(b.len, 4);
 	CHECK_MEM(b.data, "cdef", 4);
+
 	/* What was moved down is wiped from where it was. */
 	CHECK_MEM(b.data + 4, "\0\0", 2);
 	CHECK_EQ(buf_put_bytes(&b, "gh", 2), 0);
@@ -350,8 +358,8 @@ TEST(round_trip)
 {
 	const uint8_t *p;
 	struct buf b;
-	struct rd r;
 	uint64_t u64;
+	struct rd r;
 	size_t n;
 
 	buf_init(&b, 256);

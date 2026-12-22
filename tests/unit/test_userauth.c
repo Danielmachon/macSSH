@@ -25,11 +25,12 @@ struct side {
 static int sign(void *arg, const uint8_t *pub, const uint8_t *data,
 		size_t len, uint8_t sig[CRYPTO_SIG_LEN])
 {
-	struct side *s = arg;
 	struct crypto_sig_key *key = !memcmp(pub, pub_a, sizeof(pub_a)) ?
 				     key_a : key_b;
+	struct side *s = arg;
 
 	s->signed_count++;
+
 	if (s->sign_err)
 		return s->sign_err;
 
@@ -41,6 +42,7 @@ static void setup(struct side *s, const char *user)
 	memset(s, 0, sizeof(*s));
 	packet_init(&s->p);
 	packet_init(&s->peer);
+
 	/* The exchange is done; packets are plain for the test. */
 	s->p.send_kex_done = true;
 	s->p.recv_kex_done = true;
@@ -69,8 +71,10 @@ static int sent(struct side *s, struct buf *b)
 		CHECK_EQ(packet_feed(&s->peer, data, len), 0);
 		CHECK_EQ(packet_out_done(&s->p, len), 0);
 	}
+
 	if (packet_next(&s->peer, &pl, &len))
 		return -1;
+
 	buf_init(b, MSG_MAX);
 	CHECK_EQ(buf_put_bytes(b, pl, len), 0);
 
@@ -80,7 +84,9 @@ static int sent(struct side *s, struct buf *b)
 static int recv_hex(struct side *s, const char *hex)
 {
 	uint8_t msg[MSG_MAX];
-	size_t n = test_hex(hex, msg, sizeof(msg));
+	size_t n;
+
+	n = test_hex(hex, msg, sizeof(msg));
 
 	return userauth_recv(&s->ua, msg, n);
 }
@@ -196,11 +202,13 @@ static void check_key_request(struct side *s, const char *user,
 	CHECK_EQ(rd_string(&r, &blob, &blob_len), 0);
 	CHECK_EQ(kex_parse_blob(blob, blob_len, CRYPTO_SIG_PUB_LEN, &key), 0);
 	CHECK_MEM(key, pub, CRYPTO_SIG_PUB_LEN);
+
 	if (!want_signed) {
 		CHECK_EQ(rd_end(&r), 0);
 		buf_free(&b);
 		return;
 	}
+
 	/* RFC 4252 section 7: signed are the session ID and the request. */
 	start = r.off;
 	CHECK_EQ(rd_string(&r, &sig_blob, &sig_blob_len), 0);
@@ -231,6 +239,7 @@ TEST(login)
 	CHECK_EQ(recv_hex(&s, "34"), USERAUTH_DONE);
 	CHECK_EQ(s.ua.state, USERAUTH_OVER);
 	CHECK_EQ(sent(&s, &b), -1);
+
 	/* No more of it once logged in; other messages are the caller's. */
 	CHECK_EQ(recv_hex(&s, "0200000000"), USERAUTH_PASS);
 	CHECK_EQ(recv_hex(&s, "5d"), USERAUTH_PASS);
@@ -254,6 +263,7 @@ TEST(keys)
 	CHECK_EQ(pk_ok(&s, KEX_HOST_KEY_ALG, pub_a), USERAUTH_WAIT);
 	check_key_request(&s, "bob", pub_a, true);
 	CHECK_EQ(failure(&s, "publickey", false), USERAUTH_NEXT_KEY);
+
 	/* Partly done: another key is wanted. */
 	CHECK_EQ(userauth_try(&s.ua, pub_b), 0);
 	check_key_request(&s, "bob", pub_b, false);
@@ -299,6 +309,7 @@ TEST(no_publickey)
 	CHECK_EQ(recv_hex(&s, "34"), -EACCES);
 	while (sent(&s, &b) >= 0)
 		buf_free(&b);
+
 	teardown(&s);
 
 	/* Partly done, and publickey is not what more it wants. */
@@ -322,6 +333,7 @@ TEST(long_methods)
 	n = snprintf(list, sizeof(list), "publickey");
 	while (n + 10 < sizeof(list))
 		n += snprintf(list + n, sizeof(list) - n, ",abcdefgh");
+
 	CHECK_EQ(failure(&s, list, false), USERAUTH_NEXT_KEY);
 	CHECK_EQ(strlen(s.ua.methods), USERAUTH_METHODS_MAX);
 	CHECK(!strncmp(s.ua.methods, list, USERAUTH_METHODS_MAX));
@@ -335,6 +347,7 @@ TEST(banner)
 	int n;
 
 	setup(&s, "u");
+
 	/* Not before the service is asked for. */
 	CHECK_EQ(recv_hex(&s, "35000000016800000000"), -EPROTO);
 	teardown(&s);
@@ -345,10 +358,13 @@ TEST(banner)
 		 USERAUTH_BANNER_SHOWN);
 	CHECK(!strcmp(s.ua.banner, "hi!"));
 	CHECK_EQ(accept_service(&s, "ssh-userauth"), USERAUTH_WAIT);
+
 	/* A long one is cut. */
 	n = snprintf(hex, sizeof(hex), "35%08x", USERAUTH_BANNER_MAX + 1);
+
 	for (int i = 0; i <= USERAUTH_BANNER_MAX; i++)
 		n += snprintf(hex + n, sizeof(hex) - n, "41");
+
 	snprintf(hex + n, sizeof(hex) - n, "00000000");
 	CHECK_EQ(recv_hex(&s, hex), USERAUTH_BANNER_SHOWN);
 	CHECK_EQ(strlen(s.ua.banner), USERAUTH_BANNER_MAX);
@@ -507,6 +523,7 @@ int main(void)
 {
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	make_key(&key_a, pub_a);
 	make_key(&key_b, pub_b);
 	RUN(login);

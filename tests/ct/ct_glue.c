@@ -54,6 +54,7 @@ static void ct_compare(void)
 	bool r;
 
 	OK(crypto_random(a, sizeof(a)));
+
 	memcpy(b, a, sizeof(b));
 	SECRET(a, sizeof(a));
 	SECRET(b, sizeof(b));
@@ -68,8 +69,11 @@ static void ct_hash(void)
 	uint8_t in[CRYPTO_HASH_MAX], out[CRYPTO_HASH_MAX];
 
 	OK(crypto_random(in, sizeof(in)));
+
 	SECRET(in, sizeof(in));
+
 	OK(crypto_hash(CRYPTO_SHA256, in, sizeof(in), out, CRYPTO_SHA256_LEN));
+
 	OK(crypto_hash(CRYPTO_SHA512, in, sizeof(in), out, CRYPTO_SHA512_LEN));
 }
 
@@ -81,13 +85,18 @@ static void ct_derive(void)
 	struct crypto_aead *a;
 
 	OK(crypto_random(k, sizeof(k)));
+
 	OK(crypto_random(h, sizeof(h)));
+
 	SECRET(k, sizeof(k));
+
 	for (char letter = 'A'; letter <= 'F'; letter++)
 		OK(kex_derive(k, sizeof(k), h, h, letter, out, sizeof(out)));
+
 	for (int alg = CRYPTO_AES256_GCM; alg <= CRYPTO_CHACHA20_POLY1305;
 	     alg++) {
 		OK(kex_new_aead(&a, alg, true, k, sizeof(k), h, h));
+
 		crypto_aead_free(a);
 	}
 }
@@ -95,30 +104,41 @@ static void ct_derive(void)
 /* Keys and payload secret; the length is on the wire anyway. */
 static void ct_aead(enum crypto_aead_alg alg)
 {
-	uint8_t key[CRYPTO_AEAD_KEY_MAX], iv[CRYPTO_AEAD_IV_MAX];
 	uint8_t pkt[PACKET_LEN], out[PACKET_LEN + CRYPTO_AEAD_TAG_LEN];
-	uint8_t back[PACKET_LEN];
+	uint8_t key[CRYPTO_AEAD_KEY_MAX], iv[CRYPTO_AEAD_IV_MAX];
 	struct crypto_aead *s, *r;
+	uint8_t back[PACKET_LEN];
 	uint32_t len;
 
 	OK(crypto_random(key, sizeof(key)));
+
 	OK(crypto_random(iv, sizeof(iv)));
+
 	OK(crypto_random(pkt, sizeof(pkt)));
+
 	memset(pkt, 0, LENGTH_LEN);
 	pkt[LENGTH_LOW] = PACKET_LEN - LENGTH_LEN;
 	SECRET(key, sizeof(key));
 	SECRET(iv, sizeof(iv));
 	SECRET(pkt + LENGTH_LEN, sizeof(pkt) - LENGTH_LEN);
+
 	OK(crypto_aead_new(&s, alg, key, crypto_aead_key_len(alg), iv,
 			   crypto_aead_iv_len(alg)));
+
 	OK(crypto_aead_new(&r, alg, key, crypto_aead_key_len(alg), iv,
 			   crypto_aead_iv_len(alg)));
+
 	OK(crypto_aead_seal(s, 0, pkt, sizeof(pkt), out, sizeof(out)));
+
 	/* What goes on the wire. */
 	PUBLIC(out, sizeof(out));
+
 	OK(crypto_aead_length(r, 0, out, sizeof(out), &len));
+
 	PUBLIC(&len, sizeof(len));
+
 	OK(crypto_aead_open(r, 0, out, sizeof(out), back, sizeof(back)));
+
 	crypto_aead_free(s);
 	crypto_aead_free(r);
 }
@@ -130,9 +150,13 @@ static void ct_sign(void)
 	struct crypto_sig_key *k;
 
 	OK(crypto_random(priv, sizeof(priv)));
+
 	SECRET(priv, sizeof(priv));
+
 	OK(crypto_sig_key_new(&k, priv, sizeof(priv)));
+
 	OK(crypto_sig_sign(k, msg, sizeof(msg), sig, sizeof(sig)));
+
 	crypto_sig_key_free(k);
 }
 
@@ -145,35 +169,42 @@ static void ct_sign(void)
  */
 static void mark_seeds(char *text, size_t n)
 {
-	static size_t pos[FILE_MAX];
-	static char body[FILE_MAX];
-	static uint8_t blob[FILE_MAX];
-	static bool inner[FILE_MAX];
 	size_t nb = 0, bl, off, first, last;
+	static uint8_t blob[FILE_MAX];
+	static size_t pos[FILE_MAX];
+	static bool inner[FILE_MAX];
+	static char body[FILE_MAX];
 	struct keyfile kf;
 	const uint8_t *at;
 	bool skip = false;
 
 	OK(keyfile_parse(text, n, &kf));
+
 	for (size_t i = 0; i < n; i++) {
 		if (!i || text[i - 1] == '\n')
 			skip = !strncmp(text + i, ARMOUR, strlen(ARMOUR));
+
 		if (!skip && text[i] != '\n' && text[i] != '\r') {
 			pos[nb] = i;
 			body[nb++] = text[i];
 		}
 	}
+
 	OK(base64_decode(blob, sizeof(blob), &bl, body, nb));
+
 	at = memmem(blob, bl, kf.priv, sizeof(kf.priv));
 	keyfile_wipe(&kf);
+
 	if (!at) {
 		fprintf(stderr, "ct_glue: the seeds are not in the file\n");
 		fails++;
 		return;
 	}
+
 	off = at - blob;
 	first = (off * BYTE_BITS + B64_BITS - 1) / B64_BITS;
 	last = (off + CRYPTO_SIG_PRIV_LEN) * BYTE_BITS / B64_BITS;
+
 	/* Chosen first, so that no mark is read before it is all done. */
 	for (size_t c = first; c < last; c++) {
 		size_t i = pos[c];
@@ -181,6 +212,7 @@ static void mark_seeds(char *text, size_t n)
 		inner[c] = i && text[i - 1] != '\n' && i + 1 < n &&
 			   text[i + 1] != '\n';
 	}
+
 	for (size_t c = first; c < last; c++)
 		if (inner[c])
 			SECRET(text + pos[c], 1);
@@ -189,8 +221,8 @@ static void mark_seeds(char *text, size_t n)
 static void ct_keyfile(const char *path)
 {
 	static char text[FILE_MAX];
-	struct keyfile kf;
 	FILE *f = fopen(path, "r");
+	struct keyfile kf;
 	size_t n;
 
 	if (!f) {
@@ -198,10 +230,13 @@ static void ct_keyfile(const char *path)
 		fails++;
 		return;
 	}
+
 	n = fread(text, 1, sizeof(text), f);
 	fclose(f);
 	mark_seeds(text, n);
+
 	OK(keyfile_parse(text, n, &kf));
+
 	keyfile_wipe(&kf);
 }
 
@@ -211,8 +246,10 @@ int main(int argc, char **argv)
 		fputs("usage: ct_glue KEYFILE\n", stderr);
 		return EXIT_FAILURE;
 	}
+
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	ct_compare();
 	ct_hash();
 	ct_derive();

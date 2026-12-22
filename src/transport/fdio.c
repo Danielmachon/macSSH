@@ -19,6 +19,7 @@ static int set_nonblock(int fd, bool *was_blocking)
 
 	if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
 		return -errno;
+
 	*was_blocking = !(flags & O_NONBLOCK);
 
 	return 0;
@@ -34,6 +35,7 @@ static void restore_blocking(int fd, bool was_blocking)
 
 	if (fd < 0 || !was_blocking)
 		return;
+
 	flags = fcntl(fd, F_GETFL);
 	if (flags >= 0)
 		fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
@@ -49,12 +51,15 @@ int fdio_init(struct fdio *io, int in, int out)
 	io->out_is_socket = false;
 	io->in_blocking = false;
 	io->out_blocking = false;
+
 	if (fstat(out, &st) < 0)
 		return -errno;
+
 	io->out_is_socket = S_ISSOCK(st.st_mode);
 	err = set_nonblock(in, &io->in_blocking);
 	if (err)
 		return err;
+
 	if (out != in) {
 		err = set_nonblock(out, &io->out_blocking);
 		if (err) {
@@ -91,6 +96,7 @@ ssize_t fdio_write(struct fdio *io, const void *buf, size_t len)
 		n = send(io->out, buf, len, MSG_NOSIGNAL);
 	else
 		n = write(io->out, buf, len);
+
 	if (n == 0)
 		return -EAGAIN;
 
@@ -105,11 +111,14 @@ int fdio_pollfds(const struct fdio *io, bool want_write,
 	if (io->in == io->out) {
 		if (max < 1)
 			return -EINVAL;
+
 		fds[0] = (struct pollfd){ io->in, POLLIN | out_events, 0 };
 		return 1;
 	}
+
 	if (max < FDIO_FDS)
 		return -EINVAL;
+
 	/*
 	 * An idle output is not polled at all: poll reports POLLERR on a
 	 * pipe whose reader has gone even when asked for no events.
@@ -133,12 +142,15 @@ int fdio_check(const struct pollfd *fds, size_t n)
 void fdio_close(struct fdio *io)
 {
 	restore_blocking(io->in, io->in_blocking);
+
 	if (io->in >= 0)
 		close(io->in);
+
 	if (io->out >= 0 && io->out != io->in) {
 		restore_blocking(io->out, io->out_blocking);
 		close(io->out);
 	}
+
 	io->in = -1;
 	io->out = -1;
 }

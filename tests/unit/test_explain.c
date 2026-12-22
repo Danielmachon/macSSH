@@ -60,9 +60,11 @@ static void setup(struct state *s, const struct lists *l)
 	config_init(&s->cfg);
 	CHECK_EQ(config_option(&s->cfg, "GlobalKnownHostsFile none"), 0);
 	CHECK_EQ(config_finish(&s->cfg, "example.org", NULL, dir, "u"), 0);
+
 	/* Only the test's file. */
 	for (size_t i = 0; i < s->cfg.user_known_hosts.n; i++)
 		free(s->cfg.user_known_hosts.path[i]);
+
 	s->cfg.user_known_hosts.path[0] = strdup(known);
 	s->cfg.user_known_hosts.n = 1;
 	memset(&s->c, 0, sizeof(s->c));
@@ -70,13 +72,18 @@ static void setup(struct state *s, const struct lists *l)
 	strcpy(s->c.name, "example.org");
 	buf_init(&s->c.kexinit, PACKET_LEN_MAX);
 	s->c.v.done = true;
+
 	if (!l)
 		return;
+
 	CHECK_EQ(buf_put_u8(&s->c.kexinit, SSH_MSG_KEXINIT), 0);
+
 	for (int i = 0; i < COOKIE_LEN; i++)
 		CHECK_EQ(buf_put_u8(&s->c.kexinit, 0), 0);
+
 	for (int i = 0; i < KEX_LISTS; i++)
 		CHECK_EQ(buf_put_cstring(&s->c.kexinit, l->list[i]), 0);
+
 	CHECK_EQ(buf_put_bool(&s->c.kexinit, l->guess), 0);
 	CHECK_EQ(buf_put_u32(&s->c.kexinit, 0), 0);
 }
@@ -93,16 +100,19 @@ static void capture(void (*explain)(const struct conn *, int),
 		    int err)
 {
 	FILE *tmp = tmpfile();
-	int saved = dup(STDERR_FILENO);
+	int saved;
 	size_t n;
 
+	saved = dup(STDERR_FILENO);
 	CHECK(tmp && saved >= 0);
 	fflush(stderr);
 	dup2(fileno(tmp), STDERR_FILENO);
+
 	if (explain)
 		explain(c, err);
 	else
 		verdict(c);
+
 	fflush(stderr);
 	dup2(saved, STDERR_FILENO);
 	close(saved);
@@ -121,6 +131,7 @@ static void has(const char *what)
 {
 	if (!strstr(said, what))
 		fprintf(stderr, "wanted \"%s\" in: %s\n", what, said);
+
 	CHECK(strstr(said, what));
 }
 
@@ -128,6 +139,7 @@ static void lacks(const char *what)
 {
 	if (strstr(said, what))
 		fprintf(stderr, "did not want \"%s\" in: %s\n", what, said);
+
 	CHECK(!strstr(said, what));
 }
 
@@ -211,6 +223,7 @@ TEST(lists_shown)
 
 	for (size_t i = 0; i + 1 < sizeof(long_list); i++)
 		long_list[i] = i % 2 ? ',' : 'a';
+
 	long_list[sizeof(long_list) - 1] = '\0';
 	openssh_lists(&l);
 	l.list[KEX_LIST_HOST_KEY] = long_list;
@@ -232,10 +245,12 @@ TEST(known_pq)
 	CHECK_EQ(kh_entry(line, "example.org", pub, false), 0);
 	f = fopen(known, "w");
 	CHECK(f);
+
 	if (f) {
 		fprintf(f, "%s\n", line);
 		fclose(f);
 	}
+
 	openssh_lists(&l);
 	l.list[KEX_LIST_HOST_KEY] = "ssh-ed25519";
 	refuse(&l, KEX_NO_HOST_KEY);
@@ -259,9 +274,11 @@ TEST(kex_errors)
 	has("signature on the key exchange does not verify");
 	refuse(NULL, KEX_HOST_KEY_CHANGED);
 	has("the host key changed within the connection");
+
 	/* The host key check spoke already. */
 	refuse(NULL, KEX_HOST_KEY_REFUSED);
 	CHECK(!said[0]);
+
 	/* No KEXINIT kept: the reason, without the lists. */
 	refuse(NULL, KEX_NO_METHOD);
 	has("no post-quantum key exchange in common");
@@ -286,6 +303,7 @@ TEST(disconnect)
 	explain(&s.c, -ECONNRESET);
 	has("closed the connection: unknown reason (99)\n");
 	lacks("not authenticated");
+
 	/* Code 0 has no name either. */
 	s.c.disconnect_code = 0;
 	explain(&s.c, -ECONNRESET);
@@ -348,6 +366,7 @@ TEST(errors)
 
 TEST(verdict)
 {
+	char fp[HOSTKEY_FP_SIZE];
 	static const struct {
 		enum conn_key key;
 		const char *where;
@@ -357,7 +376,6 @@ TEST(verdict)
 		{ CONN_KEY_UNSAVED, "(taken, not saved)" },
 		{ CONN_KEY_PROBED, "(not in known_hosts)" },
 	};
-	char fp[HOSTKEY_FP_SIZE];
 	struct state s;
 
 	setup(&s, NULL);
@@ -365,6 +383,7 @@ TEST(verdict)
 	CHECK_EQ(hostkey_fingerprint(s.c.host_pub, fp), 0);
 	s.c.kh.at.file = "/k";
 	s.c.kh.at.line = 3;
+
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		s.c.key = cases[i].key;
 		capture(NULL, conn_verdict, &s.c, 0);
@@ -374,6 +393,7 @@ TEST(verdict)
 		has(cases[i].where);
 		has(", aes256-gcm@openssh.com, strict key exchange\n");
 	}
+
 	s.c.k.algs.cipher_s2c = CRYPTO_CHACHA20_POLY1305;
 	capture(NULL, conn_verdict, &s.c, 0);
 	has("aes256-gcm@openssh.com out, chacha20-poly1305@openssh.com in");
@@ -389,8 +409,10 @@ TEST(verdict)
 int main(void)
 {
 	test_tmpdir(dir, sizeof(dir), "test_explain");
+
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	snprintf(known, sizeof(known), "%s/known_hosts", dir);
 	RUN(no_method);
 	RUN(lacks_others);

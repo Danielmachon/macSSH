@@ -70,6 +70,7 @@ void log_set_level(enum log_level level)
 {
 	if (level > LOG_TRACE)
 		level = LOG_TRACE;
+
 	log_level = level;
 }
 
@@ -96,17 +97,23 @@ static size_t utf8_shown(const unsigned char *s, size_t len)
 	for (size_t f = 0; f < ARRAY_SIZE(utf8_forms) && !n; f++)
 		if ((s[0] & utf8_forms[f].mask) == utf8_forms[f].lead)
 			n = f + UTF8_FORM_FIRST;
+
 	if (!n || n > len)
 		return 0;
+
 	v = s[0] & ~utf8_forms[n - UTF8_FORM_FIRST].mask;
+
 	for (size_t i = 1; i < n; i++) {
 		if ((s[i] & UTF8_CONT_MASK) != UTF8_CONT)
 			return 0;
+
 		v = v << UTF8_CONT_BITS | (s[i] & UTF8_CONT_VALUE);
 	}
+
 	if (v < utf8_forms[n - UTF8_FORM_FIRST].min || v > UTF8_MAX ||
 	    (v >= UTF8_SURR_FIRST && v <= UTF8_SURR_LAST))
 		return 0;
+
 	for (size_t h = 0; h < ARRAY_SIZE(utf8_hidden); h++)
 		if (v >= utf8_hidden[h].first && v <= utf8_hidden[h].last)
 			return 0;
@@ -127,6 +134,7 @@ size_t log_escape(char *out, const char *in)
 
 	while (len) {
 		k = log_utf8 ? utf8_shown(s, len) : 0;
+
 		if (s[0] >= ' ' && s[0] <= '~' && s[0] != '\\') {
 			out[n++] = s[0];
 			k = 1;
@@ -138,9 +146,11 @@ size_t log_escape(char *out, const char *in)
 			n += LOG_ESC_LEN;
 			k = 1;
 		}
+
 		s += k;
 		len -= k;
 	}
+
 	out[n] = '\0';
 
 	return n;
@@ -149,8 +159,8 @@ size_t log_escape(char *out, const char *in)
 void log_msg(enum log_level level, const char *fmt, ...)
 {
 	/* Each byte escaped, then the cut mark, a newline and a NUL. */
-	char msg[LOG_LINE_MAX];
 	char line[LOG_ESC_LEN * LOG_LINE_MAX + sizeof(LOG_CUT) + 1];
+	char msg[LOG_LINE_MAX];
 	va_list ap;
 	size_t n;
 	int len;
@@ -164,14 +174,17 @@ void log_msg(enum log_level level, const char *fmt, ...)
 	va_start(ap, fmt);
 	len = vsnprintf(msg, sizeof(msg), fmt, ap);
 	va_end(ap);
+
 	if (len < 0)
 		msg[0] = '\0';
 
 	n = log_escape(line, msg);
+
 	if (len >= (int)sizeof(msg)) {
 		memcpy(line + n, LOG_CUT, strlen(LOG_CUT));
 		n += strlen(LOG_CUT);
 	}
+
 	line[n++] = '\n';
 	line[n] = '\0';
 

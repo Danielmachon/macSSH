@@ -50,8 +50,10 @@ static int sent(struct side *s, struct buf *b)
 		CHECK_EQ(packet_feed(&s->peer, data, len), 0);
 		CHECK_EQ(packet_out_done(&s->p, len), 0);
 	}
+
 	if (packet_next(&s->peer, &pl, &len))
 		return -1;
+
 	buf_init(b, MSG_MAX);
 	CHECK_EQ(buf_put_bytes(b, pl, len), 0);
 
@@ -76,6 +78,7 @@ static int recv_buf(struct side *s, struct buf *b)
 		memcpy(s->got, s->ch.data, s->ch.data_len);
 		s->got_len = s->ch.data_len;
 	}
+
 	buf_free(b);
 
 	return ret;
@@ -127,6 +130,7 @@ static void opened(struct side *s)
 		CHECK(!rd_string(&r, &kind, &n) && n == 7 &&
 		      !memcmp(kind, "session", 7));
 	}
+
 	CHECK(!rd_u32(&r, &v) && v == 0);
 	CHECK(!rd_u32(&r, &v) && v == CHANNEL_WINDOW);
 	CHECK(!rd_u32(&r, &v) && v == CHANNEL_PACKET);
@@ -142,8 +146,10 @@ static int data(struct side *s, size_t n, bool extended, uint32_t code)
 
 	msg(&b, extended ? SSH_MSG_CHANNEL_EXTENDED_DATA :
 			   SSH_MSG_CHANNEL_DATA);
+
 	if (extended)
 		CHECK_EQ(buf_put_u32(&b, code), 0);
+
 	memset(bytes, 'd', n);
 	CHECK_EQ(buf_put_string(&b, bytes, n), 0);
 
@@ -174,9 +180,9 @@ static bool string_is(struct rd *r, const char *want)
 
 TEST(requests)
 {
-	static const uint8_t modes[] = { 0x35, 0, 0, 0, 1, 0 };
-	static const struct channel_winsize ws = { 80, 24, 640, 384 };
 	static const struct channel_winsize ws2 = { 100, 30, 0x12345678, 7 };
+	static const struct channel_winsize ws = { 80, 24, 640, 384 };
+	static const uint8_t modes[] = { 0x35, 0, 0, 0, 1, 0 };
 	struct side s;
 	struct buf b;
 	struct rd r;
@@ -205,6 +211,7 @@ TEST(requests)
 		CHECK(!rd_string(&r, &m, &n) && n == sizeof(modes) &&
 		      !memcmp(m, modes, n));
 	}
+
 	CHECK_EQ(rd_end(&r), 0);
 	buf_free(&b);
 	r = check_sent(&s, &b, SSH_MSG_CHANNEL_REQUEST);
@@ -269,8 +276,10 @@ TEST(sending)
 
 		CHECK(!rd_string(&r, &p, &n) && n == PEER_MAX);
 	}
+
 	buf_free(&b);
 	CHECK_EQ(channel_send(&s.ch, bytes, PEER_MAX), 0);
+
 	/* 20 left of the window. */
 	CHECK_EQ(channel_room(&s.ch), PEER_WINDOW - 2 * PEER_MAX);
 	CHECK_EQ(channel_send(&s.ch, bytes, PEER_WINDOW - 2 * PEER_MAX), 0);
@@ -279,12 +288,14 @@ TEST(sending)
 	CHECK_EQ(buf_put_u32(&b, 1000), 0);
 	CHECK_EQ(recv_buf(&s, &b), CHANNEL_WAIT);
 	CHECK_EQ(channel_room(&s.ch), PEER_MAX);
+
 	/* After EOF, nothing. */
 	CHECK_EQ(channel_eof(&s.ch), 0);
 	CHECK_EQ(channel_eof(&s.ch), -EINVAL);
 	CHECK_EQ(channel_room(&s.ch), 0);
 	CHECK_EQ(channel_send(&s.ch, bytes, 1), -EINVAL);
 	drain(&s);
+
 	/* A window past 2^32 - 1. */
 	msg(&b, SSH_MSG_CHANNEL_WINDOW_ADJUST);
 	CHECK_EQ(buf_put_u32(&b, UINT32_MAX - 1000 + 1), 0);
@@ -316,6 +327,7 @@ TEST(receiving)
 	CHECK_EQ(s.got_len, 3);
 	CHECK_EQ(data(&s, 0, false, 0), CHANNEL_WAIT);
 	CHECK_EQ(s.ch.recv_window, CHANNEL_WINDOW - 8);
+
 	/* More taken than came. */
 	CHECK_EQ(channel_consumed(&s.ch, 9), -EINVAL);
 	CHECK_EQ(channel_consumed(&s.ch, 8), 0);
@@ -324,13 +336,16 @@ TEST(receiving)
 	/* Fill the window; half of it gone on opens it again. */
 	for (int i = 0; i < CHANNEL_WINDOW / CHANNEL_PACKET - 1; i++)
 		CHECK_EQ(data(&s, CHANNEL_PACKET, false, 0), CHANNEL_DATA);
+
 	CHECK_EQ(data(&s, CHANNEL_PACKET, false, 0), -EPROTO);
 	teardown(&s);
 
 	opened(&s);
 	drain(&s);
+
 	for (int i = 0; i < CHANNEL_WINDOW / CHANNEL_PACKET; i++)
 		CHECK_EQ(data(&s, CHANNEL_PACKET, false, 0), CHANNEL_DATA);
+
 	CHECK_EQ(s.ch.recv_window, 0);
 	CHECK_EQ(channel_consumed(&s.ch, CHANNEL_WINDOW / 2 - 1), 0);
 	CHECK_EQ(sent(&s, &b), -1);
@@ -340,6 +355,7 @@ TEST(receiving)
 	buf_free(&b);
 	CHECK_EQ(s.ch.recv_window, CHANNEL_WINDOW / 2);
 	CHECK_EQ(data(&s, CHANNEL_PACKET, false, 0), CHANNEL_DATA);
+
 	/* Counted afresh: no adjust for one packet more. */
 	CHECK_EQ(channel_consumed(&s.ch, CHANNEL_PACKET), 0);
 	CHECK_EQ(sent(&s, &b), -1);
@@ -387,6 +403,7 @@ TEST(exit_and_close)
 	CHECK(!strcmp(s.ch.exit_signal, "TERM"));
 	CHECK(s.ch.core_dumped);
 	CHECK(!strcmp(s.ch.text, "ended\x1b"));
+
 	/* Requests not taken get a failure if they want a reply. */
 	msg(&b, SSH_MSG_CHANNEL_REQUEST);
 	CHECK_EQ(buf_put_cstring(&b, "keepalive@openssh.com"), 0);
@@ -399,6 +416,7 @@ TEST(exit_and_close)
 	CHECK_EQ(buf_put_bool(&b, false), 0);
 	CHECK_EQ(recv_buf(&s, &b), CHANNEL_WAIT);
 	CHECK_EQ(sent(&s, &b), -1);
+
 	/* The server closes; we answer, once. */
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_CLOSE), CHANNEL_CLOSED);
 	check_sent(&s, &b, SSH_MSG_CHANNEL_CLOSE);
@@ -440,6 +458,7 @@ TEST(opening)
 		text[sizeof(text) - 1] = '\0';
 		CHECK_EQ(buf_put_cstring(&b, text), 0);
 	}
+
 	CHECK_EQ(buf_put_cstring(&b, ""), 0);
 	CHECK_EQ(recv_buf(&s, &b), -ECONNREFUSED);
 	CHECK_EQ(strlen(s.ch.text), CHANNEL_TEXT_MAX);
@@ -485,11 +504,13 @@ TEST(opening)
 	CHECK_EQ(recv_buf(&s, &b), -EBADMSG);
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_EOF), -EBADMSG);
 	teardown(&s);
+
 	/* No channel number; the error stays. */
 	opened(&s);
 	CHECK_EQ(channel_recv(&s.ch, (const uint8_t *)"\x60", 1), -EBADMSG);
 	CHECK_EQ(recv_simple(&s, SSH_MSG_CHANNEL_EOF), -EBADMSG);
 	teardown(&s);
+
 	/* After an error, nothing more goes out. */
 	opened(&s);
 	drain(&s);
@@ -514,6 +535,7 @@ TEST(opening)
 	CHECK(!rd_u32(&r, &v) && v == 5);
 	CHECK(!rd_u32(&r, &v) && v == 1);
 	buf_free(&b);
+
 	/* Others are the caller's. */
 	buf_init(&b, MSG_MAX);
 	CHECK_EQ(buf_put_u8(&b, SSH_MSG_GLOBAL_REQUEST), 0);
@@ -561,13 +583,14 @@ TEST(malformed)
 	};
 
 	for (size_t m = 0; m < ARRAY_SIZE(msgs); m++) {
-		char hex[MSG_MAX];
-		uint8_t pl[MSG_MAX];
 		size_t len, read, h = 0;
+		uint8_t pl[MSG_MAX];
+		char hex[MSG_MAX];
 
 		for (const char *c = msgs[m].hex; *c; c++)
 			if (*c != ' ')
 				hex[h++] = *c;
+
 		hex[h] = '\0';
 		len = test_hex(hex, pl, sizeof(pl) - 1);
 		read = msgs[m].read ? msgs[m].read : len;
@@ -575,18 +598,21 @@ TEST(malformed)
 		/* Cut short, whole, with a zero byte more. */
 		for (size_t n = 1; n <= len + 1; n++) {
 			struct side s;
-			bool taken;
 			int ret, want;
+			bool taken;
 
 			if (msgs[m].state == OPENING) {
 				setup(&s);
 				CHECK_EQ(channel_open(&s.ch, &s.p), 0);
 			} else {
 				opened(&s);
+
 				if (msgs[m].state == ASKED)
 					CHECK_EQ(channel_exec(&s.ch, "x"), 0);
+
 				drain(&s);
 			}
+
 			pl[len] = 0;
 			ret = channel_recv(&s.ch, pl, n);
 			taken = msgs[m].read ? n >= read : n == len;
@@ -596,6 +622,7 @@ TEST(malformed)
 					m, n, ret);
 				CHECK(0);
 			}
+
 			teardown(&s);
 		}
 	}

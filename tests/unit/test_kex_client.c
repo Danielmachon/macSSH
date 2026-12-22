@@ -131,6 +131,7 @@ static void srv_send(struct server *s, const uint8_t *payload, size_t len)
 	int err = packet_send(&s->p, payload, len);
 
 	CHECK_EQ(err, 0);
+
 	if (err && !s->err)
 		s->err = err;
 }
@@ -148,14 +149,17 @@ static void srv_kexinit(struct server *s)
 	buf_reset(&s->i_s);
 	CHECK_EQ(buf_put_u8(&s->i_s, SSH_MSG_KEXINIT), 0);
 	CHECK_EQ(buf_put_bytes(&s->i_s, "fedcba9876543210", 16), 0);
+
 	for (int i = 0; i < KEX_LISTS; i++)
 		CHECK_EQ(buf_put_cstring(&s->i_s, s->lists[i]), 0);
+
 	CHECK_EQ(buf_put_bool(&s->i_s, s->guess), 0);
 	CHECK_EQ(buf_put_u32(&s->i_s, 0), 0);
 	buf_init(&b, PACKET_LEN_MAX);
 	CHECK_EQ(buf_put_bytes(&b, s->i_s.data, s->i_s.len), 0);
 	srv_send_buf(s, &b);
 	s->kexinit_sent = true;
+
 	if (s->guess) {
 		/* Of a method's numbers, the only one it may send now. */
 		static const uint8_t guessed[] = {
@@ -178,16 +182,21 @@ static enum crypto_aead_alg srv_cipher(const struct server *s,
 	while (name_list_next(&list, &list_len, &name, &len)) {
 		if (len > SSH_NAME_MAX)
 			continue;
+
 		memcpy(n, name, len);
 		n[len] = 0;
+
 		if (!name_list_has((const uint8_t *)s->lists[l],
 				   strlen(s->lists[l]), n))
 			continue;
+
 		if (!strcmp(n, KEX_AES256_GCM))
 			return CRYPTO_AES256_GCM;
+
 		if (!strcmp(n, KEX_CHACHA20))
 			return CRYPTO_CHACHA20_POLY1305;
 	}
+
 	CHECK(0);
 
 	return CRYPTO_AES256_GCM;
@@ -202,6 +211,7 @@ static void srv_recv_kexinit(struct server *s, const uint8_t *pl, size_t len)
 	CHECK_EQ(buf_put_bytes(&s->i_c, pl, len), 0);
 	s->algs.cipher_c2s = srv_cipher(s, &ki, KEX_LIST_CIPHER_C2S);
 	s->algs.cipher_s2c = srv_cipher(s, &ki, KEX_LIST_CIPHER_S2C);
+
 	if (!s->kexinit_sent)
 		srv_kexinit(s);
 }
@@ -215,8 +225,10 @@ static void put_blob(struct buf *out, const char *name, const uint8_t *data,
 	buf_init(&b, 4096);
 	CHECK_EQ(buf_put_cstring(&b, name), 0);
 	CHECK_EQ(buf_put_string(&b, data, len), 0);
+
 	if (trailing)
 		CHECK_EQ(buf_put_u8(&b, 0), 0);
+
 	CHECK_EQ(buf_put_string(out, b.data, b.len), 0);
 	buf_free(&b);
 }
@@ -224,19 +236,19 @@ static void put_blob(struct buf *out, const char *name, const uint8_t *data,
 static void srv_recv_init(struct server *s, const struct version *v,
 			  const uint8_t *pl, size_t len)
 {
-	static const uint8_t newkeys = SSH_MSG_NEWKEYS;
-	uint8_t reply[CRYPTO_KEM_REPLY_LEN], key[CRYPTO_KEM_K_LEN];
-	uint8_t sig[CRYPTO_SIG_LEN], pub[CRYPTO_SIG_PUB_LEN + 1] = { 0 };
-	const struct crypto_sig_key *signer = s->key;
-	const uint8_t *c_init;
-	size_t c_init_len, pub_len = CRYPTO_SIG_PUB_LEN;
-	size_t sig_len = CRYPTO_SIG_LEN, reply_len = CRYPTO_KEM_REPLY_LEN;
 	const char *key_name = KEX_HOST_KEY_ALG, *sig_name = KEX_HOST_KEY_ALG;
+	size_t sig_len = CRYPTO_SIG_LEN, reply_len = CRYPTO_KEM_REPLY_LEN;
+	uint8_t sig[CRYPTO_SIG_LEN], pub[CRYPTO_SIG_PUB_LEN + 1] = { 0 };
+	uint8_t reply[CRYPTO_KEM_REPLY_LEN], key[CRYPTO_KEM_K_LEN];
+	size_t c_init_len, pub_len = CRYPTO_SIG_PUB_LEN;
+	static const uint8_t newkeys = SSH_MSG_NEWKEYS;
+	const struct crypto_sig_key *signer = s->key;
 	struct crypto_aead *send;
 	struct kex_hash_input in;
+	const uint8_t *c_init;
 	struct buf k_s, b;
-	struct rd r;
 	uint8_t type;
+	struct rd r;
 
 	rd_init(&r, pl, len);
 	CHECK_EQ(rd_u8(&r, &type), 0);
@@ -288,14 +300,19 @@ static void srv_recv_init(struct server *s, const struct version *v,
 		.k = key, .k_len = sizeof(key),
 	};
 	CHECK_EQ(kex_exchange_hash(&in, s->h, sizeof(s->h)), 0);
+
 	if (!s->done)
 		memcpy(s->sid, s->h, sizeof(s->h));
+
 	if (s->fault == F_SIG_OTHER_HASH)
 		s->h[0] ^= 1;
+
 	CHECK_EQ(crypto_sig_sign(signer, s->h, sizeof(s->h), sig,
 				 sizeof(sig)), 0);
+
 	if (s->fault == F_SIG_OTHER_HASH)
 		s->h[0] ^= 1;
+
 	if (s->fault == F_SIG_FLIP)
 		sig[100] ^= 0x10;
 
@@ -304,8 +321,10 @@ static void srv_recv_init(struct server *s, const struct version *v,
 	CHECK_EQ(buf_put_bytes(&b, k_s.data, k_s.len), 0);
 	CHECK_EQ(buf_put_string(&b, reply, reply_len), 0);
 	put_blob(&b, sig_name, sig, sig_len, s->fault == F_SIG_TRAILING);
+
 	if (s->fault == F_TRAILING)
 		CHECK_EQ(buf_put_u8(&b, 0), 0);
+
 	buf_free(&k_s);
 	srv_send_buf(s, &b);
 
@@ -333,8 +352,10 @@ static void srv_ext_info_with(struct server *s, const char *ping,
 	CHECK_EQ(buf_put_cstring(&b, "0"), 0);
 	CHECK_EQ(buf_put_cstring(&b, "ping@openssh.com"), 0);
 	CHECK_EQ(buf_put_cstring(&b, ping), 0);
+
 	if (trailing)
 		CHECK_EQ(buf_put_u8(&b, 0), 0);
+
 	srv_send_buf(s, &b);
 }
 
@@ -349,6 +370,7 @@ static void srv_recv(struct conn *c, const uint8_t *pl, size_t len)
 	struct buf b;
 
 	s->got[pl[0]]++;
+
 	switch (pl[0]) {
 	case SSH_MSG_KEXINIT:
 		srv_recv_kexinit(s, pl, len);
@@ -360,6 +382,7 @@ static void srv_recv(struct conn *c, const uint8_t *pl, size_t len)
 		packet_set_recv_key(&s->p, s->recv_next);
 		s->recv_next = NULL;
 		s->kexinit_sent = false;
+
 		if (!s->done++ && s->ext_info)
 			srv_ext_info(s);
 		break;
@@ -381,6 +404,7 @@ static bool carry(struct packet *from, struct packet *to)
 	packet_out(from, &data, &len);
 	if (!len)
 		return false;
+
 	CHECK(len <= packet_room(to));
 	CHECK_EQ(packet_feed(to, data, len), 0);
 	CHECK_EQ(packet_out_done(from, len), 0);
@@ -395,17 +419,20 @@ static bool carry(struct packet *from, struct packet *to)
 static int run(struct conn *c)
 {
 	const uint8_t *pl;
-	size_t len;
 	bool moved = true;
+	size_t len;
 	int err;
 
 	while (moved) {
 		moved = carry(&c->p, &c->s.p);
 		while ((err = packet_next(&c->s.p, &pl, &len)) == 0)
 			srv_recv(c, pl, len);
+
 		CHECK_EQ(err, -EAGAIN);
+
 		if (c->s.err)
 			return c->s.err;
+
 		moved |= carry(&c->s.p, &c->p);
 		while ((err = packet_next(&c->p, &pl, &len)) == 0) {
 			err = kex_recv(&c->k, pl, len);
@@ -414,6 +441,7 @@ static int run(struct conn *c)
 			else if (err)
 				return err;
 		}
+
 		if (err != -EAGAIN)
 			return err;
 	}
@@ -570,9 +598,9 @@ TEST(guess)
 /* EXT_INFO counts only as the first message after the first NEWKEYS. */
 TEST(ext_info)
 {
-	static const uint8_t ignore[] = { SSH_MSG_IGNORE, 0, 0, 0, 0 };
 	static const uint8_t short_ext[] = { SSH_MSG_EXT_INFO, 0, 0, 0, 1 };
 	static const uint8_t none_ext[] = { SSH_MSG_EXT_INFO, 0, 0, 0, 0 };
+	static const uint8_t ignore[] = { SSH_MSG_IGNORE, 0, 0, 0, 0 };
 	struct conn c;
 
 	/* After another message it is the session's. */
@@ -649,6 +677,7 @@ TEST(rekey)
 	conn_init(&c, NULL);
 	CHECK_EQ(first_kex(&c), 0);
 	memcpy(sid, c.k.session_id, sizeof(sid));
+
 	for (unsigned int i = 0; i < 4; i++) {
 		if (i % 2) {
 			srv_kexinit(&c.s);
@@ -657,6 +686,7 @@ TEST(rekey)
 			CHECK(kex_busy(&c.k));
 			CHECK_EQ(kex_rekey(&c.k), -EBUSY);
 		}
+
 		CHECK_EQ(run(&c), 0);
 		CHECK_EQ(c.k.done, 2 + i);
 		CHECK_EQ(c.s.got[SSH_MSG_NEWKEYS], 2 + i);
@@ -668,7 +698,9 @@ TEST(rekey)
 		check_clean(&c.k);
 		check_service(&c);
 	}
+
 	CHECK_EQ(c.host_key_calls, 1);
+
 	/* No markers and no EXT_INFO after the first. */
 	CHECK_EQ(c.passed[SSH_MSG_EXT_INFO], 0);
 	conn_free(&c);
@@ -848,8 +880,8 @@ TEST(order)
 	};
 	uint8_t msg[2] = { 0, 0 };
 	const uint8_t *pl;
-	size_t len;
 	struct conn c;
+	size_t len;
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad_any); i++) {
 		conn_init(&c, NULL);
@@ -858,6 +890,7 @@ TEST(order)
 		CHECK_EQ(kex_recv(&c.k, msg, 2), -EPROTO);
 		conn_free(&c);
 	}
+
 	for (size_t i = 0; i < ARRAY_SIZE(unknown); i++) {
 		conn_init(&c, NULL);
 		up_to_reply(&c);
@@ -867,12 +900,14 @@ TEST(order)
 		conn_init(&c, NULL);
 		CHECK_EQ(first_kex(&c), 0);
 		CHECK_EQ(kex_recv(&c.k, msg, 2), KEX_PASS);
+
 		/* In a rekey too (RFC 4253 section 7.1). */
 		CHECK_EQ(kex_rekey(&c.k), 0);
 		CHECK_EQ(kex_recv(&c.k, msg, 2), KEX_PASS);
 		CHECK(kex_busy(&c.k) && !c.k.err);
 		conn_free(&c);
 	}
+
 	for (size_t i = 0; i < ARRAY_SIZE(bad_in_kex); i++) {
 		conn_init(&c, NULL);
 		up_to_reply(&c);
@@ -890,6 +925,7 @@ TEST(order)
 		CHECK_EQ(c.k.done, 2);
 		conn_free(&c);
 	}
+
 	for (size_t i = 0; i < ARRAY_SIZE(ok_in_kex); i++) {
 		conn_init(&c, NULL);
 		c.s.ext_info = false;
@@ -1006,6 +1042,7 @@ int main(void)
 	    crypto_sig_key_generate(&key_b, priv, sizeof(priv)) ||
 	    crypto_sig_key_public(key_a, pub_a, sizeof(pub_a)))
 		return EXIT_FAILURE;
+
 	RUN(exchange);
 	RUN(server_first);
 	RUN(guess);

@@ -41,12 +41,14 @@ int base64_encode(char *out, size_t size, const void *in, size_t n,
 
 	if (size <= base64_len(n, pad))
 		return -EMSGSIZE;
+
 	for (size_t i = 0; i < n; i += B64_GROUP) {
 		size_t left = n - i < B64_GROUP ? n - i : B64_GROUP;
 		uint32_t v = 0;
 
 		for (size_t j = 0; j < B64_GROUP; j++)
 			v = v << BYTE_BITS | (j < left ? p[i + j] : 0);
+
 		/* Each byte makes a character, and one more; then padding. */
 		for (size_t j = 0; j < B64_CHARS; j++) {
 			int shift = B64_BITS * (B64_CHARS - 1 - j);
@@ -57,6 +59,7 @@ int base64_encode(char *out, size_t size, const void *in, size_t n,
 				out[o++] = B64_PAD;
 		}
 	}
+
 	out[o] = '\0';
 
 	return 0;
@@ -111,6 +114,7 @@ int base64_decode(uint8_t *out, size_t max, size_t *n, const char *in,
 
 	if (len % B64_CHARS)
 		return -EBADMSG;
+
 	for (size_t i = 0; i < len; i += B64_CHARS) {
 		const char *g = in + i;
 		size_t pads = 0, bytes;
@@ -120,26 +124,33 @@ int base64_decode(uint8_t *out, size_t max, size_t *n, const char *in,
 		while (i + B64_CHARS == len && pads < B64_PAD_MAX &&
 		       g[B64_CHARS - 1 - pads] == B64_PAD)
 			pads++;
+
 		bytes = B64_GROUP - pads;
+
 		for (size_t j = 0; j < B64_CHARS; j++) {
 			int c = j <= bytes ? value(g[j]) : 0;
 
 			bad |= (uint32_t)c >> TOP_BIT;
 			v = v << B64_BITS | ((uint32_t)c & B64_MASK);
 		}
+
 		/* Canonical: the bits that make no byte are zero. */
 		bad |= v & ((1U << (BYTE_BITS * pads)) - 1);
+
 		if (max - o < bytes) {
 			CT_PUBLIC(&bad, sizeof(bad));
 			return bad ? -EBADMSG : -EMSGSIZE;
 		}
+
 		for (size_t j = 0; j < bytes; j++)
 			out[o++] = v >> (BYTE_BITS * (B64_GROUP - 1 - j));
 	}
+
 	/* Whether it is well formed is public. */
 	CT_PUBLIC(&bad, sizeof(bad));
 	if (bad)
 		return -EBADMSG;
+
 	*n = o;
 
 	return 0;

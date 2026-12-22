@@ -28,6 +28,7 @@ static void check_string(int (*put)(struct buf *, const void *, size_t),
 		assert(m == n && (!n || !memcmp(p, q, n)));
 		assert(rd_end(&r) == 0);
 	}
+
 	buf_free(&b);
 }
 
@@ -41,6 +42,7 @@ static void check_int(uint64_t v, int width)
 	bool t;
 
 	buf_init(&b, 16);
+
 	switch (width) {
 	case 1:
 		assert(buf_put_bool(&b, v) == 0);
@@ -58,6 +60,7 @@ static void check_int(uint64_t v, int width)
 		assert(rd_u64(&r, &u64) == 0 && u64 == v);
 		break;
 	}
+
 	assert(rd_end(&r) == 0);
 	buf_free(&b);
 }
@@ -68,10 +71,12 @@ static void check_name(const uint8_t *name, size_t len)
 	size_t at = 0;
 
 	assert(len && len <= SSH_NAME_MAX);
+
 	for (size_t i = 0; i < len; i++) {
 		assert(name[i] > ' ' && name[i] < 0x7f && name[i] != ',');
 		at += name[i] == '@';
 	}
+
 	assert(at <= 1);
 }
 
@@ -124,6 +129,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 				check_string(buf_put_string, rd_name_list, p,
 					     n);
+
 				while (name_list_next(&p, &n, &name, &len))
 					check_name(name, len);
 			}
@@ -141,6 +147,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		}
 
 		assert(r.off <= r.len);
+
 		if (ret) {
 			assert(r.off == before);
 			break;

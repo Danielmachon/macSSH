@@ -57,8 +57,8 @@ static const char *host_keys;
  */
 static const char *proxy(const char *name, const char *extra, char *log)
 {
-	static char opt[3 * PATH_SIZE];
 	char cfg[PATH_SIZE], keys[3 * PATH_SIZE];
+	static char opt[3 * PATH_SIZE];
 	FILE *f;
 
 	snprintf(cfg, sizeof(cfg), "%s/%s.cfg", run_dir, name);
@@ -66,8 +66,10 @@ static const char *proxy(const char *name, const char *extra, char *log)
 	unlink(log);
 	f = fopen(cfg, "w");
 	CHECK(f);
+
 	if (!f)
 		exit(EXIT_FAILURE);
+
 	snprintf(keys, sizeof(keys), "HostKey %s/keys/host_mldsa\n"
 		 "HostKey %s/keys/host_ed25519\n", dir, dir);
 	fprintf(f,
@@ -98,8 +100,10 @@ static void make_argv(char **argv, const char *const *args)
 	argv[n++] = "none";
 	argv[n++] = "-o";
 	argv[n++] = "GlobalKnownHostsFile none";
+
 	for (; *args && n + 1 < ARGS_MAX; args++)
 		argv[n++] = (char *)*args;
+
 	argv[n] = NULL;
 }
 
@@ -138,25 +142,33 @@ static void run(struct result *res, const char *const *args)
 	fflush(stderr);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		int in = open(stdin_path ? stdin_path : "/dev/null", O_RDONLY);
 
 		setsid();
+
 		/* As a shell starts it, whatever we ignore here. */
 		signal(SIGPIPE, SIG_DFL);
 		dup2(in, STDIN_FILENO);
 		dup2(fileno(out), STDOUT_FILENO);
 		dup2(fileno(err), STDERR_FILENO);
+
 		if (closed_in)
 			close(STDIN_FILENO);
+
 		if (closed_err)
 			close(STDERR_FILENO);
+
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
+
 	res->status = -1;
+
 	if (waitpid(pid, &status, 0) == pid && WIFEXITED(status))
 		res->status = WEXITSTATUS(status);
+
 	slurp(out, res->out);
 	slurp(err, res->err);
 }
@@ -169,47 +181,57 @@ static void run_pty(struct result *res, const char *const *args,
 		    const char *answer)
 {
 	char *argv[ARGS_MAX];
-	size_t n = 0;
 	int master, status;
+	size_t n = 0;
 	pid_t pid;
 
 	make_argv(argv, args);
 	fflush(stderr);
 	pid = forkpty(&master, NULL, NULL, NULL);
 	CHECK(pid >= 0);
+
 	if (pid < 0)
 		return;
+
 	if (!pid) {
 		signal(SIGPIPE, SIG_DFL);
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
+
 	/* Typed now, it waits in the terminal until it is read. */
 	if (pty_input)
 		CHECK_EQ(write(master, pty_input, strlen(pty_input)),
 			 (ssize_t)strlen(pty_input));
+
 	for (;;) {
 		struct pollfd p = { .fd = master, .events = POLLIN };
 		ssize_t got;
 
 		if (poll(&p, 1, WAIT_MS) != 1)
 			break;
+
 		got = read(master, res->out + n, OUT_MAX - 1 - n);
+
 		/* EIO once macssh has ended. */
 		if (got <= 0)
 			break;
+
 		n += got;
 		res->out[n] = '\0';
+
 		if (answer && strstr(res->out, "? ")) {
 			CHECK_EQ(write(master, answer, strlen(answer)),
 				 (ssize_t)strlen(answer));
 			answer = NULL;
 		}
 	}
+
 	res->out[n] = '\0';
 	res->err[0] = '\0';
 	close(master);
 	res->status = -1;
+
 	if (waitpid(pid, &status, 0) == pid && WIFEXITED(status))
 		res->status = WEXITSTATUS(status);
 }
@@ -223,6 +245,7 @@ static void has(const char *text, const char *what)
 {
 	if (!strstr(text, what))
 		fprintf(stderr, "wanted \"%s\" in: %s\n", what, text);
+
 	CHECK(strstr(text, what));
 }
 
@@ -235,6 +258,7 @@ static void read_file(const char *path, char *out, size_t size)
 		n = fread(out, 1, size - 1, f);
 		fclose(f);
 	}
+
 	out[n] = '\0';
 }
 
@@ -243,12 +267,16 @@ static void put_known(const char *text)
 	FILE *f;
 
 	unlink(known);
+
 	if (!text)
 		return;
+
 	f = fopen(known, "w");
 	CHECK(f && fputs(text, f) >= 0);
+
 	if (f)
 		fclose(f);
+
 	CHECK_EQ(chmod(known, 0600), 0);
 }
 
@@ -259,9 +287,11 @@ static void read_log(const char *log, char *out, size_t size)
 
 	for (int i = 0; i < 20; i++) {
 		read_file(log, out, size);
+
 		if (strstr(out, "Received disconnect") ||
 		    strstr(out, "Unable to negotiate"))
 			break;
+
 		nanosleep(&wait, NULL);
 	}
 }
@@ -298,6 +328,7 @@ static void key_line(const char *pub_path, char *out, size_t size)
 	sp = sp ? strchr(sp + 1, ' ') : NULL;
 	if (sp)
 		*sp = '\0';
+
 	snprintf(out, size, HOST " %s", pub);
 }
 
@@ -325,6 +356,7 @@ TEST(first_contact)
 	line_with_newline(log_text, sizeof(log_text));
 	CHECK(!strcmp(text, log_text));
 	CHECK(keygen_finds(HOST));
+
 	/* Goodbye: SSH_DISCONNECT_BY_APPLICATION. */
 	read_log(log, log_text, sizeof(log_text));
 	has(log_text, "Received disconnect from UNKNOWN port 65535:11:");
@@ -332,8 +364,10 @@ TEST(first_contact)
 	/* The fingerprint pasted, as shown. */
 	p = strstr(r.out, "fingerprint is ");
 	CHECK(p);
+
 	if (!p)
 		return;
+
 	snprintf(fp, sizeof(fp), "%.*s", (int)strcspn(p + 15, ".\r\n"),
 		 p + 15);
 	snprintf(answer, sizeof(answer), "%s\n", fp);
@@ -412,8 +446,8 @@ TEST(hashed)
 
 TEST(changed_and_revoked)
 {
-	static char text[OUT_MAX], log_text[OUT_MAX];
 	char log[PATH_SIZE], pub[PATH_SIZE], user_key[8192];
+	static char text[OUT_MAX], log_text[OUT_MAX];
 	struct result r;
 
 	/* Another ML-DSA key listed for the host: the user's key. */
@@ -451,6 +485,7 @@ TEST(refusals)
 			       log), "--probe", HOST);
 	CHECK_EQ(r.status, 1);
 	has(r.err, "curve25519-sha256");
+
 	/* sshd finds no match either, and ends first. */
 	read_log(log, log_text, sizeof(log_text));
 	has(log_text, "Unable to negotiate");
@@ -497,10 +532,10 @@ static void make_key(const char *name, const char *pass, mode_t mode,
 
 TEST(login)
 {
-	static char known_line[OUT_MAX];
 	char wrong[3 * PATH_SIZE], enc[3 * PATH_SIZE], open_key[3 * PATH_SIZE];
 	char sock[2 * PATH_SIZE], sock_env[3 * PATH_SIZE], cmd[6 * PATH_SIZE];
 	char log[PATH_SIZE], extra[8 * PATH_SIZE];
+	static char known_line[OUT_MAX];
 	struct result r;
 	pid_t pid;
 	FILE *f;
@@ -514,8 +549,10 @@ TEST(login)
 	snprintf(cmd, sizeof(cmd), "%s/banner", run_dir);
 	f = fopen(cmd, "w");
 	CHECK(f && fputs("first line\r\nsecond line\r\n", f) >= 0);
+
 	if (f)
 		fclose(f);
+
 	snprintf(extra, sizeof(extra), "Banner %s\n", cmd);
 	MACSSH(&r, "-o", proxy("login-banner", extra, log), "-o", identity,
 	       HOST, "true");
@@ -531,13 +568,16 @@ TEST(login)
 	CHECK_EQ(r.status, 255);
 	has(r.err, ": permission denied for ");
 	has(r.err, "with 1 key tried");
+
 	/* One key asked about, no more. */
 	read_log(log, known_line, sizeof(known_line));
 	CHECK_EQ(count(known_line, "publickey test pkalg"), 1);
+
 	/* The second key taken, each signed with its own. */
 	MACSSH(&r, "-o", proxy("login-second", NULL, log), "-o", wrong, "-o",
 	       identity, HOST, "true");
 	CHECK_EQ(r.status, 0);
+
 	/* Taken, but the server wants a second key. */
 	MACSSH(&r, "-o", proxy("login-partial",
 			       "AuthenticationMethods publickey,publickey\n",
@@ -560,18 +600,22 @@ TEST(login)
 	unlink(sock);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		if (!freopen("/dev/null", "w", stdout) ||
 		    !freopen("/dev/null", "w", stderr))
 			_exit(EXIT_FAILURE);
+
 		/* Keys added with -c are then never confirmed. */
 		setenv("SSH_ASKPASS", "/bin/false", 1);
 		setenv("SSH_ASKPASS_REQUIRE", "force", 1);
 		execl(agent_bin, "ssh-agent", "-D", "-a", sock, (char *)NULL);
 		_exit(EXIT_FAILURE);
 	}
+
 	for (int i = 0; i < 100 && access(sock, F_OK); i++)
 		usleep(10000);
+
 	snprintf(cmd, sizeof(cmd), "SSH_AUTH_SOCK=%s %s/" OPENSSH
 		 "/ssh-add -q %s/keys/user_mldsa 2>/dev/null", sock, dir, dir);
 	CHECK_EQ(system(cmd), 0);
@@ -606,8 +650,8 @@ TEST(login)
 
 TEST(session)
 {
-	char var[] = "MACSSH_TEST=sent along";
 	char path[2 * PATH_SIZE], log[PATH_SIZE];
+	char var[] = "MACSSH_TEST=sent along";
 	struct result r;
 	FILE *f;
 
@@ -622,8 +666,10 @@ TEST(session)
 	snprintf(path, sizeof(path), "%s/stdin", run_dir);
 	f = fopen(path, "w");
 	CHECK(f && fputs("hello\nthere\n", f) >= 0);
+
 	if (f)
 		fclose(f);
+
 	stdin_path = path;
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
 	       "cat; echo done");
@@ -687,8 +733,10 @@ TEST(pty_modes)
 		   identity, "-t", HOST);
 	pty_input = NULL;
 	CHECK_EQ(r.status, 0);
+
 	for (size_t i = 0; i < ARRAY_SIZE(want); i++)
 		has(r.out, want[i]);
+
 	CHECK(!strstr(r.out, "mode:-"));
 }
 
@@ -699,10 +747,12 @@ static void digest(const char *cmd, char *out)
 	size_t n = 0;
 
 	CHECK(p);
+
 	if (p) {
 		n = fread(out, 1, 64, p);
 		pclose(p);
 	}
+
 	out[n] = '\0';
 }
 
@@ -716,6 +766,7 @@ static int grep_count(const char *path, const char *what)
 	snprintf(cmd, sizeof(cmd), "grep -c -F '%s' %s", what, path);
 	p = popen(cmd, "r");
 	CHECK(p);
+
 	if (p) {
 		CHECK_EQ(fscanf(p, "%d", &n), 1);
 		pclose(p);
@@ -778,10 +829,10 @@ static int known_count(const char *what)
  */
 TEST(update_host_keys)
 {
-	static char line2[OUT_MAX], ed_line[OUT_MAX], text[3 * OUT_MAX];
-	static char before[3 * OUT_MAX];
 	char key2[2 * PATH_SIZE], cmd[6 * PATH_SIZE], keys[6 * PATH_SIZE];
+	static char line2[OUT_MAX], ed_line[OUT_MAX], text[3 * OUT_MAX];
 	char extra[3 * PATH_SIZE], log[PATH_SIZE];
+	static char before[3 * OUT_MAX];
 	struct result r;
 
 	snprintf(key2, sizeof(key2), "%s/host_mldsa2", run_dir);
@@ -885,15 +936,20 @@ static bool shown(int master, pid_t pid, const char *what, int *status)
 
 		if (!what && waitpid(pid, status, WNOHANG) == pid)
 			return true;
+
 		if (poll(&p, 1, POLL_MS) != 1)
 			continue;
+
 		got = read(master, text + n, sizeof(text) - 1 - n);
 		if (got <= 0)
 			continue;
+
 		n += got;
 		text[n] = '\0';
+
 		if (what && strstr(text, what))
 			return true;
+
 		/* Only the end is looked for: keep room. */
 		if (n == sizeof(text) - 1)
 			n = 0;
@@ -928,24 +984,30 @@ TEST(terminal)
 		fflush(stderr);
 		pid = fork();
 		CHECK(pid >= 0);
+
 		if (!pid) {
 			close(master);
+
 			if (login_tty(dup(slave)))
 				_exit(EXIT_FAILURE);
+
 			signal(SIGPIPE, SIG_DFL);
 			execve(macssh_path, argv, envp);
 			_exit(EXIT_FAILURE);
 		}
+
 		/* The command runs: macssh is in its session. */
 		CHECK(shown(master, pid, "started", NULL));
 		flags = fcntl(slave, F_GETFL);
 		CHECK(flags >= 0 && !(flags & O_NONBLOCK));
 		CHECK_EQ(tcgetattr(slave, &during), 0);
 		CHECK_EQ(!(during.c_lflag & (ICANON | ECHO)), raw);
+
 		if (!shown(master, pid, NULL, &status)) {
 			kill(pid, SIGKILL);
 			waitpid(pid, &status, 0);
 		}
+
 		CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
 		flags = fcntl(slave, F_GETFL);
 		CHECK(flags >= 0 && !(flags & O_NONBLOCK));
@@ -965,15 +1027,16 @@ TEST(terminal)
  */
 TEST(pixels)
 {
+	int master, slave, status = 0;
 	struct winsize ws = {
 		.ws_row = 24, .ws_col = 80, .ws_xpixel = 640, .ws_ypixel = 384,
 	};
-	char log[PATH_SIZE];
-	const char *p = proxy("pixels", NULL, log);
-	int master, slave, status = 0;
 	char *argv[ARGS_MAX];
+	char log[PATH_SIZE];
+	const char *p;
 	pid_t pid;
 
+	p = proxy("pixels", NULL, log);
 	make_argv(argv, (const char *const[]){ "-q", "-o", p, "-o", identity,
 		  "-t", HOST, "python3 -c 'import fcntl, struct, sys, termios\n"
 		  "def size():\n"
@@ -985,26 +1048,33 @@ TEST(pixels)
 	fflush(stderr);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		close(master);
+
 		if (login_tty(slave))
 			_exit(EXIT_FAILURE);
+
 		signal(SIGPIPE, SIG_DFL);
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
+
 	close(slave);
 	CHECK(shown(master, pid, "size=24,80,640,384", NULL));
 	ws = (struct winsize){ 30, 100, 1000, 600 };
 	CHECK_EQ(ioctl(master, TIOCSWINSZ, &ws), 0);
+
 	/* The resize goes before what is typed after it. */
 	usleep(POLL_MS * 1000);
 	CHECK_EQ(write(master, "\n", 1), 1);
 	CHECK(shown(master, pid, "size=30,100,1000,600", NULL));
+
 	if (!shown(master, pid, NULL, &status)) {
 		kill(pid, SIGKILL);
 		waitpid(pid, &status, 0);
 	}
+
 	CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
 	close(master);
 }
@@ -1017,48 +1087,60 @@ TEST(pixels)
 TEST(resize_rekey)
 {
 	struct winsize ws = { .ws_row = 24, .ws_col = 80 };
-	char log[PATH_SIZE], buf[OUT_MAX];
-	const char *p = proxy("resize", "RekeyLimit 32K\n", log);
 	int master, slave, status = 0, resizes = 0;
+	char log[PATH_SIZE], buf[OUT_MAX];
 	char *argv[ARGS_MAX];
 	bool ended = false;
+	const char *p;
 	pid_t pid;
 
+	p = proxy("resize", "RekeyLimit 32K\n", log);
 	make_argv(argv, (const char *const[]){ "-q", "-o", p, "-o", identity,
 		  "-tt", HOST, "yes | head -c 3000000", NULL });
 	CHECK_EQ(openpty(&master, &slave, NULL, NULL, &ws), 0);
 	fflush(stderr);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		close(master);
+
 		if (login_tty(slave))
 			_exit(EXIT_FAILURE);
+
 		signal(SIGPIPE, SIG_DFL);
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
+
 	close(slave);
+
 	for (int waited = 0; !ended && waited < 2 * WAIT_MS;) {
 		struct pollfd pf = { .fd = master, .events = POLLIN };
 
 		ws.ws_col = ws.ws_col == 80 ? 81 : 80;
+
 		if (!ioctl(master, TIOCSWINSZ, &ws))
 			resizes++;
+
 		if (poll(&pf, 1, 1) == 1)
 			CHECK(read(master, buf, sizeof(buf)) >= 0 ||
 			      errno == EIO);
 		else
 			waited++;
+
 		ended = waitpid(pid, &status, WNOHANG) == pid;
 	}
+
 	if (!ended) {
 		kill(pid, SIGKILL);
 		waitpid(pid, &status, 0);
 	}
+
 	close(master);
 	CHECK(ended && WIFEXITED(status) && !WEXITSTATUS(status));
 	CHECK_EQ(grep_count(log, "non-transport message"), 0);
+
 	/* It did happen: many exchanges, many resizes taken. */
 	CHECK(grep_count(log, "SSH2_MSG_KEXINIT received") > 10);
 	CHECK(grep_count(log, "window-change") > 10);
@@ -1073,8 +1155,8 @@ TEST(descriptors)
 {
 	char path[2 * PATH_SIZE], text[OUT_MAX], log[PATH_SIZE];
 	const char *p = proxy("descriptors", NULL, log);
-	char *argv[ARGS_MAX];
 	int in, out, status = 0;
+	char *argv[ARGS_MAX];
 	pid_t pid;
 
 	snprintf(path, sizeof(path), "%s/descriptors.out", run_dir);
@@ -1086,6 +1168,7 @@ TEST(descriptors)
 	fflush(stderr);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		signal(SIGPIPE, SIG_DFL);
 		dup2(in, STDIN_FILENO);
@@ -1093,6 +1176,7 @@ TEST(descriptors)
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
+
 	CHECK_EQ(waitpid(pid, &status, 0), pid);
 	CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
 	CHECK(!(fcntl(in, F_GETFL) & O_NONBLOCK));
@@ -1109,9 +1193,9 @@ TEST(descriptors)
  */
 TEST(fatal_signal)
 {
+	int in[PIPE_ENDS], out[PIPE_ENDS], status = 0, flags;
 	char *argv[ARGS_MAX], buf[OUT_MAX], log[PATH_SIZE];
 	const char *p = proxy("fatal-signal", NULL, log);
-	int in[PIPE_ENDS], out[PIPE_ENDS], status = 0, flags;
 	ssize_t n;
 	pid_t pid;
 
@@ -1121,6 +1205,7 @@ TEST(fatal_signal)
 	fflush(stderr);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		signal(SIGPIPE, SIG_DFL);
 		dup2(in[PIPE_READ], STDIN_FILENO);
@@ -1129,6 +1214,7 @@ TEST(fatal_signal)
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
+
 	close(out[PIPE_WRITE]);
 	CHECK(read(out[PIPE_READ], buf, sizeof(buf)) > 0);
 	CHECK_EQ(kill(pid, SIGTERM), 0);
@@ -1147,6 +1233,7 @@ TEST(fatal_signal)
 	fflush(stderr);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		signal(SIGPIPE, SIG_DFL);
 		signal(SIGHUP, SIG_IGN);
@@ -1155,6 +1242,7 @@ TEST(fatal_signal)
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
+
 	close(out[PIPE_WRITE]);
 	CHECK(read(out[PIPE_READ], buf, sizeof(buf)) > 0);
 	CHECK_EQ(kill(pid, SIGHUP), 0);
@@ -1176,6 +1264,7 @@ TEST(closed_fds)
 	struct result r;
 
 	closed_err = true;
+
 	for (int i = 0; i < 2; i++) {
 		closed_in = i;
 		MACSSH(&r, "-v", "-o", proxy("closed-fds", NULL, log), "-o",
@@ -1183,6 +1272,7 @@ TEST(closed_fds)
 		CHECK_EQ(r.status, 0);
 		CHECK(!strcmp(r.out, "ok\n"));
 	}
+
 	closed_err = false;
 	closed_in = false;
 }
@@ -1190,19 +1280,21 @@ TEST(closed_fds)
 /* Its reader gone, the command is ended, and nothing is said of it. */
 TEST(reader_gone)
 {
-	FILE *err = tmpfile();
 	char *argv[ARGS_MAX], buf[OUT_MAX], log[PATH_SIZE];
-	const char *p = proxy("reader-gone", NULL, log);
 	int fds[2], status = 0;
+	FILE *err = tmpfile();
 	bool ended = false;
+	const char *p;
 	pid_t pid;
 
+	p = proxy("reader-gone", NULL, log);
 	make_argv(argv, (const char *const[]){ "-q", "-o", p, "-o", identity,
 		  HOST, "yes", NULL });
 	CHECK(err && !pipe(fds));
 	fflush(stderr);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		int in = open("/dev/null", O_RDONLY);
 
@@ -1214,18 +1306,22 @@ TEST(reader_gone)
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
+
 	close(fds[1]);
 	CHECK(read(fds[0], buf, sizeof(buf)) > 0);
 	close(fds[0]);
+
 	for (int waited = 0; !ended && waited < WAIT_MS; waited += POLL_MS) {
 		ended = waitpid(pid, &status, WNOHANG) == pid;
 		if (!ended)
 			poll(NULL, 0, POLL_MS);
 	}
+
 	if (!ended) {
 		kill(pid, SIGKILL);
 		waitpid(pid, &status, 0);
 	}
+
 	CHECK(ended && WIFEXITED(status));
 	CHECK_EQ(WEXITSTATUS(status), 255);
 	slurp(err, buf);
@@ -1264,7 +1360,9 @@ int main(int argc, char **argv)
 		fputs("usage: interop_macssh DIR\n", stderr);
 		return EXIT_FAILURE;
 	}
+
 	dir = argv[1];
+
 	/* macssh is built in .. from here. */
 	snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh",
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);

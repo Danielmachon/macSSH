@@ -17,6 +17,7 @@ static void fill(uint8_t *p, size_t n, unsigned int seed)
 {
 	for (size_t i = 0; i < n; i++)
 		p[i] = (uint8_t)(i * 131 + seed);
+
 	if (n)
 		p[0] = SSH_MSG_CHANNEL_DATA;
 }
@@ -43,6 +44,7 @@ static void carry(struct packet *from, struct packet *to, size_t chunk)
 		n = len < chunk ? len : chunk;
 		if (n > packet_room(to))
 			n = packet_room(to);
+
 		CHECK_EQ(packet_feed(to, data, n), 0);
 		CHECK_EQ(packet_out_done(from, n), 0);
 		packet_out(from, &data, &len);
@@ -64,12 +66,13 @@ static int raw_next(struct packet *p, const uint8_t *raw, size_t len)
 /* A packet as sent: aligned, padded at least 4 bytes, random padding. */
 TEST(format)
 {
-	struct packet p;
 	const uint8_t *data;
-	size_t len;
 	uint8_t pad1[16];
+	struct packet p;
+	size_t len;
 
 	after_kex_init(&p);
+
 	for (size_t n = 1; n <= 64; n++) {
 		uint32_t plen;
 
@@ -107,19 +110,20 @@ TEST(format)
 /* Payloads of every kind of size, carried in chunks of every size. */
 TEST(round_trip)
 {
+	static const size_t chunks[] = { 1, 3, 8, 4096, PACKET_OUT_MAX };
 	static const size_t sizes[] = {
 		1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 255, 256, 1000, 32768,
 		PACKET_PAYLOAD_MAX,
 	};
-	static const size_t chunks[] = { 1, 3, 8, 4096, PACKET_OUT_MAX };
 
 	for (size_t c = 0; c < ARRAY_SIZE(chunks); c++) {
+		size_t len, sent = 0, got = 0, rounds = 0;
 		struct packet a, b;
 		const uint8_t *pl;
-		size_t len, sent = 0, got = 0, rounds = 0;
 
 		after_kex_init(&a);
 		after_kex_init(&b);
+
 		/* Bounded, so that a bug fails rather than hangs. */
 		while (got < ARRAY_SIZE(sizes) && rounds++ < 1000) {
 			/* Several packets in flight at once. */
@@ -129,6 +133,7 @@ TEST(round_trip)
 					 0);
 				sent++;
 			}
+
 			carry(&a, &b, chunks[c]);
 			while (packet_next(&b, &pl, &len) == 0) {
 				fill(payload, sizes[got], got);
@@ -137,10 +142,13 @@ TEST(round_trip)
 				got++;
 				CHECK_EQ(b.recv_seq, got);
 			}
+
 			CHECK_EQ(b.err, 0);
+
 			if (b.err)
 				break;
 		}
+
 		CHECK_EQ(got, ARRAY_SIZE(sizes));
 		CHECK_EQ(packet_next(&b, &pl, &len), -EAGAIN);
 		CHECK_EQ(a.send_seq, ARRAY_SIZE(sizes));
@@ -224,22 +232,26 @@ TEST(malformed)
  */
 TEST(no_move)
 {
-	struct packet p;
 	const uint8_t *pl[3], *data, *base;
 	uint8_t raw[48] = { 0 };
+	struct packet p;
 	size_t len;
 
 	after_kex_init(&p);
+
 	for (size_t i = 0; i < 3; i++) {
 		put_be32(raw + 16 * i, 12);
 		raw[16 * i + 4] = 10;
 		raw[16 * i + 5] = 100 + i;
 	}
+
 	CHECK_EQ(packet_feed(&p, raw, sizeof(raw)), 0);
+
 	for (size_t i = 0; i < 3; i++) {
 		CHECK_EQ(packet_next(&p, &pl[i], &len), 0);
 		CHECK_EQ(pl[i][0], 100 + i);
 	}
+
 	/* 16 taken, 32 left: no move. 32 taken, 16 left: moved down. */
 	CHECK(pl[1] == pl[0] + 16);
 	CHECK(pl[2] == pl[0]);
@@ -248,8 +260,10 @@ TEST(no_move)
 	packet_free(&p);
 
 	after_kex_init(&p);
+
 	for (size_t i = 0; i < 3; i++)
 		CHECK_EQ(packet_send(&p, raw + 5, 3), 0);
+
 	packet_out(&p, &base, &len);
 	CHECK_EQ(len, 48);
 	CHECK_EQ(packet_out_done(&p, 16), 0);
@@ -266,10 +280,10 @@ TEST(no_move)
 
 TEST(limits)
 {
-	struct packet p;
-	const uint8_t *pl;
 	size_t len, room, n = 0;
 	uint8_t raw[16] = { 0 };
+	const uint8_t *pl;
+	struct packet p;
 
 	/* Received bytes: no more than room for the longest packet. */
 	after_kex_init(&p);
@@ -294,6 +308,7 @@ TEST(limits)
 	after_kex_init(&p);
 	while (packet_send(&p, payload, PACKET_PAYLOAD_MAX) == 0)
 		n++;
+
 	CHECK_EQ(packet_send(&p, payload, PACKET_PAYLOAD_MAX), -ENOBUFS);
 	CHECK(n >= 3);
 	CHECK_EQ(p.err, 0);
@@ -304,6 +319,7 @@ TEST(limits)
 	/* Room made by sending a third of what waits is used too. */
 	while (packet_send(&p, payload, PACKET_PAYLOAD_MAX) == 0)
 		;
+
 	packet_out(&p, &pl, &len);
 	CHECK_EQ(packet_out_done(&p, len / 3), 0);
 	CHECK_EQ(packet_send(&p, payload, PACKET_PAYLOAD_MAX), 0);
@@ -337,8 +353,10 @@ static void pair(struct packet *a, struct packet *b, int alg,
 {
 	after_kex_init(a);
 	after_kex_init(b);
+
 	if (alg < 0)
 		return;
+
 	CHECK_EQ(packet_set_send_key(a, aead(alg, seed)), 0);
 	packet_set_recv_key(b, aead(alg, seed));
 }
@@ -348,12 +366,13 @@ TEST(aead_format)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
 		size_t block = crypto_aead_block_len(algs[i]);
-		struct packet a, b;
 		const uint8_t *data, *pl;
+		struct packet a, b;
 		size_t len, pl_len;
 		uint32_t plen;
 
 		pair(&a, &b, algs[i], 1);
+
 		for (size_t n = 1; n <= 40; n++) {
 			fill(payload, n, n);
 			CHECK_EQ(packet_send(&a, payload, n), 0);
@@ -363,6 +382,7 @@ TEST(aead_format)
 			CHECK_EQ(len, 4 + plen + CRYPTO_AEAD_TAG_LEN);
 			CHECK_EQ(plen % block, 0);
 			CHECK(plen >= 1 + n + 4 && plen < 1 + n + 4 + block);
+
 			/* The payload is not in clear. */
 			CHECK(memcmp(data + 5, payload, n));
 			carry(&a, &b, len);
@@ -370,6 +390,7 @@ TEST(aead_format)
 			CHECK_EQ(pl_len, n);
 			CHECK_MEM(pl, payload, n);
 		}
+
 		packet_free(&a);
 		packet_free(&b);
 	}
@@ -381,9 +402,9 @@ TEST(aead_format)
  */
 TEST(aead_round_trip)
 {
+	static const size_t chunks[] = { 1, 7, 4096, PACKET_OUT_MAX };
 	static const size_t sizes[] = { 1, 15, 16, 17, 4096, 65536,
 					PACKET_PAYLOAD_MAX };
-	static const size_t chunks[] = { 1, 7, 4096, PACKET_OUT_MAX };
 
 	for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
 		for (size_t c = 0; c < ARRAY_SIZE(chunks); c++) {
@@ -397,21 +418,25 @@ TEST(aead_round_trip)
 			CHECK_EQ(packet_next(&b, &pl, &len), 0);
 			CHECK_EQ(packet_set_send_key(&a, aead(algs[i], 7)), 0);
 			packet_set_recv_key(&b, aead(algs[i], 7));
+
 			for (size_t n = 0; n < ARRAY_SIZE(sizes); n++) {
 				size_t rounds = 0;
 				int ret;
 
 				fill(payload, sizes[n], n);
 				CHECK_EQ(packet_send(&a, payload, sizes[n]), 0);
+
 				do {
 					carry(&a, &b, chunks[c]);
 					ret = packet_next(&b, &pl, &len);
 				} while (ret == -EAGAIN && rounds++ < 1000);
+
 				CHECK_EQ(ret, 0);
 				CHECK_EQ(len, sizes[n]);
 				CHECK_MEM(pl, payload, sizes[n]);
 				CHECK_EQ(b.recv_seq, n + 2);
 			}
+
 			CHECK_EQ(a.send_seq, ARRAY_SIZE(sizes) + 1);
 
 			/* New keys replace the old, as on rekeying. */
@@ -437,8 +462,8 @@ TEST(partial)
 
 	for (int alg = -1; alg < (int)ARRAY_SIZE(algs); alg++) {
 		for (size_t i = 0; i < ARRAY_SIZE(sizes); i++) {
-			struct packet a, b;
 			const uint8_t *data, *pl;
+			struct packet a, b;
 			size_t len, pl_len;
 
 			pair(&a, &b, alg < 0 ? -1 : (int)algs[alg], 2);
@@ -450,6 +475,7 @@ TEST(partial)
 				CHECK_EQ(packet_next(&b, &pl, &pl_len),
 					 -EAGAIN);
 			}
+
 			CHECK_EQ(packet_feed(&b, data + len - 1, 1), 0);
 			CHECK_EQ(packet_next(&b, &pl, &pl_len), 0);
 			CHECK_EQ(pl_len, sizes[i]);
@@ -483,10 +509,10 @@ static int next_until_error(struct packet *p)
 TEST(aead_bit_flips)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
-		struct packet a, b;
 		const uint8_t *data;
-		uint8_t pkt[128];
 		size_t len, bad = 0;
+		struct packet a, b;
+		uint8_t pkt[128];
 
 		pair(&a, &b, algs[i], 3);
 		fill(payload, 37, 5);
@@ -505,11 +531,14 @@ TEST(aead_bit_flips)
 			CHECK_EQ(packet_feed(&b, pkt, len), 0);
 			ret = next_until_error(&b);
 			pkt[bit / 8] ^= 1 << bit % 8;
+
 			if (ret != -EBADMSG && ret != -EMSGSIZE)
 				bad++;
+
 			packet_free(&a);
 			packet_free(&b);
 		}
+
 		CHECK_EQ(bad, 0);
 
 		/* Unchanged, it is taken. */
@@ -526,10 +555,10 @@ TEST(aead_bit_flips)
 TEST(aead_misplaced)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
-		struct packet a, b;
 		const uint8_t *data, *pl;
-		uint8_t pkt[64];
+		struct packet a, b;
 		size_t len, pl_len;
+		uint8_t pkt[64];
 
 		/* The same packet twice: the second is refused. */
 		pair(&a, &b, algs[i], 4);
@@ -603,23 +632,29 @@ TEST(aead_malformed)
 
 	for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
 		enum crypto_aead_alg alg = algs[i];
-		bool gcm = alg == CRYPTO_AES256_GCM;
+		bool gcm;
+
+		gcm = alg == CRYPTO_AES256_GCM;
 
 		CHECK_EQ(sealed_next(alg, 32, 4, 36, whole), 0);
 		CHECK_EQ(sealed_next(alg, 32, 30, 36, whole), 0);
+
 		/* Padding too short, or no payload left. */
 		CHECK_EQ(sealed_next(alg, 32, 3, 36, whole), -EBADMSG);
 		CHECK_EQ(sealed_next(alg, 32, 31, 36, whole), -EBADMSG);
 		CHECK_EQ(sealed_next(alg, 32, 255, 36, whole), -EBADMSG);
+
 		/* From the 4 bytes of length alone. */
 		CHECK_EQ(sealed_next(alg, PACKET_LEN_MAX + 16, 4, 36, 4),
 			 -EMSGSIZE);
 		CHECK_EQ(sealed_next(alg, 33, 4, 36, 4), -EBADMSG);
 		CHECK_EQ(sealed_next(alg, 0, 4, 36, 4), -EBADMSG);
 		CHECK_EQ(sealed_next(alg, 4, 4, 36, 4), -EBADMSG);
+
 		/* A multiple of 8 but not 16: only ChaCha20 waits for it. */
 		CHECK_EQ(sealed_next(alg, 40, 4, 36, 4),
 			 gcm ? -EBADMSG : -EAGAIN);
+
 		/* Aligned only with the length counted, as before keys. */
 		CHECK_EQ(sealed_next(alg, 28, 4, 32, 32 + CRYPTO_AEAD_TAG_LEN),
 			 -EBADMSG);
@@ -641,16 +676,18 @@ static int send_msg(struct packet *p, uint8_t type)
 static int strict_recv_as(struct packet *b, bool server,
 			  const uint8_t *types, size_t n)
 {
-	struct packet a;
 	const uint8_t *pl;
-	size_t len;
+	struct packet a;
 	int ret = 0;
+	size_t len;
 
 	after_kex_init(&a);
 	packet_init(b);
 	b->server = server;
+
 	for (size_t i = 0; i < n && !ret; i++) {
 		CHECK_EQ(send_msg(&a, types[i]), 0);
+
 		/* Past every rule: it holds nothing back. */
 		a.holding = false;
 		carry(&a, b, PACKET_OUT_MAX);
@@ -658,6 +695,7 @@ static int strict_recv_as(struct packet *b, bool server,
 		if (!ret)
 			CHECK_EQ(pl[0], types[i]);
 	}
+
 	packet_free(&a);
 
 	return ret;
@@ -688,6 +726,7 @@ TEST(strict_kex)
 	CHECK(b.recv_kex_done);
 	CHECK_EQ(b.recv_seq, 0);
 	packet_free(&b);
+
 	for (size_t i = 0; i < ARRAY_SIZE(others); i++) {
 		CHECK_EQ(STRICT(&b, SSH_MSG_KEXINIT, SSH_MSG_KEX_HYBRID_REPLY,
 				SSH_MSG_NEWKEYS, others[i]), 0);
@@ -705,6 +744,7 @@ TEST(strict_kex)
 				others[i]), -EPROTO);
 		packet_free(&b);
 	}
+
 	CHECK_EQ(STRICT(&b, SSH_MSG_KEX_HYBRID_REPLY), -EPROTO);
 	packet_free(&b);
 	CHECK_EQ(STRICT(&b, SSH_MSG_NEWKEYS), -EPROTO);
@@ -812,6 +852,7 @@ TEST(strict_send)
 	CHECK_EQ(send_msg(&a, SSH_MSG_EXT_INFO), -EINVAL);
 	CHECK_EQ(a.err, 0);
 	CHECK_EQ(a.send_seq, 0);
+
 	/* A failed exchange is ended with a DISCONNECT. */
 	CHECK_EQ(send_msg(&a, SSH_MSG_DISCONNECT), 0);
 	CHECK_EQ(a.send_seq, 1);
@@ -844,12 +885,14 @@ TEST(recv_seq)
 
 	after_kex_init(&a);
 	after_kex_init(&b);
+
 	for (uint32_t i = 0; i < 3; i++) {
 		CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
 		carry(&a, &b, PACKET_OUT_MAX);
 		CHECK_EQ(packet_next(&b, &pl, &len), 0);
 		CHECK_EQ(packet_recv_seq(&b), i);
 	}
+
 	CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
 	CHECK_EQ(send_msg(&a, SSH_MSG_CHANNEL_DATA), 0);
 	carry(&a, &b, PACKET_OUT_MAX);
@@ -903,12 +946,13 @@ TEST(drop_guess)
 
 TEST(byte_count)
 {
-	struct packet a, b;
 	const uint8_t *pl, *data;
+	struct packet a, b;
 	size_t len, out;
 
 	after_kex_init(&a);
 	after_kex_init(&b);
+
 	for (int i = 0; i < 2; i++) {
 		CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
 		packet_out(&a, &data, &out);
@@ -917,6 +961,7 @@ TEST(byte_count)
 		CHECK_EQ(a.send_bytes, (i + 1) * out);
 		CHECK_EQ(b.recv_bytes, (i + 1) * out);
 	}
+
 	CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
 	carry(&a, &b, PACKET_OUT_MAX);
 	CHECK_EQ(packet_next(&b, &pl, &len), 0);
@@ -976,11 +1021,14 @@ static void sealed_after_kex(struct packet *a, struct packet *b,
 	CHECK_EQ(send_msg(a, SSH_MSG_KEX_HYBRID_REPLY), 0);
 	CHECK_EQ(send_msg(a, SSH_MSG_NEWKEYS), 0);
 	carry(a, b, PACKET_OUT_MAX);
+
 	for (int n = 0; n < 3; n++) {
 		if (n == 2 && added)
 			b->recv_seq++;
+
 		CHECK_EQ(packet_next(b, &pl, &len), 0);
 	}
+
 	CHECK_EQ(packet_set_send_key(a, aead(alg, 9)), 0);
 	packet_set_recv_key(b, aead(alg, 9));
 }
@@ -995,8 +1043,8 @@ static void sealed_after_kex(struct packet *a, struct packet *b,
 TEST(terrapin)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
-		struct packet a, b;
 		const uint8_t *data, *pl;
+		struct packet a, b;
 		size_t len;
 		int ret;
 
@@ -1030,6 +1078,7 @@ TEST(terrapin)
 		CHECK_EQ(packet_out_done(&a, len), 0);
 		CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
 		carry(&a, &b, PACKET_OUT_MAX);
+
 		/* ChaCha20 also gets the length wrong, which may show first. */
 		ret = next_until_error(&b);
 		CHECK(ret == -EBADMSG || ret == -EMSGSIZE);
@@ -1048,6 +1097,7 @@ static void expect_types(struct packet *b, const uint8_t *types, size_t n)
 		CHECK_EQ(packet_next(b, &pl, &len), 0);
 		CHECK_EQ(pl[0], types[i]);
 	}
+
 	CHECK_EQ(packet_next(b, &pl, &len), -EAGAIN);
 }
 
@@ -1062,28 +1112,31 @@ static void expect_types(struct packet *b, const uint8_t *types, size_t n)
  */
 TEST(rekey_holds)
 {
+	static const uint8_t one = SSH_MSG_REQUEST_FAILURE;
+	uint8_t big[PACKET_HELD_MAX / 4];
 	static const uint8_t held[] = {
 		SSH_MSG_SERVICE_REQUEST, SSH_MSG_SERVICE_ACCEPT,
 		SSH_MSG_USERAUTH_REQUEST, SSH_MSG_GLOBAL_REQUEST,
 		SSH_MSG_CHANNEL_DATA,
 	};
-	static const uint8_t one = SSH_MSG_REQUEST_FAILURE;
-	uint8_t big[PACKET_HELD_MAX / 4];
-	struct packet a, b;
 	const uint8_t *data;
+	struct packet a, b;
 	size_t len, before;
 
 	for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
 		pair(&a, &b, algs[i], 10);
 		CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
 		packet_out(&a, &data, &before);
+
 		for (size_t j = 0; j < ARRAY_SIZE(held); j++)
 			CHECK_EQ(send_msg(&a, held[j]), 0);
+
 		packet_out(&a, &data, &len);
 		CHECK_EQ(len, before);
 		CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), 0);
 		CHECK_EQ(send_msg(&a, SSH_MSG_KEX_HYBRID_INIT), 0);
 		CHECK_EQ(send_msg(&a, SSH_MSG_NEWKEYS), 0);
+
 		/* After NEWKEYS, before the key: held too. */
 		CHECK_EQ(send_msg(&a, SSH_MSG_CHANNEL_EOF), 0);
 		carry(&a, &b, PACKET_OUT_MAX);
@@ -1116,8 +1169,10 @@ TEST(rekey_holds)
 	after_kex_init(&a);
 	CHECK_EQ(send_msg(&a, SSH_MSG_KEXINIT), 0);
 	fill(big, sizeof(big), 1);
+
 	for (int i = 0; i < 3; i++)
 		CHECK_EQ(packet_send(&a, big, sizeof(big)), 0);
+
 	CHECK_EQ(packet_send(&a, big, sizeof(big)), -ENOSPC);
 	CHECK_EQ(send_msg(&a, SSH_MSG_IGNORE), -ENOSPC);
 	packet_free(&a);
@@ -1130,6 +1185,7 @@ TEST(rekey_holds)
 		packet_out(&a, &data, &before);
 		while (!a.err && a.held.len + BUF_U32_LEN + 1 <= a.held.max)
 			CHECK_EQ(packet_send(&a, &one, 1), 0);
+
 		CHECK_EQ(packet_set_send_key(&a, aead(algs[i], 14)), 0);
 		packet_out(&a, &data, &len);
 		CHECK(len - before <= PACKET_HELD_SENT_MAX);
@@ -1149,6 +1205,7 @@ int main(void)
 {
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	RUN(format);
 	RUN(round_trip);
 	RUN(partial);

@@ -74,23 +74,29 @@ int transport_fd_new(struct transport **tp, int in, int out)
 	int err;
 
 	*tp = NULL;
+
 	if (in < 0 || out < 0)
 		return -EBADF;
+
 	ft = calloc(1, sizeof(*ft));
 	if (!ft)
 		return -ENOMEM;
+
 	ft->t.ops = &fd_ops;
 	ft->t.state = TRANSPORT_NEW;
+
 	if (in == out)
 		snprintf(ft->t.desc, sizeof(ft->t.desc), "descriptor %d", in);
 	else
 		snprintf(ft->t.desc, sizeof(ft->t.desc),
 			 "descriptors %d and %d", in, out);
+
 	err = fdio_init(&ft->io, in, out);
 	if (err) {
 		free(ft);
 		return err;
 	}
+
 	*tp = &ft->t;
 
 	return 0;

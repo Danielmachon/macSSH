@@ -144,31 +144,40 @@ static int crypto_start(void)
 /* Every self-test with its result and time. */
 static int run_selftest(void)
 {
-	uint64_t total = 0;
 	size_t passed = 0, n = crypto_selftest_count();
 	int err = crypto_init();
+	uint64_t total = 0;
 
 	printf("macssh %s, %s\n", MACSSH_VERSION, crypto_version());
+
 	/* -EDOM is a failed self-test, which the list below names. */
 	if (err && err != -EDOM) {
 		log_crypto_error(err);
 		return EXIT_FAILURE;
 	}
+
 	for (size_t i = 0; i < n; i++) {
 		uint64_t ns;
-		int ret = crypto_selftest_result(i, &ns);
+		int ret;
+
+		ret = crypto_selftest_result(i, &ns);
 
 		total += ns;
+
 		if (!ret)
 			passed++;
+
 		printf("  %-4s  %-26s %8.3f ms%s%s\n", ret ? "FAIL" : "ok",
 		       crypto_selftest_name(i), ns / 1e6, ret ? "  " : "",
 		       ret ? selftest_error(ret) : "");
 	}
+
 	printf("%zu of %zu self-tests passed in %.3f ms\n", passed, n,
 	       total / 1e6);
+
 	if (err)
 		log_crypto_error(err);
+
 	crypto_exit();
 
 	return err ? EXIT_FAILURE : EXIT_SUCCESS;
@@ -177,8 +186,8 @@ static int run_selftest(void)
 /* Keep -p @s as a Port option, if it is a port number. */
 static int add_port(struct args *a, const char *s)
 {
-	char *end;
 	unsigned long port;
+	char *end;
 
 	errno = 0;
 	port = strtoul(s, &end, DECIMAL);
@@ -187,6 +196,7 @@ static int add_port(struct args *a, const char *s)
 		log_err("bad port '%s'", s);
 		return -EINVAL;
 	}
+
 	a->opts[a->n_opts++].port = port;
 
 	return 0;
@@ -199,6 +209,7 @@ static int parse_opts(int argc, char **argv, struct args *a)
 
 	/* From the start: this is also run on what follows the host. */
 	optind = 0;
+
 	while ((c = getopt_long(argc, argv, SHORT_OPTS, long_opts, NULL)) !=
 	       -1) {
 		switch (c) {
@@ -259,6 +270,7 @@ static int parse_opts(int argc, char **argv, struct args *a)
 				log_err("unknown option -%c", optopt);
 			else
 				log_err("unknown option %s", argv[optind - 1]);
+
 			return -EINVAL;
 		}
 	}
@@ -278,10 +290,13 @@ static int parse_args(int argc, char **argv, struct args *a)
 
 	if (i < 0)
 		return i;
+
 	if (a->help || a->version || a->selftest)
 		return 0;
+
 	if (i == argc)
 		return -EINVAL;
+
 	ended = !strcmp(argv[i - 1], "--");
 	a->host = argv[i];
 	if (!strncmp(a->host, URI_PREFIX, strlen(URI_PREFIX))) {
@@ -289,17 +304,23 @@ static int parse_args(int argc, char **argv, struct args *a)
 			"-p for the port", a->host);
 		return -EINVAL;
 	}
+
 	at = strrchr(a->host, '@');
 	if (at == a->host)
 		return -EINVAL;
+
 	if (at) {
 		*at = '\0';
+
 		if (!a->user)
 			a->user = a->host;
+
 		a->host = at + 1;
 	}
+
 	if (!*a->host)
 		return -EINVAL;
+
 	if (!ended && i + 1 < argc) {
 		/* Messages name argv[0]: macssh, not the host. */
 		char *host = argv[i];
@@ -308,10 +329,13 @@ static int parse_args(int argc, char **argv, struct args *a)
 		argv[i] = argv[0];
 		n = parse_opts(argc - i, argv + i, a);
 		argv[i] = host;
+
 		if (n < 0)
 			return n;
+
 		i += n - 1;
 	}
+
 	a->command = argv + i + 1;
 	if (a->probe && *a->command) {
 		log_err("--probe runs no command");
@@ -348,6 +372,7 @@ static int find_user(const char **home, const char **login)
 		log_err("no user exists for uid %lu", (unsigned long)getuid());
 		return -ENOENT;
 	}
+
 	*login = pw->pw_name;
 	*home = getenv("HOME");
 	if (!*home || **home != '/' || stat(*home, &st) ||
@@ -367,14 +392,17 @@ static int read_config(struct config *cfg, const struct args *a,
 
 	if (a->config && !strcmp(a->config, "none"))
 		return 0;
+
 	if (a->config)
 		return config_read(cfg, a->config, a->host, true);
+
 	/* A relative one is to be ignored, says the XDG spec. */
 	if (xdg && *xdg == '/')
 		n = snprintf(path, sizeof(path), "%s/%s", xdg, CONFIG_FILE);
 	else
 		n = snprintf(path, sizeof(path), "%s/%s/%s", home, CONFIG_HOME,
 			     CONFIG_FILE);
+
 	if (n < 0 || (size_t)n >= sizeof(path))
 		return -ENAMETOOLONG;
 
@@ -395,15 +423,18 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 				 a->opts[i].port);
 			text = port;
 		}
+
 		err = config_option(cfg, text);
 		if (err) {
 			say_config_error(cfg, err, text);
 			return err;
 		}
 	}
+
 	err = read_config(cfg, a, home);
 	if (!err)
 		err = config_finish(cfg, a->host, a->user, home, login);
+
 	if (err)
 		say_config_error(cfg, err, NULL);
 
@@ -414,11 +445,12 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 static int print_line(const struct conn *c)
 {
 	char line[KH_ENTRY_MAX];
-	int err = kh_entry(line, c->name, c->host_pub,
-			   c->cfg->hash_known_hosts);
+	int err;
 
+	err = kh_entry(line, c->name, c->host_pub, c->cfg->hash_known_hosts);
 	if (!err && (printf("%s\n", line) < 0 || fflush(stdout)))
 		err = -EIO;
+
 	if (err)
 		log_err("cannot print the known_hosts line: %s",
 			strerror(-err));
@@ -454,15 +486,20 @@ static char *join(char **words)
 
 	if (!*words)
 		return NULL;
+
 	for (char **w = words; *w; w++)
 		len += strlen(*w) + 1;
+
 	s = malloc(len);
 	if (!s)
 		return NULL;
+
 	s[0] = '\0';
+
 	for (char **w = words; *w; w++) {
 		if (w != words)
 			strcat(s, " ");
+
 		strcat(s, *w);
 	}
 
@@ -472,24 +509,27 @@ static char *join(char **words)
 /* Log in and run the session: the exit status. */
 static int session(struct conn *c, const struct args *a)
 {
+	enum config_tty mode = a->tty ? a->tty : c->cfg->request_tty;
+	int err = login_run(c), ret;
 	struct session_opts o = {
 		.in = STDIN_FILENO, .out = STDOUT_FILENO, .err = STDERR_FILENO,
 	};
-	enum config_tty mode = a->tty ? a->tty : c->cfg->request_tty;
-	int err = login_run(c), ret;
 	char *command;
 
 	/* Refusals are said as they come; the connection's errors not. */
 	if (err && err != -EACCES && err != -ENOKEY && err != -ENOTSUP &&
 	    err != -EINVAL)
 		conn_explain(c, err);
+
 	if (err)
 		return EXIT_ERROR;
+
 	command = join(a->command);
 	if (*a->command && !command) {
 		log_err("%s", strerror(ENOMEM));
 		return EXIT_ERROR;
 	}
+
 	o.command = command;
 	o.tty = want_tty(mode, command);
 	ret = session_run(c, &o);
@@ -502,40 +542,50 @@ static int session(struct conn *c, const struct args *a)
 static int run(const struct args *a)
 {
 	struct conn_opts o = { .probe = a->probe, .tty = PROMPT_TTY };
-	char ssh_dir[PATH_MAX];
+	int err, n, ret = EXIT_ERROR;
 	const char *home, *login;
+	char ssh_dir[PATH_MAX];
 	struct config cfg;
 	struct conn c;
-	int err, n, ret = EXIT_ERROR;
 
 	config_init(&cfg);
+
 	if (find_user(&home, &login))
 		goto out;
+
 	n = snprintf(ssh_dir, sizeof(ssh_dir), "%s/%s", home, SSH_DIR);
 	if (n < 0 || (size_t)n >= sizeof(ssh_dir)) {
 		log_err("%s: %s", home, strerror(ENAMETOOLONG));
 		goto out;
 	}
+
 	o.ssh_dir = ssh_dir;
+
 	if (setup(&cfg, a, home, login))
 		goto out;
+
 	if (a->level < 0)
 		log_set_level(cfg.log_level);
+
 	err = conn_open(&c, &cfg, &o);
 	if (!err)
 		err = conn_keyed(&c);
+
 	if (err) {
 		conn_explain(&c, err);
 		if (conn_refused(&c, err))
 			ret = EXIT_REFUSED;
 	} else {
 		conn_verdict(&c);
+
 		if (!a->probe)
 			ret = session(&c, a);
 		else if (!print_line(&c))
 			ret = EXIT_REACHED;
 	}
+
 	conn_close(&c);
+
 out:
 	config_free(&cfg);
 
@@ -553,6 +603,7 @@ static bool utf8_locale(void)
 
 	if (setlocale(LC_CTYPE, ""))
 		utf8 = !strcmp(nl_langinfo(CODESET), UTF8_CODESET);
+
 	setlocale(LC_CTYPE, "C");
 
 	return utf8;
@@ -568,6 +619,7 @@ static int open_std_fds(void)
 	for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
 		if (fcntl(fd, F_GETFD) >= 0 || errno != EBADF)
 			continue;
+
 		/* The lowest free descriptor: this one. */
 		if (open(DEV_NULL, O_RDWR) < 0)
 			return -errno;
@@ -583,18 +635,22 @@ int main(int argc, char **argv)
 
 	if (open_std_fds())
 		return EXIT_ERROR;
+
 	log_set_utf8(utf8_locale());
+
 	/*
 	 * A pipe whose reader is gone, the ProxyCommand's or stdout's,
 	 * is an error to handle, not a reason to die without a word.
 	 */
 	signal(SIGPIPE, SIG_IGN);
+
 	/* No more options than arguments. */
 	a.opts = calloc(argc, sizeof(*a.opts));
 	if (!a.opts) {
 		log_err("%s", strerror(ENOMEM));
 		return EXIT_ERROR;
 	}
+
 	if (parse_args(argc, argv, &a)) {
 		print_usage(stderr);
 	} else if (a.help) {
@@ -608,11 +664,13 @@ int main(int argc, char **argv)
 	} else {
 		if (a.level >= 0)
 			log_set_level(a.level);
+
 		if (!crypto_start()) {
 			ret = run(&a);
 			crypto_exit();
 		}
 	}
+
 	free(a.opts);
 
 	return ret;

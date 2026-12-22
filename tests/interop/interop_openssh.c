@@ -43,8 +43,10 @@ static void start(struct tclient *c, const char *name, const char *extra,
 	snprintf(log, sizeof(log), "%s/%s.log", run_dir, name);
 	f = fopen(cfg, "w");
 	CHECK(f);
+
 	if (!f)
 		exit(EXIT_FAILURE);
+
 	fprintf(f,
 		"HostKey %s/keys/%s\n"
 		"PidFile none\n"
@@ -66,7 +68,9 @@ static int b64(char ch)
 {
 	static const char set[] =
 		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-	const char *p = strchr(set, ch);
+	const char *p;
+
+	p = strchr(set, ch);
 
 	return ch && p ? p - set : -1;
 }
@@ -74,20 +78,22 @@ static int b64(char ch)
 /* The public key from an OpenSSH .pub file's blob. */
 static void read_pub(const char *name, uint8_t *pub)
 {
-	static char line[8192];
-	uint8_t blob[4096];
-	const uint8_t *s, *key;
-	size_t n = 0, s_len, key_len;
-	char path[4352], *p;
 	unsigned int acc = 0, bits = 0;
+	size_t n = 0, s_len, key_len;
+	static char line[8192];
+	const uint8_t *s, *key;
+	char path[4352], *p;
+	uint8_t blob[4096];
 	struct rd r;
 	FILE *f;
 
 	snprintf(path, sizeof(path), "%s/keys/%s", dir, name);
 	f = fopen(path, "r");
 	CHECK(f && fgets(line, sizeof(line), f));
+
 	if (f)
 		fclose(f);
+
 	p = strchr(line, ' ');
 	for (p = p ? p + 1 : line; b64(*p) >= 0 && n < sizeof(blob); p++) {
 		acc = acc << 6 | b64(*p);
@@ -97,12 +103,14 @@ static void read_pub(const char *name, uint8_t *pub)
 			blob[n++] = acc >> bits;
 		}
 	}
+
 	rd_init(&r, blob, n);
 	CHECK_EQ(rd_string(&r, &s, &s_len), 0);
 	CHECK(s_len == strlen(KEX_HOST_KEY_ALG) &&
 	      !memcmp(s, KEX_HOST_KEY_ALG, s_len));
 	CHECK_EQ(rd_string(&r, &key, &key_len), 0);
 	CHECK_EQ(key_len, CRYPTO_SIG_PUB_LEN);
+
 	if (key_len == CRYPTO_SIG_PUB_LEN)
 		memcpy(pub, key, key_len);
 }
@@ -118,11 +126,15 @@ static int send_strings(struct tclient *c, int type, ...)
 	buf_init(&b, 4096);
 	err = buf_put_u8(&b, type);
 	va_start(ap, type);
+
 	while (!err && (s = va_arg(ap, const char *)))
 		err = buf_put_cstring(&b, s);
+
 	va_end(ap);
+
 	if (!err)
 		err = tclient_send(c, b.data, b.len);
+
 	buf_free(&b);
 
 	return err;
@@ -133,13 +145,16 @@ static void expect(struct tclient *c, uint8_t type)
 {
 	const uint8_t *pl;
 	size_t len;
-	int err = tclient_next(c, &pl, &len, WAIT_MS);
+	int err;
 
+	err = tclient_next(c, &pl, &len, WAIT_MS);
 	CHECK_EQ(err, 0);
+
 	if (!err) {
 		if (pl[0] != type)
 			fprintf(stderr, "got message %u, not %u\n", pl[0],
 				type);
+
 		CHECK_EQ(pl[0], type);
 	}
 }
@@ -158,6 +173,7 @@ static void service_and_none(struct tclient *c)
 /* The exchange, EXT_INFO, and the service over the new keys. */
 TEST(exchange)
 {
+	uint8_t pub[CRYPTO_SIG_PUB_LEN];
 	static const struct {
 		const char *ciphers;
 		enum crypto_aead_alg want;
@@ -167,9 +183,9 @@ TEST(exchange)
 		{ "Ciphers aes128-ctr," KEX_AES256_GCM "\n",
 		  CRYPTO_AES256_GCM },
 	};
-	uint8_t pub[CRYPTO_SIG_PUB_LEN];
 
 	read_pub("host_mldsa.pub", pub);
+
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		struct tclient c;
 
@@ -181,6 +197,7 @@ TEST(exchange)
 		CHECK_EQ(c.k.algs.cipher_c2s, cases[i].want);
 		CHECK_EQ(c.k.algs.cipher_s2c, cases[i].want);
 		service_and_none(&c);
+
 		/* EXT_INFO came first, before anything of the session. */
 		CHECK(c.k.ext_info && c.k.ext_sig_alg && c.k.ext_ping);
 		tclient_stop(&c);
@@ -252,10 +269,10 @@ TEST(disconnect)
 {
 	const uint8_t *pl, *reason;
 	size_t len, reason_len;
-	uint32_t code;
 	struct tclient c;
-	struct rd r;
+	uint32_t code;
 	uint8_t type;
+	struct rd r;
 
 	start(&c, "disconnect", NULL, NULL);
 	CHECK_EQ(tclient_keyed(&c, 1, WAIT_MS), 0);
@@ -289,12 +306,16 @@ static int auth_news(struct tclient *c, struct userauth *ua)
 		ret = tclient_next(c, &pl, &len, WAIT_MS);
 		if (ret)
 			return ret;
+
 		ret = userauth_recv(ua, pl, len);
+
 		/* OpenSSH sends EXT_INFO again before success. */
 		if (ret == USERAUTH_PASS && pl[0] == SSH_MSG_EXT_INFO)
 			continue;
+
 		if (ret == USERAUTH_PASS)
 			return -EPROTO;
+
 		if (ret != USERAUTH_WAIT)
 			return ret;
 	}
@@ -304,14 +325,14 @@ static int auth_news(struct tclient *c, struct userauth *ua)
 TEST(userauth)
 {
 	uint8_t other_pub[CRYPTO_SIG_PUB_LEN], other_priv[CRYPTO_SIG_PRIV_LEN];
+	char path[4352], log[4352], text[65536];
 	struct passwd *pw = getpwuid(getuid());
 	struct crypto_sig_key *key, *other;
-	char path[4352], log[4352], text[65536];
 	struct userauth ua;
 	struct tclient c;
 	struct keyfile k;
-	FILE *f;
 	size_t n;
+	FILE *f;
 
 	snprintf(path, sizeof(path), "%s/keys/user_mldsa", dir);
 	CHECK_EQ(keyfile_read(path, &k), 0);
@@ -321,6 +342,7 @@ TEST(userauth)
 	CHECK_EQ(crypto_sig_key_public(other, other_pub, sizeof(other_pub)),
 		 0);
 	CHECK(pw);
+
 	if (!pw)
 		return;
 
@@ -342,8 +364,10 @@ TEST(userauth)
 	f = fopen(log, "r");
 	n = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
 	text[n] = '\0';
+
 	if (f)
 		fclose(f);
+
 	CHECK(strstr(text, "Accepted publickey for "));
 	CHECK(strstr(text, "ssh-mldsa44-ed25519 SHA256:"));
 	crypto_sig_key_free(key);
@@ -370,13 +394,6 @@ TEST(userauth)
  */
 TEST(server)
 {
-	static const struct {
-		const char *ciphers, *want;
-	} cases[] = {
-		{ NULL, "server->client cipher: " KEX_CHACHA20 },
-		{ KEX_AES256_GCM, "server->client cipher: " KEX_AES256_GCM },
-		{ KEX_CHACHA20, "client->server cipher: " KEX_CHACHA20 },
-	};
 	static const char *const want[] = {
 		"kex: algorithm: mlkem768x25519-sha256",
 		"kex: host key algorithm: ssh-mldsa44-ed25519",
@@ -384,16 +401,25 @@ TEST(server)
 		"SSH2_MSG_SERVICE_ACCEPT received",
 		"Received disconnect from UNKNOWN port 65535:11: bye",
 	};
-	static char out[1 << 20];
 	char script[4352], cmd[16384];
+	static char out[1 << 20];
+	static const struct {
+		const char *ciphers, *want;
+	} cases[] = {
+		{ NULL, "server->client cipher: " KEX_CHACHA20 },
+		{ KEX_AES256_GCM, "server->client cipher: " KEX_AES256_GCM },
+		{ KEX_CHACHA20, "client->server cipher: " KEX_CHACHA20 },
+	};
 	size_t n;
 	FILE *f;
 
 	snprintf(script, sizeof(script), "%s/server.script", run_dir);
 	f = fopen(script, "w");
 	CHECK(f && fputs(SERVER_SCRIPT, f) >= 0);
+
 	if (f)
 		fclose(f);
+
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		const char *c = "", *opt = "";
 
@@ -401,6 +427,7 @@ TEST(server)
 			c = cases[i].ciphers;
 			opt = "-c ";
 		}
+
 		snprintf(cmd, sizeof(cmd),
 			 "%s/" OPENSSH "/ssh -F none -vv"
 			 " -o 'ProxyCommand=%s %s'"
@@ -412,15 +439,20 @@ TEST(server)
 			 dir, peer_path, script, opt, c);
 		f = popen(cmd, "r");
 		CHECK(f);
+
 		if (!f)
 			continue;
+
 		n = fread(out, 1, sizeof(out) - 1, f);
 		out[n] = 0;
 		pclose(f);
+
 		for (size_t j = 0; j < ARRAY_SIZE(want); j++)
 			CHECK(strstr(out, want[j]));
+
 		CHECK(strstr(out, cases[i].want));
 		CHECK(!strstr(out, "peer: "));
+
 		if (test_failures)
 			fputs(out, stderr);
 	}
@@ -434,14 +466,18 @@ int main(int argc, char **argv)
 		fputs("usage: interop_openssh DIR\n", stderr);
 		return EXIT_FAILURE;
 	}
+
 	dir = argv[1];
+
 	/* The peer is built in ../tests from here. */
 	snprintf(peer_path, sizeof(peer_path), "%.*s../tests/macssh-peer",
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 	snprintf(run_dir, sizeof(run_dir), "%s/run", dir);
 	mkdir(run_dir, 0700);
+
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	RUN(exchange);
 	RUN(no_rekey_before_auth);
 	RUN(refusals);

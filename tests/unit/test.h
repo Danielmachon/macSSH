@@ -39,14 +39,18 @@ static inline size_t test_hex(const char *s, unsigned char *out, size_t max)
 
 	if (strlen(s) % 2 || n > max)
 		goto bad;
+
 	for (size_t i = 0; i < n; i++) {
 		unsigned int v;
 
 		if (sscanf(s + 2 * i, "%2x", &v) != 1)
 			goto bad;
+
 		out[i] = v;
 	}
+
 	return n;
+
 bad:
 	fprintf(stderr, "bad hex test input: %.40s\n", s);
 	exit(EXIT_FAILURE);

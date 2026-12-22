@@ -22,6 +22,7 @@ static void decode(const uint8_t *p, size_t n, struct modes *m)
 
 	memset(m, 0, sizeof(*m));
 	m->ok = true;
+
 	while (i + 5 <= n && p[i]) {
 		uint8_t op = p[i];
 		bool known = (op >= 1 && op <= 18) || (op >= 30 && op <= 42) ||
@@ -30,11 +31,13 @@ static void decode(const uint8_t *p, size_t n, struct modes *m)
 
 		if (!known || m->seen[op])
 			m->ok = false;
+
 		m->seen[op] = true;
 		m->value[op] = buf_load_u32(p + i + 1);
 		m->count++;
 		i += 5;
 	}
+
 	/* TTY_OP_END, last. */
 	if (i + 1 != n || p[i])
 		m->ok = false;
@@ -56,6 +59,7 @@ TEST(encode)
 	t.c_cc[VEOF] = 4;
 	t.c_cc[VERASE] = 0x7f;
 	t.c_cc[VSTART] = _POSIX_VDISABLE;
+
 	/* On Linux the input speed follows the output's. */
 	CHECK_EQ(cfsetspeed(&t, B38400), 0);
 	n = ttymodes_encode(&t, out);
@@ -68,6 +72,7 @@ TEST(encode)
 	CHECK(m.seen[1] && m.value[1] == 3);
 	CHECK(m.seen[5] && m.value[5] == 4);
 	CHECK(m.seen[3] && m.value[3] == 0x7f);
+
 	/* A character that is off. */
 	CHECK(m.seen[8] && m.value[8] == 255);
 	CHECK(m.seen[36] && m.value[36] == 1);

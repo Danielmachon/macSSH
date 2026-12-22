@@ -37,10 +37,13 @@ static void check_filled(const struct config *c)
 	assert(c->log_level >= 0);
 	assert(c->user_known_hosts.n <= CONFIG_FILES_MAX);
 	assert(c->global_known_hosts.n <= CONFIG_FILES_MAX);
+
 	for (size_t i = 0; i < c->user_known_hosts.n; i++)
 		assert(c->user_known_hosts.path[i]);
+
 	for (size_t i = 0; i < c->global_known_hosts.n; i++)
 		assert(c->global_known_hosts.path[i]);
+
 	assert(c->identities.n >= 1 && c->identities.n <= CONFIG_LIST_MAX);
 	assert(c->send_env.n <= CONFIG_LIST_MAX);
 	assert(c->identity_agent_set);
@@ -50,39 +53,47 @@ static void check_filled(const struct config *c)
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-	const char *host;
 	char *text, *first = NULL;
+	const char *host;
 	struct config c;
 	int err = 0;
 
 	if (!size)
 		return 0;
+
 	/* A copy of the exact size, so that ASan sees any overread. */
 	text = malloc(size - 1 ? size - 1 : 1);
 	assert(text);
 	memcpy(text, data + 1, size - 1);
 	config_init(&c);
+
 	if (data[0] < ARRAY_SIZE(hosts)) {
 		host = hosts[data[0]];
 	} else {
 		const char *nl = memchr(text, '\n', size - 1);
-		size_t n = nl ? (size_t)(nl - text) : size - 1;
+		size_t n;
+
+		n = nl ? (size_t)(nl - text) : size - 1;
 
 		first = strndup(text, n);
 		assert(first);
 		host = first;
 		err = config_option(&c, first);
 	}
+
 	if (!err)
 		err = config_parse(&c, text, size - 1, "fuzz", host);
+
 	if (!err)
 		err = config_finish(&c, host, NULL, "/home/u", "u");
+
 	if (err == -EINVAL)
 		assert(c.err[0]);
 	else if (!err)
 		check_filled(&c);
 	else
 		assert(err == -ENOMEM);
+
 	config_free(&c);
 	free(first);
 	free(text);

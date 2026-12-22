@@ -14,6 +14,7 @@ int transport_connect(struct transport *t)
 
 	if (t->state != TRANSPORT_NEW)
 		return -EINVAL;
+
 	err = t->ops->connect(t);
 	if (err)
 		t->state = TRANSPORT_FAILED;
@@ -36,6 +37,7 @@ static int io_check(const struct transport *t, size_t len)
 {
 	if (!len)
 		return -EINVAL;
+
 	switch (t->state) {
 	case TRANSPORT_OPEN:
 		return 0;
@@ -99,6 +101,7 @@ int transport_process(struct transport *t, const struct pollfd *fds,
 
 	if (t->state != TRANSPORT_OPEN && t->state != TRANSPORT_CONNECTING)
 		return t->state == TRANSPORT_FAILED ? -ENOTCONN : 0;
+
 	err = t->ops->process(t, fds, n);
 	if (err)
 		t->state = TRANSPORT_FAILED;
@@ -117,6 +120,7 @@ static int sooner(int a, int b)
 {
 	if (a < 0)
 		return b;
+
 	if (b < 0)
 		return a;
 
@@ -137,16 +141,19 @@ int transport_wait(struct transport *t, bool want_write,
 		t->state = TRANSPORT_FAILED;
 		return n;
 	}
+
 	for (size_t i = 0; i < nextra; i++)
 		fds[n + i] = extra[i];
 
 	ret = poll(fds, n + nextra, sooner(timeout_ms, transport_timeout(t)));
 	if (ret < 0 && errno != EINTR)
 		return -errno;
+
 	if (ret <= 0) {
 		/* Nothing is ready; timeouts are still due. */
 		for (int i = 0; i < n; i++)
 			fds[i].revents = 0;
+
 		for (size_t i = 0; i < nextra; i++)
 			extra[i].revents = 0;
 	} else {

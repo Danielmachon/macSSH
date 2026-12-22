@@ -36,10 +36,11 @@ TEST(vectors)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(vectors); i++) {
 		const char *in = vectors[i].in;
-		size_t len = strlen(in), n = UNTOUCHED;
+		size_t len, n = UNTOUCHED;
 		uint8_t dec[VECTOR_MAX];
 		char enc[VECTOR_B64];
 
+		len = strlen(in);
 		CHECK_EQ(base64_len(len, true), strlen(vectors[i].padded));
 		CHECK_EQ(base64_len(len, false), strlen(vectors[i].bare));
 		CHECK_EQ(base64_encode(enc, sizeof(enc), in, len, true), 0);
@@ -55,6 +56,8 @@ TEST(vectors)
 
 TEST(alphabet)
 {
+	static const char text[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+				   "abcdefghijklmnopqrstuvwxyz0123456789+/";
 	static const uint8_t all[] = {
 		0x00, 0x10, 0x83, 0x10, 0x51, 0x87, 0x20, 0x92, 0x8b, 0x30,
 		0xd3, 0x8f, 0x41, 0x14, 0x93, 0x51, 0x55, 0x97, 0x61, 0x96,
@@ -62,8 +65,6 @@ TEST(alphabet)
 		0xa2, 0x9a, 0xab, 0xb2, 0xdb, 0xaf, 0xc3, 0x1c, 0xb3, 0xd3,
 		0x5d, 0xb7, 0xe3, 0x9e, 0xbb, 0xf3, 0xdf, 0xbf,
 	};
-	static const char text[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-				   "abcdefghijklmnopqrstuvwxyz0123456789+/";
 	uint8_t dec[sizeof(all)];
 	char enc[sizeof(text)];
 	size_t n;
@@ -89,15 +90,18 @@ TEST(every_byte)
 		int err;
 
 		err = base64_decode(dec, sizeof(dec), &n, group, sizeof(group));
+
 		if (!at) {
 			CHECK_EQ(err, -EBADMSG);
 			CHECK_EQ(n, UNTOUCHED);
 			continue;
 		}
+
 		CHECK_EQ(err, 0);
 		CHECK_EQ(n, sizeof(group) - 1);
 		CHECK_EQ(dec[0], (uint8_t)((at - text) << 2));
 	}
+
 	/* A bad character first still beats too little room. */
 	CHECK_EQ(base64_decode(dec, 1, &(size_t){ 0 }, "!AAAAAAA", 8),
 		 -EBADMSG);
@@ -120,11 +124,14 @@ TEST(malformed)
 
 		if (i == ARRAY_SIZE(bad) - 1)
 			len = NUL_INPUT_LEN;
+
 		/* A copy of the exact size, so ASan sees any overread. */
 		in = malloc(len);
 		CHECK(in);
+
 		if (!in)
 			continue;
+
 		memcpy(in, bad[i], len);
 		CHECK_EQ(base64_decode(dec, sizeof(dec), &n, in, len),
 			 -EBADMSG);
@@ -136,13 +143,13 @@ TEST(malformed)
 /* Room for exactly what is written, and one byte less. */
 TEST(sizes)
 {
-	static const char six[] = "foobar", five[] = "fooba";
 	static const char six64[] = "Zm9vYmFy", five64[] = "Zm9vYmE=";
+	static const char six[] = "foobar", five[] = "fooba";
 	size_t len6 = strlen(six), len5 = strlen(five), n;
-	size_t room6 = BASE64_SIZE(sizeof(six) - 1);
 	size_t room5 = BASE64_BARE_SIZE(sizeof(five) - 1);
-	uint8_t dec[sizeof(six) - 1];
+	size_t room6 = BASE64_SIZE(sizeof(six) - 1);
 	char enc[BASE64_SIZE(sizeof(six) - 1)];
+	uint8_t dec[sizeof(six) - 1];
 
 	CHECK_EQ(base64_encode(enc, room6 - 1, six, len6, true), -EMSGSIZE);
 	CHECK_EQ(base64_encode(enc, room6, six, len6, true), 0);
@@ -166,6 +173,7 @@ TEST(round_trip)
 
 	for (size_t i = 0; i < sizeof(in); i++)
 		in[i] = i * TRIP_STEP + TRIP_START;
+
 	for (size_t len = 0; len <= sizeof(in); len++) {
 		size_t n;
 

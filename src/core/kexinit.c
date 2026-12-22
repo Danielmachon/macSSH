@@ -76,6 +76,7 @@ static int put_ciphers(struct buf *out)
 	for (size_t i = 0; i < ARRAY_SIZE(ciphers); i++) {
 		if (i)
 			strcat(list, ",");
+
 		strcat(list, ciphers[i].name);
 	}
 
@@ -95,24 +96,34 @@ int kex_put_kexinit(struct buf *out, bool first, bool server)
 	err = buf_put_u8(out, SSH_MSG_KEXINIT);
 	if (!err)
 		err = buf_reserve(out, KEX_COOKIE_LEN, &cookie);
+
 	if (!err)
 		err = crypto_random(cookie, KEX_COOKIE_LEN);
+
 	if (!err)
 		err = buf_put_cstring(out, kex);
+
 	if (!err)
 		err = buf_put_cstring(out, KEX_HOST_KEY_ALG);
+
 	for (int i = 0; i < DIRECTIONS && !err; i++)
 		err = put_ciphers(out);
+
 	for (int i = 0; i < DIRECTIONS && !err; i++)
 		err = buf_put_cstring(out, KEX_MACS);
+
 	for (int i = 0; i < DIRECTIONS && !err; i++)
 		err = buf_put_cstring(out, "none");
+
 	for (int i = 0; i < DIRECTIONS && !err; i++)
 		err = buf_put_cstring(out, "");
+
 	if (!err)
 		err = buf_put_bool(out, false);
+
 	if (!err)
 		err = buf_put_u32(out, 0);
+
 	if (err)
 		out->len = start;
 
@@ -122,24 +133,29 @@ int kex_put_kexinit(struct buf *out, bool first, bool server)
 int kex_parse_kexinit(const uint8_t *payload, size_t len,
 		      struct kex_init *ki)
 {
-	struct rd r;
-	uint8_t type;
 	uint32_t reserved;
+	uint8_t type;
+	struct rd r;
 	int err;
 
 	rd_init(&r, payload, len);
 	err = rd_u8(&r, &type);
 	if (!err && type != SSH_MSG_KEXINIT)
 		err = -EBADMSG;
+
 	if (!err)
 		err = rd_bytes(&r, KEX_COOKIE_LEN, &ki->cookie);
+
 	for (int i = 0; i < KEX_LISTS && !err; i++)
 		err = rd_name_list(&r, &ki->list[i], &ki->list_len[i]);
+
 	if (!err)
 		err = rd_bool(&r, &ki->first_kex_packet_follows);
+
 	/* Reserved for extensions: any value is taken. */
 	if (!err)
 		err = rd_u32(&r, &reserved);
+
 	if (!err)
 		err = rd_end(&r);
 
@@ -181,18 +197,24 @@ enum kex_refusal kex_choose(const struct kex_init *ki, bool first,
 	/* Ours is first in our list, so it is chosen if the server has it. */
 	if (!has(ki, KEX_LIST_KEX, KEX_METHOD))
 		return KEX_NO_METHOD;
+
 	if (!has(ki, KEX_LIST_HOST_KEY, KEX_HOST_KEY_ALG))
 		return KEX_NO_HOST_KEY;
+
 	if (choose_cipher(ki, KEX_LIST_CIPHER_C2S, &algs->cipher_c2s))
 		return KEX_NO_CIPHER_C2S;
+
 	if (choose_cipher(ki, KEX_LIST_CIPHER_S2C, &algs->cipher_s2c))
 		return KEX_NO_CIPHER_S2C;
+
 	if (!has(ki, KEX_LIST_COMP_C2S, "none") ||
 	    !has(ki, KEX_LIST_COMP_S2C, "none"))
 		return KEX_NO_COMPRESSION;
+
 	if (first && !has(ki, KEX_LIST_KEX, KEX_STRICT_S_OPENSSH) &&
 	    !has(ki, KEX_LIST_KEX, KEX_STRICT_S))
 		return KEX_NO_STRICT;
+
 	/*
 	 * A guessed packet follows (RFC 4253 section 7). It guessed our
 	 * method if its first method and host key type are ours, but the
@@ -200,10 +222,12 @@ enum kex_refusal kex_choose(const struct kex_init *ki, bool first,
 	 * the guess is wrong, and the packet is dropped.
 	 */
 	algs->drop_guess = false;
+
 	if (ki->first_kex_packet_follows) {
 		if (first_is(ki, KEX_LIST_KEX, KEX_METHOD) &&
 		    first_is(ki, KEX_LIST_HOST_KEY, KEX_HOST_KEY_ALG))
 			return KEX_GUESS;
+
 		algs->drop_guess = true;
 	}
 
@@ -236,21 +260,28 @@ enum kex_refusal kex_choose_server(const struct kex_init *ki, bool first,
 	/* We have one method and one host key type, so either is in or not. */
 	if (!has(ki, KEX_LIST_KEX, KEX_METHOD))
 		return KEX_NO_METHOD;
+
 	if (!has(ki, KEX_LIST_HOST_KEY, KEX_HOST_KEY_ALG))
 		return KEX_NO_HOST_KEY;
+
 	if (choose_cipher_server(ki, KEX_LIST_CIPHER_C2S, &algs->cipher_c2s))
 		return KEX_NO_CIPHER_C2S;
+
 	if (choose_cipher_server(ki, KEX_LIST_CIPHER_S2C, &algs->cipher_s2c))
 		return KEX_NO_CIPHER_S2C;
+
 	if (!has(ki, KEX_LIST_COMP_C2S, "none") ||
 	    !has(ki, KEX_LIST_COMP_S2C, "none"))
 		return KEX_NO_COMPRESSION;
+
 	if (first && !has(ki, KEX_LIST_KEX, KEX_STRICT_C_OPENSSH) &&
 	    !has(ki, KEX_LIST_KEX, KEX_STRICT_C))
 		return KEX_NO_STRICT;
+
 	/* A guess is right only if both lists start alike: never trusted. */
 	if (ki->first_kex_packet_follows)
 		return KEX_GUESS;
+
 	algs->ext_info = first && has(ki, KEX_LIST_KEX, KEX_EXT_INFO_C);
 
 	return KEX_OK;

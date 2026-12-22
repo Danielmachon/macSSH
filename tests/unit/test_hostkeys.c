@@ -52,9 +52,11 @@ static void setup(struct side *s, const char *opt)
 	CHECK_EQ(config_option(&s->cfg, o), 0);
 	snprintf(o, sizeof(o), "GlobalKnownHostsFile %s", global);
 	CHECK_EQ(config_option(&s->cfg, o), 0);
+
 	/* A file of our own makes it no by default, as with OpenSSH. */
 	if (opt)
 		CHECK_EQ(config_option(&s->cfg, opt), 0);
+
 	CHECK_EQ(config_option(&s->cfg, "UpdateHostKeys yes"), 0);
 	CHECK_EQ(config_finish(&s->cfg, HOST, NULL, dir, "u"), 0);
 	s->c.cfg = &s->cfg;
@@ -96,6 +98,7 @@ static void put_file(const char *path, const char *text)
 	FILE *f = fopen(path, "w");
 
 	CHECK(f && fputs(text, f) >= 0);
+
 	if (f)
 		fclose(f);
 }
@@ -116,6 +119,7 @@ static const char *slurp_file(const char *path)
 		n = fread(text, 1, sizeof(text) - 1, f);
 		fclose(f);
 	}
+
 	text[n] = '\0';
 
 	return text;
@@ -129,22 +133,25 @@ static const char *slurp(void)
 /* hostkeys-00 with the keys of @idx (-1 ends), and @raw blobs after. */
 static int offer(struct side *s, const int *idx, const struct buf *raw)
 {
-	struct buf b;
-	struct rd r;
 	const uint8_t *name;
-	size_t n;
-	bool want;
+	struct buf b;
 	uint8_t type;
+	struct rd r;
+	bool want;
+	size_t n;
 	int err;
 
 	buf_init(&b, MSG_MAX);
 	CHECK_EQ(buf_put_u8(&b, SSH_MSG_GLOBAL_REQUEST), 0);
 	CHECK_EQ(buf_put_cstring(&b, HOSTKEYS_ADVERT), 0);
 	CHECK_EQ(buf_put_bool(&b, false), 0);
+
 	for (; *idx >= 0; idx++)
 		CHECK_EQ(kex_put_blob(&b, pub[*idx], CRYPTO_SIG_PUB_LEN), 0);
+
 	if (raw)
 		CHECK_EQ(buf_put_bytes(&b, raw->data, raw->len), 0);
+
 	rd_init(&r, b.data, b.len);
 	CHECK(!rd_u8(&r, &type) && !rd_string(&r, &name, &n) &&
 	      !rd_bool(&r, &want));
@@ -161,12 +168,13 @@ static size_t asked(struct side *s, int *idx)
 {
 	const uint8_t *pl, *name, *blob, *key;
 	size_t len, n, blob_len, count = 0;
-	bool want;
 	struct rd r;
+	bool want;
 
 	pl = sent(s, &len);
 	if (!pl)
 		return 0;
+
 	rd_init(&r, pl + 1, len - 1);
 	CHECK_EQ(pl[0], SSH_MSG_GLOBAL_REQUEST);
 	CHECK(!rd_string(&r, &name, &n) && n == strlen(HOSTKEYS_PROVE) &&
@@ -176,10 +184,12 @@ static size_t asked(struct side *s, int *idx)
 		CHECK_EQ(rd_string(&r, &blob, &blob_len), 0);
 		CHECK_EQ(kex_parse_blob(blob, blob_len, CRYPTO_SIG_PUB_LEN,
 					&key), 0);
+
 		for (int i = 0; i < KEYS; i++) {
 			if (!memcmp(key, pub[i], CRYPTO_SIG_PUB_LEN))
 				idx[count] = i;
 		}
+
 		count++;
 	}
 
@@ -209,11 +219,14 @@ static int prove(struct side *s, const int *idx, int bad, bool trailing)
 
 	buf_init(&b, MSG_MAX);
 	CHECK_EQ(buf_put_u8(&b, SSH_MSG_REQUEST_SUCCESS), 0);
+
 	for (int n = 0; *idx >= 0; idx++, n++)
 		put_proof(&b, *idx, n == bad ? (*idx + 1) % KEYS : *idx,
 			  0x5e);
+
 	if (trailing)
 		CHECK_EQ(buf_put_u8(&b, 0), 0);
+
 	err = hostkeys_proved(&s->h, &s->c, b.data, b.len);
 	buf_free(&b);
 
@@ -224,9 +237,9 @@ static int prove(struct side *s, const int *idx, int bad, bool trailing)
 TEST(learn)
 {
 	static const int one[] = { 1, -1 };
+	char want[2 * TEXT_MAX];
 	int idx[KEYS];
 	struct side s;
-	char want[2 * TEXT_MAX];
 
 	snprintf(want, sizeof(want), "%s\n# kept\n", line[0]);
 	put_known(want);
@@ -234,12 +247,14 @@ TEST(learn)
 	CHECK_EQ(OFFER(&s, 0, 1), 0);
 	CHECK_EQ(asked(&s, idx), 1);
 	CHECK_EQ(idx[0], 1);
+
 	/* Nothing is written before the proof. */
 	CHECK(!strcmp(slurp(), want));
 	CHECK_EQ(prove(&s, one, -1, false), 0);
 	strcat(want, line[1]);
 	strcat(want, "\n");
 	CHECK(!strcmp(slurp(), want));
+
 	/* A second list is refused. */
 	CHECK_EQ(OFFER(&s, 0, 1), -EPROTO);
 	teardown(&s);
@@ -249,17 +264,19 @@ TEST(learn)
 TEST(bad_proofs)
 {
 	static const int one[] = { 1, -1 }, none[] = { -1 };
+	uint8_t fail = SSH_MSG_REQUEST_FAILURE;
+	char want[TEXT_MAX];
 	int idx[KEYS];
 	struct side s;
-	char want[TEXT_MAX];
-	uint8_t fail = SSH_MSG_REQUEST_FAILURE;
 
 	snprintf(want, sizeof(want), "%s\n", line[0]);
+
 	for (int i = 0; i < 4; i++) {
 		put_known(want);
 		setup(&s, NULL);
 		CHECK_EQ(OFFER(&s, 0, 1), 0);
 		CHECK_EQ(asked(&s, idx), 1);
+
 		if (i == 0)
 			CHECK_EQ(prove(&s, one, 0, false), 0);
 		else if (i == 1)
@@ -268,6 +285,7 @@ TEST(bad_proofs)
 			CHECK_EQ(prove(&s, one, -1, true), 0);
 		else
 			CHECK_EQ(hostkeys_proved(&s.h, &s.c, &fail, 1), 0);
+
 		CHECK(!strcmp(slurp(), want));
 		teardown(&s);
 	}
@@ -291,6 +309,7 @@ TEST(not_updated)
 	struct side s;
 
 	snprintf(want, sizeof(want), "%s\n", line[0]);
+
 	/* All known: nothing is asked. */
 	put_known(want);
 	setup(&s, NULL);
@@ -301,10 +320,13 @@ TEST(not_updated)
 	/* UpdateHostKeys no; a key from GlobalKnownHostsFile; first contact. */
 	for (int i = 0; i < 3; i++) {
 		setup(&s, i ? NULL : "UpdateHostKeys no");
+
 		if (i == 1)
 			s.c.kh.at.file = s.cfg.global_known_hosts.path[0];
+
 		if (i == 2)
 			s.c.key = CONN_KEY_UNSAVED;
+
 		CHECK_EQ(OFFER(&s, 0, 1), 0);
 		CHECK_EQ(asked(&s, idx), 0);
 		teardown(&s);
@@ -316,6 +338,7 @@ TEST(not_updated)
 	buf_init(&junk, MSG_MAX);
 	CHECK_EQ(buf_put_u32(&junk, 3), 0);
 	CHECK_EQ(buf_put_u8(&junk, 0), 0);
+
 	for (int i = 0; i < 2; i++) {
 		setup(&s, NULL);
 		CHECK_EQ(offer(&s, (const int[]){ 0, 1, -1 }, i ? &junk : &dup),
@@ -323,6 +346,7 @@ TEST(not_updated)
 		CHECK_EQ(asked(&s, idx), 0);
 		teardown(&s);
 	}
+
 	buf_free(&dup);
 	buf_free(&junk);
 
@@ -335,19 +359,23 @@ TEST(not_updated)
 	CHECK_EQ(buf_put_u32(&junk, 19), 0);
 	CHECK_EQ(buf_put_cstring(&junk, "ssh-ed25519"), 0);
 	CHECK_EQ(buf_put_u32(&junk, 0), 0);
+
 	for (int i = 0; i < 3; i++) {
 		put_known(want);
 		setup(&s, NULL);
+
 		if (i == 0)
 			CHECK_EQ(offer(&s, (const int[]){ -1 }, NULL), 0);
 		else if (i == 1)
 			CHECK_EQ(offer(&s, (const int[]){ -1 }, &junk), 0);
 		else
 			CHECK_EQ(OFFER(&s, 1, 2), 0);
+
 		CHECK_EQ(asked(&s, idx), 0);
 		CHECK(!strcmp(slurp(), want));
 		teardown(&s);
 	}
+
 	buf_free(&junk);
 
 	/* The host listed by a pattern too. */
@@ -412,11 +440,14 @@ int main(void)
 	/* The warnings bad proofs give are expected. */
 	log_set_level(LOG_ERR);
 	test_tmpdir(dir, sizeof(dir), "test_hostkeys");
+
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	snprintf(known, sizeof(known), "%s/known_hosts", dir);
 	snprintf(known2, sizeof(known2), "%s/known_hosts2", dir);
 	snprintf(global, sizeof(global), "%s/global", dir);
+
 	for (int i = 0; i < KEYS; i++) {
 		CHECK_EQ(crypto_sig_key_generate(&priv[i], seed, sizeof(seed)),
 			 0);
@@ -424,14 +455,17 @@ int main(void)
 					       CRYPTO_SIG_PUB_LEN), 0);
 		CHECK_EQ(kh_entry(line[i], HOST, pub[i], false), 0);
 	}
+
 	mem_wipe(seed, sizeof(seed));
 	RUN(learn);
 	RUN(bad_proofs);
 	RUN(not_updated);
 	RUN(remove);
 	RUN(added_and_files);
+
 	for (int i = 0; i < KEYS; i++)
 		crypto_sig_key_free(priv[i]);
+
 	crypto_exit();
 
 	return test_result();

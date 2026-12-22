@@ -42,6 +42,7 @@ static int hex_value(char c)
 {
 	if (c >= '0' && c <= '9')
 		return c - '0';
+
 	assert(c >= 'a' && c <= 'f');
 
 	return c - 'a' + 10;
@@ -61,6 +62,7 @@ static void check(const char *out, size_t n, const char *in, bool utf8)
 			assert(i + 1 + ESC_HEX_DIGITS < n &&
 			       out[i + 1] == 'x');
 			c = hex_value(out[i + 2]) * HEX + hex_value(out[i + 3]);
+
 			/* Only what could not be shown. */
 			assert(c < ' ' || c > '~' || c == '\\');
 			assert(j < len && (unsigned char)in[j] == c);
@@ -68,6 +70,7 @@ static void check(const char *out, size_t n, const char *in, bool utf8)
 			j++;
 			continue;
 		}
+
 		if (c < 0x80) {
 			assert(c >= ' ' && c <= '~');
 			assert(j < len && in[j] == (char)c);
@@ -75,17 +78,21 @@ static void check(const char *out, size_t n, const char *in, bool utf8)
 			j++;
 			continue;
 		}
+
 		assert(utf8);
 		memset(&st, 0, sizeof(st));
 		k = mbrtowc(&wc, out + i, n - i, &st);
 		assert(k != (size_t)-1 && k != (size_t)-2 && k > 1);
 		assert(!iswcntrl(wc));
+
 		for (size_t h = 0; h < ARRAY_SIZE(hidden); h++)
 			assert(wc < hidden[h].first || wc > hidden[h].last);
+
 		assert(j + k <= len && !memcmp(in + j, out + i, k));
 		i += k;
 		j += k;
 	}
+
 	assert(j == len);
 }
 
@@ -93,25 +100,30 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-	static bool ready;
 	char *in = malloc(size + 1);
-	char *out = malloc(LOG_ESC_LEN * size + 1);
+	static bool ready;
+	char *out;
 	size_t n;
+
+	out = malloc(LOG_ESC_LEN * size + 1);
 
 	if (!ready) {
 		/* The decoder that checks ours. */
 		assert(setlocale(LC_CTYPE, "C.UTF-8"));
 		ready = true;
 	}
+
 	assert(in && out);
 	memcpy(in, data, size);
 	in[size] = '\0';
+
 	for (int utf8 = 0; utf8 < 2; utf8++) {
 		log_set_utf8(utf8);
 		n = log_escape(out, in);
 		assert(n == strlen(out));
 		check(out, n, in, utf8);
 	}
+
 	free(in);
 	free(out);
 

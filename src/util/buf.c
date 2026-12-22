@@ -121,6 +121,7 @@ static bool name_valid(const uint8_t *s, size_t len)
 	for (size_t i = 0; i < len; i++) {
 		if (s[i] <= ' ' || s[i] > '~' || s[i] == ',')
 			return false;
+
 		if (s[i] == '@')
 			at++;
 	}
@@ -146,8 +147,10 @@ int rd_name_list(struct rd *r, const uint8_t **p, size_t *len)
 		nlen = 0;
 		while (nlen < left && name[nlen] != ',')
 			nlen++;
+
 		if (!name_valid(name, nlen))
 			return -EBADMSG;
+
 		left -= nlen;
 		if (left) {
 			left--;
@@ -179,6 +182,7 @@ bool name_list_next(const uint8_t **list, size_t *list_len,
 
 	if (n < *list_len)
 		n++;
+
 	*list += n;
 	*list_len -= n;
 
@@ -216,9 +220,11 @@ int rd_mpint(struct rd *r, const uint8_t **p, size_t *len)
 	if (n) {
 		if (s[0] & MPINT_SIGN)
 			return -EBADMSG;
+
 		if (s[0] == 0) {
 			if (n == 1 || !(s[1] & MPINT_SIGN))
 				return -EBADMSG;
+
 			s++;
 			n--;
 		}
@@ -265,11 +271,13 @@ static int buf_grow(struct buf *b, size_t need)
 
 	if (need <= b->cap)
 		return 0;
+
 	if (need > b->max)
 		return -EMSGSIZE;
 
 	while (cap < need)
 		cap = cap > b->max / 2 ? b->max : cap * 2;
+
 	if (cap > b->max)
 		cap = b->max;
 
@@ -279,6 +287,7 @@ static int buf_grow(struct buf *b, size_t need)
 
 	if (b->len)
 		memcpy(data, b->data, b->len);
+
 	mem_wipe(b->data, b->cap);
 	free(b->data);
 
@@ -317,10 +326,13 @@ static int buf_offset_of(const struct buf *b, const void *p, size_t n,
 	uintptr_t start = (uintptr_t)b->data, at = (uintptr_t)p;
 
 	*off = SIZE_MAX;
+
 	if (!n || !b->data || at < start || at - start >= b->cap)
 		return 0;
+
 	if (at - start >= b->len || n > b->len - (at - start))
 		return -EINVAL;
+
 	*off = at - start;
 
 	return 0;
@@ -340,9 +352,11 @@ int buf_put_bytes(struct buf *b, const void *p, size_t n)
 	ret = buf_offset_of(b, p, n, &off);
 	if (ret)
 		return ret;
+
 	ret = buf_reserve(b, n, &dst);
 	if (ret)
 		return ret;
+
 	p = buf_rebase(b, p, off);
 
 	if (n)
@@ -388,6 +402,7 @@ int buf_put_string(struct buf *b, const void *p, size_t n)
 
 	if (n > UINT32_MAX || n > SIZE_MAX - BUF_U32_LEN)
 		return -EMSGSIZE;
+
 	ret = buf_offset_of(b, p, n, &off);
 	if (ret)
 		return ret;
@@ -395,9 +410,11 @@ int buf_put_string(struct buf *b, const void *p, size_t n)
 	ret = buf_reserve(b, n + BUF_U32_LEN, &dst);
 	if (ret)
 		return ret;
+
 	p = buf_rebase(b, p, off);
 
 	buf_store_u32(dst, n);
+
 	if (n)
 		memcpy(dst + BUF_U32_LEN, p, n);
 
@@ -424,19 +441,24 @@ int buf_put_mpint(struct buf *b, const uint8_t *be, size_t n)
 	pad = n && (be[0] & MPINT_SIGN);
 	if (n > UINT32_MAX - pad || n > SIZE_MAX - BUF_U32_LEN - pad)
 		return -EMSGSIZE;
+
 	total = n + pad;
 
 	ret = buf_offset_of(b, be, n, &off);
 	if (ret)
 		return ret;
+
 	ret = buf_reserve(b, total + BUF_U32_LEN, &dst);
 	if (ret)
 		return ret;
+
 	be = buf_rebase(b, be, off);
 
 	buf_store_u32(dst, total);
+
 	if (pad)
 		dst[BUF_U32_LEN] = 0;
+
 	if (n)
 		memcpy(dst + BUF_U32_LEN + pad, be, n);
 
@@ -457,6 +479,7 @@ int buf_consume(struct buf *b, size_t n)
 {
 	if (n > b->len)
 		return -EINVAL;
+
 	if (!n)
 		return 0;
 

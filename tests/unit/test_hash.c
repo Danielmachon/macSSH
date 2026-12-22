@@ -57,14 +57,17 @@ static void check_vector(enum crypto_hash_alg alg, const char *msg,
 	}
 
 	CHECK_EQ(crypto_hash_new(&h, alg), 0);
+
 	for (size_t r = 0; r < repeat; r++) {
 		if (repeat > 1) {
 			CHECK_EQ(crypto_hash_update(h, msg, n), 0);
 			continue;
 		}
+
 		for (size_t i = 0; i < n; i++)
 			CHECK_EQ(crypto_hash_update(h, msg + i, 1), 0);
 	}
+
 	memset(got, 0, sizeof(got));
 	CHECK_EQ(crypto_hash_final(h, got, len), 0);
 	CHECK_MEM(got, want, len);
@@ -77,6 +80,7 @@ TEST(rfc6234_vectors)
 		if (vectors[i].sha256)
 			check_vector(CRYPTO_SHA256, vectors[i].msg,
 				     vectors[i].repeat, vectors[i].sha256);
+
 		if (vectors[i].sha512)
 			check_vector(CRYPTO_SHA512, vectors[i].msg,
 				     vectors[i].repeat, vectors[i].sha512);
@@ -103,8 +107,8 @@ TEST(empty_message)
 
 TEST(misuse)
 {
-	uint8_t out[CRYPTO_HASH_MAX];
 	struct crypto_hash *h = (void *)1;
+	uint8_t out[CRYPTO_HASH_MAX];
 
 	CHECK_EQ(crypto_hash_len(99), 0);
 	CHECK_EQ(crypto_hash_new(&h, 99), -EINVAL);
@@ -156,21 +160,23 @@ TEST(hmac_sha1)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(hmac_vectors); i++) {
 		uint8_t key[HMAC_VECTOR_MAX], data[HMAC_VECTOR_MAX];
+		size_t data_len = hmac_vectors[i].data_len;
+		size_t key_len = hmac_vectors[i].key_len;
 		uint8_t want[CRYPTO_HMAC_SHA1_LEN];
 		uint8_t got[CRYPTO_HMAC_SHA1_LEN];
-		size_t key_len = hmac_vectors[i].key_len;
-		size_t data_len = hmac_vectors[i].data_len;
 
 		if (hmac_vectors[i].key_byte)
 			memset(key, hmac_vectors[i].key_byte, key_len);
 		else
 			memcpy(key, hmac_vectors[i].key, key_len);
+
 		if (hmac_vectors[i].data_byte) {
 			memset(data, hmac_vectors[i].data_byte, data_len);
 		} else {
 			data_len = strlen(hmac_vectors[i].data);
 			memcpy(data, hmac_vectors[i].data, data_len);
 		}
+
 		test_hex(hmac_vectors[i].mac, want, sizeof(want));
 		CHECK_EQ(crypto_hmac_sha1(key, key_len, data, data_len, got),
 			 0);
@@ -184,10 +190,12 @@ int main(void)
 
 	/* Nothing works before crypto_init(). */
 	CHECK_EQ(crypto_hmac_sha1("k", 1, "m", 1, mac), -EINVAL);
+
 	if (crypto_init()) {
 		fprintf(stderr, "crypto_init failed\n");
 		return EXIT_FAILURE;
 	}
+
 	RUN(rfc6234_vectors);
 	RUN(empty_message);
 	RUN(misuse);

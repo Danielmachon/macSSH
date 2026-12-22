@@ -31,6 +31,7 @@ static void input(uint8_t *dst, const uint8_t *src, size_t n,
 		  unsigned int brk)
 {
 	memcpy(dst, src, n);
+
 	if (brk & CRYPTO_SELFTEST_BREAK_INPUT)
 		dst[n / 2] ^= BREAK_BIT;
 }
@@ -54,6 +55,7 @@ static int expect_digest(uint8_t *got, size_t n, const uint8_t *want,
 
 	if (brk & CRYPTO_SELFTEST_BREAK_OUTPUT)
 		got[n / 2] ^= BREAK_BIT;
+
 	err = crypto_hash(CRYPTO_SHA256, got, n, d, sizeof(d));
 	if (err)
 		return err;
@@ -108,9 +110,9 @@ static int st_sha512(unsigned int brk)
 
 static int st_hmac(unsigned int brk)
 {
-	static const char key[] = "Jefe";
 	static const char msg[] = "what do ya want for nothing?";
 	uint8_t in[sizeof(msg) - 1], out[CRYPTO_HMAC_SHA1_LEN];
+	static const char key[] = "Jefe";
 	int err;
 
 	input(in, (const uint8_t *)msg, sizeof(in), brk);
@@ -130,12 +132,16 @@ static int st_random(unsigned int brk)
 	err = crypto_random(a, sizeof(a));
 	if (!err)
 		err = crypto_random(b, sizeof(b));
+
 	if (err)
 		return err;
+
 	if (brk & CRYPTO_SELFTEST_BREAK_INPUT)
 		memcpy(b, a, sizeof(b));
+
 	if (brk & CRYPTO_SELFTEST_BREAK_OUTPUT)
 		memset(a, 0, sizeof(a));
+
 	if (crypto_all_zero(a, sizeof(a)) || crypto_all_zero(b, sizeof(b)) ||
 	    crypto_memeq(a, b, sizeof(a)))
 		return -EDOM;
@@ -156,8 +162,10 @@ static int st_kem_keygen(unsigned int brk)
 	err = crypto_kem_client_new_seeded(&k, seed, st_x25519_a, init,
 					   sizeof(init));
 	mem_wipe(seed, sizeof(seed));
+
 	if (err)
 		return err;
+
 	crypto_kem_free(k);
 
 	return expect_digest(init, sizeof(init), st_keygen_init_sha256, brk);
@@ -179,8 +187,10 @@ static int st_kem_encaps(unsigned int brk)
 	if (!err)
 		err = expect_digest(reply, sizeof(reply),
 				    st_encap_reply_sha256, brk);
+
 	if (!err)
 		err = expect(key, st_encap_k, sizeof(key), brk);
+
 	mem_wipe(key, sizeof(key));
 
 	return err;
@@ -197,14 +207,17 @@ static int st_kem_decaps(unsigned int brk)
 				       sizeof(init));
 	if (err)
 		return err;
+
 	/* Break c: implicit rejection then gives another K. */
 	input(reply, st_decap_c, MLKEM_CT_LEN, brk);
 	memcpy(reply + MLKEM_CT_LEN, st_x25519_b_pub, sizeof(st_x25519_b_pub));
 	err = crypto_kem_client_finish(k, reply, sizeof(reply), key,
 				       sizeof(key));
 	crypto_kem_free(k);
+
 	if (!err)
 		err = expect(key, st_decap_k, sizeof(key), brk);
+
 	mem_wipe(key, sizeof(key));
 
 	return err;
@@ -221,16 +234,21 @@ static int st_kem_pairwise(unsigned int brk)
 	err = crypto_kem_client_new(&k, init, sizeof(init));
 	if (err)
 		return err;
+
 	if (brk & CRYPTO_SELFTEST_BREAK_INPUT)
 		init[MLKEM_PK_LEN + X25519_BYTE] ^= BREAK_BIT;
+
 	err = crypto_kem_server(init, sizeof(init), reply, sizeof(reply),
 				key, sizeof(key));
 	if (!err)
 		err = crypto_kem_client_finish(k, reply, sizeof(reply), key2,
 					       sizeof(key2));
+
 	crypto_kem_free(k);
+
 	if (!err)
 		err = expect(key2, key, sizeof(key), brk);
+
 	mem_wipe(key, sizeof(key));
 	mem_wipe(key2, sizeof(key2));
 
@@ -258,8 +276,10 @@ static int st_sig_keygen(unsigned int brk)
 	err = comp_key(&k, brk);
 	if (err)
 		return err;
+
 	err = crypto_sig_key_public(k, pub, sizeof(pub));
 	crypto_sig_key_free(k);
+
 	if (err)
 		return err;
 
@@ -275,10 +295,13 @@ static int st_sig_verify(unsigned int brk)
 	err = comp_key(&k, 0);
 	if (err)
 		return err;
+
 	err = crypto_sig_key_public(k, pub, sizeof(pub));
 	crypto_sig_key_free(k);
+
 	if (err)
 		return err;
+
 	input(sig, st_comp_sig, sizeof(sig), brk);
 	err = crypto_sig_verify(pub, sizeof(pub), comp_msg, COMP_MSG_LEN, sig,
 				sizeof(sig));
@@ -307,14 +330,18 @@ static int st_sig_sign(unsigned int brk)
 	err = comp_key(&k, brk);
 	if (err)
 		return err;
+
 	err = crypto_sig_key_public(k, pub, sizeof(pub));
 	if (!err)
 		err = crypto_sig_sign_deterministic(k, comp_msg, COMP_MSG_LEN,
 						    sig, sizeof(sig));
+
 	crypto_sig_key_free(k);
+
 	if (!err)
 		err = expect(sig + MLDSA_SIG_LEN, st_comp_sig + MLDSA_SIG_LEN,
 			     ED25519_SIG_LEN, brk);
+
 	if (!err)
 		err = crypto_sig_verify(pub, sizeof(pub), comp_msg,
 					COMP_MSG_LEN, sig, sizeof(sig));
@@ -348,13 +375,17 @@ static int st_sig_pairwise(unsigned int brk)
 
 	err = crypto_sig_key_generate(&k, priv, sizeof(priv));
 	mem_wipe(priv, sizeof(priv));
+
 	if (err)
 		return err;
+
 	err = crypto_sig_key_public(k, pub, sizeof(pub));
 	if (!err)
 		err = crypto_sig_sign(k, comp_msg, COMP_MSG_LEN, sig,
 				      sizeof(sig));
+
 	crypto_sig_key_free(k);
+
 	if (err)
 		return err;
 
@@ -385,12 +416,15 @@ static int st_gcm(unsigned int brk)
 			      sizeof(st_gcm_aad), msg, n, ct, ct + n);
 	if (!err)
 		err = expect(ct, st_gcm_ct, sizeof(ct), brk);
+
 	if (!err)
 		err = crypto_gcm_open(st_gcm_key, st_gcm_iv, st_gcm_aad,
 				      sizeof(st_gcm_aad), st_gcm_ct, n,
 				      st_gcm_ct + n, back);
+
 	if (!err)
 		err = expect(back, st_gcm_msg, n, 0);
+
 	if (err)
 		return err;
 
@@ -415,11 +449,14 @@ static int chacha_packet(struct crypto_aead *a, uint32_t seq,
 			       sizeof(wire));
 	if (!err)
 		err = expect(wire, want, sizeof(wire), brk);
+
 	if (!err)
 		err = crypto_aead_open(a, seq, want, sizeof(wire), plain,
 				       sizeof(plain));
+
 	if (!err)
 		err = expect(plain, st_chacha_plain, sizeof(plain), 0);
+
 	if (err)
 		return err;
 
@@ -442,10 +479,12 @@ static int st_chacha(unsigned int brk)
 			      sizeof(st_chacha_key), NULL, 0);
 	if (err)
 		return err;
+
 	err = chacha_packet(a, ST_CHACHA_SEQ, st_chacha_wire, brk);
 	if (!err)
 		err = chacha_packet(a, ST_CHACHA_SEQ_HIGH, st_chacha_wire_seq,
 				    brk);
+
 	crypto_aead_free(a);
 
 	return err;
@@ -494,6 +533,7 @@ int crypto_selftest_result(size_t i, uint64_t *ns)
 {
 	if (i >= ARRAY_SIZE(tests))
 		return -EINVAL;
+
 	if (ns)
 		*ns = results[i].ns;
 
@@ -527,6 +567,7 @@ int crypto_selftest_all(void)
 
 		results[i].err = crypto_selftest_run(i, 0);
 		results[i].ns = now_ns() - t;
+
 		if (results[i].err && !ret)
 			ret = -EDOM;
 	}

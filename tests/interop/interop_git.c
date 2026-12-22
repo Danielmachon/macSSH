@@ -68,8 +68,10 @@ static void setup(const char *dir)
 	CHECK_EQ(chdir(git_dir), 0);
 	f = fopen(cfg, "w");
 	CHECK(f);
+
 	if (!f)
 		exit(EXIT_FAILURE);
+
 	fprintf(f,
 		"HostKey %s/keys/host_mldsa\n"
 		"PidFile none\n"
@@ -112,14 +114,17 @@ TEST(push_clone_pull)
 	CHECK(sh("cd clone && echo two >>f && git commit -q -am two && "
 		 "git push -q origin main"));
 	CHECK(sh("cd work && git pull -q %s main && grep -qx two f", url));
+
 	/* The scp-like form too, and protocol version 2 taken. */
 	CHECK(sh("git ls-remote " HOST ":%s/repo.git | grep -q main",
 		 git_dir));
 	CHECK(sh("GIT_TRACE_PACKET=1 git ls-remote %s 2>&1 | "
 		 "grep -q 'version 2'", url));
+
 	/* A port, which git passes as -p for the ssh variant. */
 	CHECK(sh("git ls-remote ssh://" HOST ":2222%s/repo.git | grep -q main",
 		 git_dir));
+
 	if (test_failures)
 		CHECK_EQ(system("cat " OUT_LOG " >&2"), 0);
 }
@@ -132,21 +137,26 @@ int main(int argc, char **argv)
 		fputs("usage: interop_git DIR\n", stderr);
 		return EXIT_FAILURE;
 	}
+
 	if (slash)
 		snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh",
 			 (int)(slash - argv[0] + 1), argv[0]);
 	else
 		strcpy(macssh_path, "../macssh");
+
 	/* git runs it from elsewhere. */
 	if (macssh_path[0] != '/') {
 		char *abs = realpath(macssh_path, NULL);
 
 		CHECK(abs);
+
 		if (!abs)
 			return EXIT_FAILURE;
+
 		snprintf(macssh_path, sizeof(macssh_path), "%s", abs);
 		free(abs);
 	}
+
 	snprintf(run_dir, sizeof(run_dir), "%s/run", argv[1]);
 	mkdir(run_dir, 0700);
 	setup(argv[1]);

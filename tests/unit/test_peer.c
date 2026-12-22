@@ -76,6 +76,7 @@ static const char *peer_cmd(const char *script, bool quiet)
 		else
 			cmd[n++] = *s;
 	}
+
 	snprintf(cmd + n, sizeof(cmd) - n, "'%s", quiet ? " 2>/dev/null" : "");
 
 	return cmd;
@@ -111,9 +112,11 @@ static int client_write(struct client *c)
 	packet_out(&c->p, &data, &len);
 	if (!len)
 		return 0;
+
 	n = transport_write(c->t, data, len);
 	if (n == -EAGAIN)
 		return 0;
+
 	if (n < 0)
 		return n;
 
@@ -123,23 +126,28 @@ static int client_write(struct client *c)
 /* Feed what the transport has: -ECONNRESET at the end of the stream. */
 static int client_read(struct client *c)
 {
+	size_t len, used = 0;
 	uint8_t data[4096];
-	size_t len = sizeof(data), used = 0;
 	ssize_t n;
 	int err;
 
+	len = sizeof(data);
 	if (c->v.done && len > packet_room(&c->p))
 		len = packet_room(&c->p);
+
 	n = transport_read(c->t, data, len);
 	if (n == 0)
 		return -ECONNRESET;
+
 	if (n < 0)
 		return n;
+
 	if (!c->v.done) {
 		err = version_feed(&c->v, data, n, &used);
 		if (err != -EAGAIN && err)
 			return err;
 	}
+
 	if (used < (size_t)n)
 		return packet_feed(&c->p, data + used, n - used);
 
@@ -162,22 +170,28 @@ static int client_run(struct client *c, const uint8_t **payload,
 	for (;;) {
 		if (c->v.done && !payload)
 			return 0;
+
 		if (c->v.done) {
 			err = packet_next(&c->p, payload, len);
 			if (err != -EAGAIN)
 				return err;
 		}
+
 		err = client_write(c);
 		if (err)
 			return err;
+
 		err = client_read(c);
 		if (err != -EAGAIN) {
 			if (err)
 				return err;
+
 			continue;
 		}
+
 		if (now_ms() >= deadline)
 			return -ETIMEDOUT;
+
 		packet_out(&c->p, &data, &out_len);
 		err = transport_wait(c->t, out_len, NULL, 0,
 				     deadline - now_ms());
@@ -197,14 +211,16 @@ TEST(exchange)
 {
 	static const char *const prefixes[] = { "", "chunk 1 1\n" };
 	uint8_t kexinit[128];
-	size_t kexinit_len = test_hex(KEXINIT_HEX, kexinit, sizeof(kexinit));
+	size_t kexinit_len;
 	char script[1024];
 
+	kexinit_len = test_hex(KEXINIT_HEX, kexinit, sizeof(kexinit));
+
 	for (size_t i = 0; i < ARRAY_SIZE(prefixes); i++) {
-		struct client c;
-		const uint8_t *pl;
-		size_t len;
 		uint64_t t0 = now_ms();
+		const uint8_t *pl;
+		struct client c;
+		size_t len;
 
 		/* The rest comes only once the peer has read ours. */
 		snprintf(script, sizeof(script),
@@ -232,9 +248,11 @@ TEST(exchange)
 		CHECK_EQ(pl[0], SSH_MSG_NEWKEYS);
 		CHECK(c.p.recv_kex_done);
 		CHECK_EQ(client_next(&c, &pl, &len), -ECONNRESET);
+
 		/* Over 100 bytes, each 1 ms after the last. */
 		if (i == 1)
 			CHECK(now_ms() - t0 >= 100);
+
 		client_stop(&c);
 	}
 }
@@ -242,6 +260,7 @@ TEST(exchange)
 /* The peer checks what it reads: a wrong message ends it. */
 TEST(peer_expect)
 {
+	uint8_t init = SSH_MSG_KEX_HYBRID_INIT;
 	static const uint8_t init_ab[] = {
 		SSH_MSG_KEX_HYBRID_INIT, 0xaa, 0xbb,
 	};
@@ -257,10 +276,9 @@ TEST(peer_expect)
 		{ "version\nexpect-version\nexpect 30 aacc\npacket 14\n",
 		  -ECONNRESET },
 	};
-	struct client c;
 	const uint8_t *pl;
+	struct client c;
 	size_t len;
-	uint8_t init = SSH_MSG_KEX_HYBRID_INIT;
 
 	client_start(&c, "version\nexpect-version\nexpect 20\npacket 15\n",
 		     true);
@@ -298,6 +316,7 @@ TEST(bad_version)
 	char script[512];
 
 	snprintf(long_line, sizeof(long_line), "line SSH-2.0-%0300d\n", 0);
+
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		struct client c;
 
@@ -351,8 +370,8 @@ TEST(bad_packet)
 	char script[1024];
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		struct client c;
 		const uint8_t *pl;
+		struct client c;
 		size_t len;
 
 		snprintf(script, sizeof(script), "version\n%ssleep %d\n",
@@ -361,6 +380,7 @@ TEST(bad_packet)
 		while (c.p.recv_seq < cases[i].seq &&
 		       !client_run(&c, &pl, &len, REFUSE_WAIT_MS))
 			;
+
 		CHECK_EQ(client_run(&c, &pl, &len, REFUSE_WAIT_MS),
 			 cases[i].err);
 		CHECK_EQ(c.p.recv_seq, cases[i].seq);
@@ -371,8 +391,8 @@ TEST(bad_packet)
 /* A close in the middle of a packet: nothing comes out of it. */
 TEST(close_mid_packet)
 {
-	struct client c;
 	const uint8_t *pl;
+	struct client c;
 	size_t len;
 
 	client_start(&c, "version\nraw 0000004c 0a 14 0011223344\nclose\n",
@@ -389,13 +409,13 @@ TEST(close_mid_packet)
 /* The peer as a server: exchanges and rekeys both ways, then traffic. */
 TEST(kex)
 {
-	const uint8_t *pl;
-	size_t len;
-	struct tclient c;
+	static const uint8_t ignore[] = { SSH_MSG_IGNORE, 0, 0, 0, 0 };
 	uint8_t request[] = { SSH_MSG_SERVICE_REQUEST, 0, 0, 0, 12,
 			      's', 's', 'h', '-', 'u', 's', 'e', 'r', 'a',
 			      'u', 't', 'h' };
-	static const uint8_t ignore[] = { SSH_MSG_IGNORE, 0, 0, 0, 0 };
+	const uint8_t *pl;
+	struct tclient c;
+	size_t len;
 
 	CHECK_EQ(tclient_start(&c, peer_cmd("version\n"
 					    "expect-version\n"
@@ -414,6 +434,7 @@ TEST(kex)
 	CHECK_EQ(tclient_send(&c, request, sizeof(request)), 0);
 	CHECK_EQ(tclient_next(&c, &pl, &len, WAIT_MS), 0);
 	CHECK_EQ(pl[0], SSH_MSG_SERVICE_ACCEPT);
+
 	/* The peer's rekey, then ours as its next one starts. */
 	CHECK_EQ(tclient_keyed(&c, 2, WAIT_MS), 0);
 	CHECK(kex_rekey(&c.k) == 0 || kex_busy(&c.k));
@@ -441,6 +462,7 @@ TEST(host_key)
 	CHECK_EQ(crypto_sig_key_new(&key, priv, sizeof(priv)), 0);
 	CHECK_EQ(crypto_sig_key_public(key, pub, sizeof(pub)), 0);
 	crypto_sig_key_free(key);
+
 	for (int i = 0; i < KEY_RUNS; i++) {
 		CHECK_EQ(tclient_start(&c, peer_cmd("version\nexpect-version\n"
 						    "hostkey " SEED_HEX "\n"
@@ -536,8 +558,10 @@ int main(int argc, char **argv)
 	snprintf(peer_path, sizeof(peer_path), "%.*smacssh-peer",
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 	signal(SIGPIPE, SIG_IGN);
+
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	RUN(exchange);
 	RUN(peer_expect);
 	RUN(bad_version);

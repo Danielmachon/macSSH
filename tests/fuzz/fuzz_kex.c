@@ -110,6 +110,7 @@ static void side_init(struct side *s, bool server)
 	snprintf(s->v.peer, sizeof(s->v.peer), "SSH-2.0-fuzz");
 	s->v.done = true;
 	packet_init(&s->p);
+
 	if (server)
 		assert(kex_setup_server(&s->k, &s->p, &s->v, host_key) == 0);
 	else
@@ -138,6 +139,7 @@ static int give(struct kex *k, const uint8_t *msg, size_t len)
 		assert(k->err == ret);
 		assert(kex_recv(k, copy, len) == ret);
 	}
+
 	free(copy);
 
 	return ret;
@@ -151,22 +153,28 @@ static void fuzz_kexinit(const uint8_t *in, size_t size)
 
 	assert(data);
 	memcpy(data, in, size);
+
 	if (kex_parse_kexinit(data, size, &ki)) {
 		free(data);
 		return;
 	}
+
 	assert(ki.cookie > data && ki.cookie + 16 <= data + size);
+
 	for (int i = 0; i < KEX_LISTS; i++)
 		assert(ki.list[i] >= data &&
 		       ki.list[i] + ki.list_len[i] <= data + size);
+
 	for (int first = 0; first < 2; first++) {
 		if (kex_choose(&ki, first, &algs) == KEX_OK)
 			assert(algs.cipher_c2s <= CRYPTO_CHACHA20_POLY1305 &&
 			       algs.cipher_s2c <= CRYPTO_CHACHA20_POLY1305);
+
 		if (kex_choose_server(&ki, first, &algs) == KEX_OK)
 			assert(algs.cipher_c2s <= CRYPTO_CHACHA20_POLY1305 &&
 			       algs.cipher_s2c <= CRYPTO_CHACHA20_POLY1305);
 	}
+
 	free(data);
 }
 
@@ -178,13 +186,17 @@ static size_t over(uint8_t *out, size_t max, const uint8_t *base,
 
 	if (size < 2)
 		return 0;
+
 	off = ((size_t)data[0] << 8 | data[1]) % base_len;
 	data += 2;
 	size -= 2;
 	memcpy(out, base, base_len);
+
 	if (off + size > max)
 		size = max - off;
+
 	memcpy(out + off, data, size);
+
 	if (off + size > len)
 		len = off + size;
 
@@ -195,7 +207,9 @@ static void fuzz_reply(const uint8_t *data, size_t size, bool template)
 {
 	static uint8_t msg[sizeof(reply) + 4096];
 	struct side c;
-	size_t len = size < sizeof(msg) ? size : sizeof(msg);
+	size_t len;
+
+	len = size < sizeof(msg) ? size : sizeof(msg);
 
 	if (template) {
 		len = over(msg, sizeof(msg), reply, reply_len, data, size);
@@ -204,13 +218,16 @@ static void fuzz_reply(const uint8_t *data, size_t size, bool template)
 	} else {
 		memcpy(msg, data, len);
 	}
+
 	if (!len)
 		return;
+
 	msg[0] = SSH_MSG_KEX_HYBRID_REPLY;
 	side_init(&c, false);
 	assert(kex_start(&c.k) == 0);
 	assert(give(&c.k, server_kexinit, server_kexinit_len) == 0);
 	assert(c.k.state == KEX_HYBRID);
+
 	/* Without the server's key behind it, it never verifies. */
 	assert(give(&c.k, msg, len) < 0);
 	assert(!c.k.kem && !c.p.send_kex_done);
@@ -224,6 +241,7 @@ static size_t near(const uint8_t **data, size_t *size, size_t want)
 
 	if (!*size)
 		return want;
+
 	d = (int8_t)**data;
 	(*data)++;
 	(*size)--;
@@ -233,17 +251,18 @@ static size_t near(const uint8_t **data, size_t *size, size_t want)
 
 static void fuzz_fields(const uint8_t *data, size_t size)
 {
+	static uint8_t fill[CRYPTO_SIG_LEN + 8];
+	size_t pub_len, s_reply_len, sig_len;
 	static const char *const names[] = {
 		KEX_HOST_KEY_ALG, "ssh-ed25519", "", "ssh-mldsa44-ed2551",
 	};
-	static uint8_t fill[CRYPTO_SIG_LEN + 8];
-	size_t pub_len, s_reply_len, sig_len;
 	unsigned int sel;
 	struct side c;
 	struct buf b;
 
 	if (size < 1)
 		return;
+
 	sel = data[0];
 	data++;
 	size--;
@@ -263,6 +282,7 @@ static void fuzz_fields(const uint8_t *data, size_t size)
 			   sig_len) == 0);
 	assert(buf_put_cstring(&b, names[sel >> 2 & 3]) == 0);
 	assert(buf_put_string(&b, fill, sig_len) == 0);
+
 	if (sel & 16)
 		assert(buf_put_u8(&b, 0) == 0);
 
@@ -278,28 +298,34 @@ static void fuzz_init(const uint8_t *data, size_t size)
 {
 	static uint8_t msg[sizeof(init) + 4096];
 	struct side s;
-	size_t len = over(msg, sizeof(msg), init, init_len, data, size);
+	size_t len;
 	int ret;
 
+	len = over(msg, sizeof(msg), init, init_len, data, size);
 	if (!len)
 		return;
+
 	msg[0] = SSH_MSG_KEX_HYBRID_INIT;
 	side_init(&s, true);
 	assert(kex_start(&s.k) == 0);
 	assert(give(&s.k, client_kexinit, client_kexinit_len) == 0);
 	ret = give(&s.k, msg, len);
 	assert(ret <= 0);
+
 	if (!ret)
 		assert(s.k.state == KEX_NEWKEYS && s.p.send_kex_done);
+
 	side_free(&s);
 }
 
 static void fuzz_ext_info(const uint8_t *data, size_t size)
 {
 	static uint8_t msg[65536];
-	size_t len = size + 1 < sizeof(msg) ? size + 1 : sizeof(msg);
 	struct side c;
+	size_t len;
 	int ret;
+
+	len = size + 1 < sizeof(msg) ? size + 1 : sizeof(msg);
 
 	msg[0] = SSH_MSG_EXT_INFO;
 	memcpy(msg + 1, data, len - 1);
@@ -315,23 +341,27 @@ static void fuzz_ext_info(const uint8_t *data, size_t size)
 static void fuzz_run(const uint8_t *data, size_t size)
 {
 	struct side c;
-	size_t len;
 	int ret = 0;
+	size_t len;
 
 	side_init(&c, false);
 	assert(kex_start(&c.k) == 0);
+
 	while (size && ret >= 0) {
 		len = 1 + data[0];
 		if (len > size)
 			len = size;
+
 		/* A length that is a multiple of 4 stands for KEXINIT. */
 		if (data[0] % 4 == 0)
 			ret = give(&c.k, server_kexinit, server_kexinit_len);
 		else if (len > 1)
 			ret = give(&c.k, data + 1, len - 1);
+
 		data += len;
 		size -= len;
 	}
+
 	side_free(&c);
 }
 
@@ -343,8 +373,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		setup();
 		ready = true;
 	}
+
 	if (size < 1)
 		return 0;
+
 	switch (data[0] % 7) {
 	case 0:
 		fuzz_kexinit(data + 1, size - 1);

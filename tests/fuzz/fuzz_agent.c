@@ -30,17 +30,21 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 	if (!size || size > INPUT_MAX)
 		return 0;
+
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+
 	/* The request goes unread into the other end's buffer. */
 	assert(write(sv[1], data + 1, size - 1) == (ssize_t)(size - 1));
 	assert(shutdown(sv[1], SHUT_WR) == 0);
 	a.fd = sv[0];
+
 	if (data[0] & 1) {
 		err = agent_sign(&a, pub, "data", strlen("data"), sig);
 	} else {
 		err = agent_keys(&a, keys, KEYS_MAX, &n);
 		assert(err || n <= KEYS_MAX);
 	}
+
 	agent_close(&a);
 	close(sv[1]);
 

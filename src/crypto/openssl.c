@@ -87,6 +87,7 @@ static bool have_key_types(void)
 
 		if (!km)
 			return false;
+
 		EVP_KEYMGMT_free(km);
 	}
 
@@ -165,8 +166,10 @@ void crypto_exit(void)
 	md_sha512 = NULL;
 	EVP_MD_free(md_sha256);
 	md_sha256 = NULL;
+
 	if (provider)
 		OSSL_PROVIDER_unload(provider);
+
 	provider = NULL;
 	OSSL_LIB_CTX_free(libctx);
 	libctx = NULL;
@@ -181,6 +184,7 @@ int crypto_random(void *p, size_t n)
 {
 	if (!n)
 		return 0;
+
 	if (RAND_bytes_ex(libctx, p, n, 0) != 1) {
 		OPENSSL_cleanse(p, n);
 		return -EIO;

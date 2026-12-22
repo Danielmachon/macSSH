@@ -42,15 +42,18 @@ static int sign_request(void *arg, const uint8_t *pub, const uint8_t *data,
 
 		if (memcmp(k->pub, pub, sizeof(k->pub)))
 			continue;
+
 		if (k->priv)
 			err = crypto_sig_sign(k->priv, data, len, sig,
 					      CRYPTO_SIG_LEN);
 		else
 			err = agent_sign(&l->agent, pub, data, len, sig);
+
 		/* The next key is tried. */
 		if (err && !hostkey_fingerprint(pub, fp))
 			log_warn("%s did not sign with %s: %s", k->from, fp,
 				 err == -EPERM ? "refused" : strerror(-err));
+
 		return err;
 	}
 
@@ -71,6 +74,7 @@ static const char *agent_path(const struct config *cfg)
 {
 	if (!cfg->identity_agent)
 		return NULL;
+
 	if (!strcmp(cfg->identity_agent, CONFIG_AGENT_FROM_ENV))
 		return getenv(CONFIG_AGENT_FROM_ENV);
 
@@ -87,17 +91,20 @@ static void add_agent_keys(struct login *l)
 
 	if (!path || !*path)
 		return;
+
 	err = agent_open(&l->agent, path);
 	if (err) {
 		log_debug("no agent at %s: %s", path, strerror(-err));
 		return;
 	}
+
 	err = agent_keys(&l->agent, keys, ARRAY_SIZE(keys), &n);
 	if (err) {
 		log_warn("the agent at %s: %s", path, strerror(-err));
 		agent_close(&l->agent);
 		return;
 	}
+
 	for (size_t i = 0; i < n; i++) {
 		memcpy(l->keys[l->n].pub, keys[i].pub, CRYPTO_SIG_PUB_LEN);
 		l->keys[l->n++].from = FROM_AGENT;
@@ -136,25 +143,31 @@ static void add_file_keys(struct login *l)
 	for (size_t i = 0; i < ids->n && l->n < KEYS_MAX; i++) {
 		struct key *k = &l->keys[l->n];
 		struct keyfile kf;
-		int err = keyfile_read(ids->item[i], &kf);
+		int err;
 
+		err = keyfile_read(ids->item[i], &kf);
 		if (err) {
 			say_file(ids->item[i], err);
 			continue;
 		}
+
 		if (!have(l, kf.pub))
 			err = crypto_sig_key_new(&k->priv, kf.priv,
 						 sizeof(kf.priv));
 		else
 			err = -EEXIST;
+
 		memcpy(k->pub, kf.pub, sizeof(k->pub));
 		keyfile_wipe(&kf);
+
 		if (err == -EEXIST)
 			continue;
+
 		if (err) {
 			say_file(ids->item[i], err);
 			continue;
 		}
+
 		k->from = ids->item[i];
 		l->n++;
 	}
@@ -164,6 +177,7 @@ static void free_keys(struct login *l)
 {
 	for (size_t i = 0; i < l->n; i++)
 		crypto_sig_key_free(l->keys[i].priv);
+
 	agent_close(&l->agent);
 }
 
@@ -178,6 +192,7 @@ static void say_banner(const char *text)
 
 		if (len && text[len - 1] == '\r')
 			len--;
+
 		log_info("%.*s", (int)len, text);
 		text += n + !!text[n];
 	}
@@ -191,8 +206,10 @@ static int say_refused(const struct login *l, const struct userauth *ua,
 	if (err == -ENOTSUP)
 		log_err("%s does not take %s user keys: its server-sig-algs "
 			"does not list them", name, KEX_HOST_KEY_ALG);
+
 	if (err != -EACCES)
 		return err;
+
 	if (ua->partial)
 		log_err("%s: the key was taken, but more is wanted: %s",
 			name, ua->methods);
@@ -209,10 +226,10 @@ static int say_refused(const struct login *l, const struct userauth *ua,
 /* Take messages until logged in. */
 static int run_login(struct login *l, struct userauth *ua)
 {
-	char fp[HOSTKEY_FP_SIZE];
-	const uint8_t *pl;
-	size_t len, next = 0;
 	int ret = userauth_start(ua);
+	char fp[HOSTKEY_FP_SIZE];
+	size_t len, next = 0;
+	const uint8_t *pl;
 
 	while (ret >= 0) {
 		ret = conn_take(l->c, &pl, &len);
@@ -220,8 +237,10 @@ static int run_login(struct login *l, struct userauth *ua)
 			ret = conn_wait(l->c, NULL, 0, -1);
 			continue;
 		}
+
 		if (ret)
 			break;
+
 		ret = userauth_recv(ua, pl, len);
 		switch (ret) {
 		case USERAUTH_DONE:
@@ -232,9 +251,11 @@ static int run_login(struct login *l, struct userauth *ua)
 		case USERAUTH_NEXT_KEY:
 			if (next == l->n)
 				return say_refused(l, ua, -EACCES);
+
 			if (!hostkey_fingerprint(l->keys[next].pub, fp))
 				log_debug("trying the key %s from %s", fp,
 					  l->keys[next].from);
+
 			ret = userauth_try(ua, l->keys[next++].pub);
 			break;
 		case USERAUTH_PASS:
@@ -265,12 +286,15 @@ int login_run(struct conn *c)
 		free_keys(&l);
 		return -ENOKEY;
 	}
+
 	err = userauth_setup(&ua, &c->p, &c->k, c->cfg->user, sign_request,
 			     &l);
 	if (err)
 		log_err("%s: not a user name macSSH can send", c->cfg->user);
+
 	if (!err)
 		err = run_login(&l, &ua);
+
 	free_keys(&l);
 
 	return err;

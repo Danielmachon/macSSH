@@ -54,36 +54,44 @@ static int cmd_spawn(struct command_transport *ct, int fd)
 {
 	char *const argv[] = { "sh", "-c", ct->command, NULL };
 	posix_spawn_file_actions_t fa;
-	posix_spawnattr_t attr;
 	sigset_t none, defaults;
+	posix_spawnattr_t attr;
 	int err;
 
 	sigemptyset(&none);
 	sigemptyset(&defaults);
+
 	for (size_t i = 0; i < ARRAY_SIZE(default_signals); i++)
 		sigaddset(&defaults, default_signals[i]);
 
 	err = posix_spawn_file_actions_init(&fa);
 	if (err)
 		return -err;
+
 	err = posix_spawnattr_init(&attr);
 	if (err) {
 		posix_spawn_file_actions_destroy(&fa);
 		return -err;
 	}
+
 	err = posix_spawn_file_actions_adddup2(&fa, fd, STDIN_FILENO);
 	if (!err)
 		err = posix_spawn_file_actions_adddup2(&fa, fd, STDOUT_FILENO);
+
 	if (!err)
 		err = posix_spawnattr_setsigmask(&attr, &none);
+
 	if (!err)
 		err = posix_spawnattr_setsigdefault(&attr, &defaults);
+
 	if (!err)
 		err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK |
 						      POSIX_SPAWN_SETSIGDEF);
+
 	if (!err)
 		err = posix_spawn(&ct->pid, "/bin/sh", &fa, &attr, argv,
 				  environ);
+
 	posix_spawnattr_destroy(&attr);
 	posix_spawn_file_actions_destroy(&fa);
 
@@ -97,14 +105,18 @@ static int cmd_connect(struct transport *t)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
 		return -errno;
+
 	err = cmd_spawn(ct, sv[1]);
 	close(sv[1]);
+
 	if (!err)
 		err = fdio_init(&ct->io, sv[0], sv[0]);
+
 	if (err) {
 		close(sv[0]);
 		return err;
 	}
+
 	t->state = TRANSPORT_OPEN;
 
 	return 0;
@@ -168,6 +180,7 @@ static bool cmd_ends_within(pid_t pid, unsigned int ms)
 	while (!cmd_reaped(pid)) {
 		if (now_ms() >= end)
 			return false;
+
 		nanosleep(&step, NULL);
 	}
 
@@ -186,10 +199,14 @@ static void cmd_reap(pid_t pid)
 {
 	if (cmd_ends_within(pid, CMD_CLOSE_MS))
 		return;
+
 	kill(pid, SIGHUP);
+
 	if (cmd_reaped(pid))
 		return;
+
 	kill(pid, SIGKILL);
+
 	/* If it has not ended by then, it is left for when we end. */
 	(void)cmd_ends_within(pid, CMD_KILL_MS);
 }
@@ -199,8 +216,10 @@ static void cmd_close(struct transport *t)
 	struct command_transport *ct = to_cmd(t);
 
 	fdio_close(&ct->io);
+
 	if (ct->pid > 0)
 		cmd_reap(ct->pid);
+
 	free(ct->command);
 	free(ct);
 }
@@ -221,11 +240,14 @@ int transport_command_new(struct transport **tp, const char *command)
 	size_t len;
 
 	*tp = NULL;
+
 	if (!*command)
 		return -EINVAL;
+
 	ct = calloc(1, sizeof(*ct));
 	if (!ct)
 		return -ENOMEM;
+
 	ct->t.ops = &cmd_ops;
 	ct->t.state = TRANSPORT_NEW;
 	ct->io.in = -1;
@@ -236,6 +258,7 @@ int transport_command_new(struct transport **tp, const char *command)
 		free(ct);
 		return -ENOMEM;
 	}
+
 	snprintf(ct->command, len, "exec %s", command);
 	snprintf(ct->t.desc, sizeof(ct->t.desc), "command '%s'", command);
 	*tp = &ct->t;

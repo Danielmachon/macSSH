@@ -25,9 +25,9 @@ static int sign(void *arg, const uint8_t *pub, const uint8_t *data,
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
 	static const uint8_t pub[CRYPTO_SIG_PUB_LEN] = { 1 };
+	static struct kex k;
 	struct userauth ua;
 	struct packet p;
-	static struct kex k;
 	int ret = 0;
 
 	memset(&k, 0, sizeof(k));
@@ -37,6 +37,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	p.recv_kex_done = true;
 	assert(userauth_setup(&ua, &p, &k, "u", sign, NULL) == 0);
 	assert(userauth_start(&ua) == 0);
+
 	while (size) {
 		size_t n = data[0] < size - 1 ? data[0] : size - 1;
 		uint8_t *msg = malloc(n ? n : 1);
@@ -47,13 +48,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		free(msg);
 		data += n + 1;
 		size -= n + 1;
+
 		if (ret == USERAUTH_NEXT_KEY)
 			ret = userauth_try(&ua, pub);
+
 		if (ret < 0) {
 			assert(userauth_recv(&ua, (const uint8_t *)"\x34", 1) ==
 			       ret);
 			break;
 		}
+
 		/* Keep the output from filling: drop what was sent. */
 		{
 			const uint8_t *out;
@@ -63,6 +67,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			assert(packet_out_done(&p, len) == 0);
 		}
 	}
+
 	packet_free(&p);
 
 	return 0;

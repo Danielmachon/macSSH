@@ -115,6 +115,7 @@ TEST(all_zero)
 
 	CHECK(crypto_all_zero(p, sizeof(p)));
 	CHECK(crypto_all_zero(p, 0));
+
 	for (size_t i = 0; i < sizeof(p); i++) {
 		p[i] = 0x80;
 		CHECK(!crypto_all_zero(p, sizeof(p)));
@@ -125,8 +126,8 @@ TEST(all_zero)
 TEST(round_trip)
 {
 	uint8_t init[INIT_LEN], reply[REPLY_LEN], kc[K_LEN], ks[K_LEN];
-	uint8_t init2[INIT_LEN];
 	struct crypto_kem *k, *k2;
+	uint8_t init2[INIT_LEN];
 
 	CHECK_EQ(crypto_kem_client_new(&k, init, sizeof(init)), 0);
 	CHECK_EQ(crypto_kem_client_new(&k2, init2, sizeof(init2)), 0);
@@ -262,6 +263,7 @@ int main(void)
 		fprintf(stderr, "crypto_init failed\n");
 		return EXIT_FAILURE;
 	}
+
 	RUN(client_known_answer);
 	RUN(server_known_answer);
 	RUN(hybrid_k);

@@ -59,6 +59,7 @@ static void free_script(struct script *s)
 		buf_free(&s->step[i].want);
 		buf_free(&s->step[i].reply);
 	}
+
 	s->n = 0;
 }
 
@@ -69,6 +70,7 @@ static int read_n(int fd, uint8_t *p, size_t n)
 
 		if (got <= 0)
 			return -1;
+
 		p += got;
 		n -= got;
 	}
@@ -79,29 +81,34 @@ static int read_n(int fd, uint8_t *p, size_t n)
 /* The child: serve @s on one connection; exit 0 if all was as wanted. */
 static void serve(int lfd, const struct script *s)
 {
+	int fd = accept(lfd, NULL, NULL);
 	static uint8_t msg[MSG_MAX];
 	uint8_t len[BUF_U32_LEN];
-	int fd = accept(lfd, NULL, NULL);
 
 	if (fd < 0)
 		_exit(2);
+
 	for (size_t i = 0; i < s->n; i++) {
 		const struct step *st = &s->step[i];
 		uint32_t n;
 
 		if (read_n(fd, len, sizeof(len)))
 			_exit(3);
+
 		n = buf_load_u32(len);
 		if (n > sizeof(msg) || read_n(fd, msg, n))
 			_exit(4);
+
 		if (st->want.len &&
 		    (n != st->want.len || memcmp(msg, st->want.data, n)))
 			_exit(5);
+
 		if (st->reply.len &&
 		    write(fd, st->reply.data, st->reply.len) !=
 		    (ssize_t)st->reply.len)
 			_exit(6);
 	}
+
 	close(fd);
 	_exit(0);
 }
@@ -121,8 +128,10 @@ static pid_t start(struct agent *a, const struct script *s)
 	CHECK_EQ(listen(lfd, 1), 0);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid)
 		serve(lfd, s);
+
 	close(lfd);
 	CHECK_EQ(agent_open(a, sock_path), 0);
 
@@ -135,6 +144,7 @@ static int finish(struct agent *a, pid_t pid)
 	int status;
 
 	agent_close(a);
+
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
 		return -1;
 
@@ -163,13 +173,16 @@ static void answer(struct step *st, uint32_t count, bool keys, size_t extra)
 	buf_init(&m, MSG_MAX);
 	CHECK_EQ(buf_put_u8(&m, 12), 0);
 	CHECK_EQ(buf_put_u32(&m, count), 0);
+
 	if (keys) {
 		put_key(&m, "ssh-ed25519", ed25519, sizeof(ed25519), "e");
 		put_key(&m, KEX_HOST_KEY_ALG, pub_a, sizeof(pub_a), "a");
 		put_key(&m, KEX_HOST_KEY_ALG, pub_b, sizeof(pub_b), "b");
 	}
+
 	for (size_t i = 0; i < extra; i++)
 		CHECK_EQ(buf_put_u8(&m, 0), 0);
+
 	framed(&st->reply, &m);
 	buf_free(&m);
 }
@@ -181,15 +194,17 @@ static int keys_with(void (*make)(struct step *), size_t max,
 		     struct agent_key *keys, size_t *n)
 {
 	struct script s = { 0 };
-	struct step *st = add_step(&s);
+	struct step *st;
 	struct agent a;
 	pid_t pid;
 	int err;
 
+	st = add_step(&s);
 	CHECK_EQ(buf_put_u8(&st->want, 11), 0);
 	make(st);
 	pid = start(&a, &s);
 	err = agent_keys(&a, keys, max, n);
+
 	/* A reply out of step closes the socket: no later one is read. */
 	if (err == -ECONNRESET || (err == -EBADMSG && make == huge)) {
 		CHECK_EQ(a.fd, -1);
@@ -197,6 +212,7 @@ static int keys_with(void (*make)(struct step *), size_t max,
 	} else {
 		CHECK(a.fd >= 0);
 	}
+
 	CHECK_EQ(finish(&a, pid), 0);
 	free_script(&s);
 
@@ -227,8 +243,10 @@ static void too_many(struct step *st)
 	buf_init(&m, MSG_MAX);
 	CHECK_EQ(buf_put_u8(&m, 12), 0);
 	CHECK_EQ(buf_put_u32(&m, AGENT_KEYS_MAX + 1), 0);
+
 	for (int i = 0; i <= AGENT_KEYS_MAX; i++)
 		put_key(&m, "ssh-ed25519", ed25519, sizeof(ed25519), "");
+
 	framed(&st->reply, &m);
 	buf_free(&m);
 }
@@ -297,6 +315,7 @@ static void bad_key(struct step *st)
 
 TEST(keys)
 {
+	struct agent_key keys[3];
 	static const struct {
 		void (*make)(struct step *st);
 		int err;
@@ -308,7 +327,6 @@ TEST(keys)
 		{ huge, -EBADMSG }, { cut, -ECONNRESET },
 		{ bad_key, -EBADMSG },
 	};
-	struct agent_key keys[3];
 	size_t n;
 
 	/* The Ed25519 key is passed over. */
@@ -318,12 +336,14 @@ TEST(keys)
 	CHECK(!strcmp(keys[0].comment, "a"));
 	CHECK_MEM(keys[1].pub, pub_b, sizeof(pub_b));
 	CHECK(!strcmp(keys[1].comment, "b"));
+
 	/* No more than asked for. */
 	CHECK_EQ(keys_with(good, 1, keys, &n), 0);
 	CHECK_EQ(n, 1);
 	CHECK(!strcmp(keys[0].comment, "a"));
 	CHECK_EQ(keys_with(long_comment, 1, keys, &n), 0);
 	CHECK_EQ(strlen(keys[0].comment), AGENT_COMMENT_MAX);
+
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		n = 1;
 		CHECK_EQ(keys_with(bad[i].make, ARRAY_SIZE(keys), keys, &n),
@@ -337,10 +357,12 @@ static int sign_with(const struct buf *reply, uint8_t *sig)
 {
 	uint8_t blob[HOSTKEY_BLOB_LEN];
 	struct script s = { 0 };
-	struct step *st = add_step(&s);
+	struct step *st;
 	struct agent a;
 	pid_t pid;
 	int err;
+
+	st = add_step(&s);
 
 	hostkey_blob(pub_a, blob);
 	CHECK_EQ(buf_put_u8(&st->want, 13), 0);
@@ -369,8 +391,10 @@ static void response(struct buf *out, uint8_t type, const char *alg,
 	CHECK_EQ(buf_put_cstring(&blob, alg), 0);
 	CHECK_EQ(buf_put_string(&blob, sig, len), 0);
 	CHECK_EQ(buf_put_string(&m, blob.data, blob.len), 0);
+
 	for (size_t i = 0; i < extra; i++)
 		CHECK_EQ(buf_put_u8(&m, 0), 0);
+
 	framed(out, &m);
 	buf_free(&m);
 	buf_free(&blob);
@@ -378,6 +402,7 @@ static void response(struct buf *out, uint8_t type, const char *alg,
 
 TEST(sign)
 {
+	uint8_t sig[CRYPTO_SIG_LEN];
 	static const struct {
 		uint8_t type;
 		const char *alg;
@@ -392,7 +417,6 @@ TEST(sign)
 		{ 12, KEX_HOST_KEY_ALG, CRYPTO_SIG_LEN, 0, -EBADMSG },
 		{ 5, KEX_HOST_KEY_ALG, CRYPTO_SIG_LEN, 0, -EPERM },
 	};
-	uint8_t sig[CRYPTO_SIG_LEN];
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		struct buf reply;
@@ -402,10 +426,12 @@ TEST(sign)
 			 cases[i].extra);
 		memset(sig, 0, sizeof(sig));
 		CHECK_EQ(sign_with(&reply, sig), cases[i].err);
+
 		if (cases[i].err)
 			CHECK_EQ(sig[0], 0);
 		else
 			CHECK_EQ(sig[0], 0x5a);
+
 		buf_free(&reply);
 	}
 }
@@ -424,8 +450,8 @@ TEST(open)
 {
 	struct sockaddr_un addr;
 	char path[sizeof(addr.sun_path) + 1];
-	struct agent a;
 	int fd = next_fd();
+	struct agent a;
 
 	/* Nothing is left open. A socket's name is short: so is dir. */
 	CHECK((size_t)snprintf(path, sizeof(path), "%s/none", dir) <
@@ -433,6 +459,7 @@ TEST(open)
 	CHECK_EQ(agent_open(&a, path), -ENOENT);
 	CHECK_EQ(a.fd, -1);
 	CHECK_EQ(next_fd(), fd);
+
 	/* The longest a socket's name can be, and one more. */
 	memset(path, 'a', sizeof(path) - 1);
 	path[0] = '/';
@@ -451,14 +478,17 @@ int main(void)
 	signal(SIGPIPE, SIG_IGN);
 	test_tmpdir(dir, sizeof(dir), "test_agent");
 	snprintf(sock_path, sizeof(sock_path), "%s/agent.sock", dir);
+
 	/* AF_UNIX takes short names only. */
 	if (strlen(sock_path) >= sizeof(addr.sun_path)) {
 		fprintf(stderr, "%s is too long for a socket's name: set "
 			"TMPDIR shorter\n", sock_path);
 		return EXIT_FAILURE;
 	}
+
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	memset(pub_a, 0xa, sizeof(pub_a));
 	memset(pub_b, 0xb, sizeof(pub_b));
 	RUN(keys);

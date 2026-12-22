@@ -45,8 +45,10 @@ void test_tmpdir(char *dir, size_t size, const char *name)
 		fprintf(stderr, "%s: one directory per test\n", name);
 		exit(EXIT_FAILURE);
 	}
+
 	if (!base || *base != '/')
 		base = DEFAULT_BASE;
+
 	n = snprintf(made, sizeof(made), "%s/%s.XXXXXX", base, name);
 	if (n < 0 || (size_t)n >= sizeof(made) || (size_t)n >= size ||
 	    !mkdtemp(made)) {
@@ -55,10 +57,13 @@ void test_tmpdir(char *dir, size_t size, const char *name)
 		made[0] = '\0';
 		exit(EXIT_FAILURE);
 	}
+
 	owner = getpid();
+
 	if (atexit(remove_all)) {
 		remove_all();
 		exit(EXIT_FAILURE);
 	}
+
 	snprintf(dir, size, "%s", made);
 }

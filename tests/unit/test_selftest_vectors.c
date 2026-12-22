@@ -32,6 +32,7 @@ static void check_copy(const char *what, const uint8_t *copy, size_t len,
 
 	for (size_t i = 0; i < nhex; i++)
 		n += test_hex(hex[i], buf + n, sizeof(buf) - n);
+
 	if (n != len || memcmp(copy, buf, n)) {
 		fprintf(stderr, "self-test copy of %s differs\n", what);
 		test_failures++;
@@ -47,7 +48,9 @@ static void check_digest(const char *what, const uint8_t *digest,
 
 	for (size_t i = 0; i < nhex; i++)
 		n += test_hex(hex[i], buf + n, sizeof(buf) - n);
+
 	CHECK_EQ(crypto_hash(CRYPTO_SHA256, buf, n, d, sizeof(d)), 0);
+
 	if (memcmp(d, digest, sizeof(d))) {
 		fprintf(stderr, "self-test digest of %s differs\n", what);
 		test_failures++;
@@ -69,29 +72,48 @@ static void check_digest(const char *what, const uint8_t *digest,
 TEST(kem)
 {
 	COPY(st_x25519_a, x25519_a);
+
 	COPY(st_x25519_a_pub, x25519_a_pub);
+
 	COPY(st_x25519_b, x25519_b);
+
 	COPY(st_x25519_b_pub, x25519_b_pub);
+
 	COPY(st_keygen_seed, keygen_d, keygen_z);
+
 	DIGEST(st_keygen_init_sha256, keygen_ek, x25519_a_pub);
+
 	COPY(st_encap_ek, encap_ek);
+
 	COPY(st_encap_m, encap_m);
+
 	DIGEST(st_encap_reply_sha256, encap_c, x25519_b_pub);
+
 	COPY(st_encap_k, hybrid_k);
+
 	COPY(st_decap_dk, decap86_dk);
+
 	COPY(st_decap_c, decap86_c);
+
 	COPY(st_decap_k, decap86_hybrid_k);
 }
 
 TEST(sig)
 {
 	COPY(st_comp_sk, comp_sk);
+
 	DIGEST(st_comp_pk_sha256, comp_pk);
+
 	COPY(st_comp_sig, comp_sig);
+
 	COPY(st_mldsa_sk, sg182_sk);
+
 	COPY(st_mldsa_msg, sg182_msg);
+
 	COPY(st_mldsa_ctx, sg182_ctx);
+
 	COPY(st_mldsa_rnd, sg182_rnd);
+
 	DIGEST(st_mldsa_sig_sha256, sg182_sig);
 }
 
@@ -103,17 +125,27 @@ TEST(aead)
 		if (gcm_vectors[i].tc_id == 91)
 			v = &gcm_vectors[i];
 	}
+
 	CHECK(v && v->valid);
+
 	if (v) {
 		COPY(st_gcm_key, v->key);
+
 		COPY(st_gcm_iv, v->iv);
+
 		COPY(st_gcm_aad, v->aad);
+
 		COPY(st_gcm_msg, v->msg);
+
 		COPY(st_gcm_ct, v->ct, v->tag);
 	}
+
 	COPY(st_chacha_key, chacha_key);
+
 	COPY(st_chacha_plain, chacha_plain);
+
 	COPY(st_chacha_wire, chacha_wire);
+
 	COPY(st_chacha_wire_seq, chacha_wire_seq);
 }
 
@@ -128,6 +160,7 @@ TEST(hash)
 	CHECK_EQ(crypto_hash(CRYPTO_SHA512, "abc", 3, d, CRYPTO_SHA512_LEN),
 		 0);
 	CHECK_MEM(d, st_abc_sha512, sizeof(st_abc_sha512));
+
 	COPY(st_hmac_sha1, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79");
 }
 
@@ -137,6 +170,7 @@ int main(void)
 		fprintf(stderr, "crypto_init failed\n");
 		return EXIT_FAILURE;
 	}
+
 	RUN(kem);
 	RUN(sig);
 	RUN(aead);

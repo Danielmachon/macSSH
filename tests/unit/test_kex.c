@@ -42,8 +42,10 @@ static size_t server_kexinit(uint8_t *out, size_t max,
 	buf_init(&b, max);
 	CHECK_EQ(buf_put_u8(&b, SSH_MSG_KEXINIT), 0);
 	CHECK_EQ(buf_put_bytes(&b, "0123456789abcdef", 16), 0);
+
 	for (int i = 0; i < KEX_LISTS; i++)
 		CHECK_EQ(buf_put_cstring(&b, lists[i]), 0);
+
 	CHECK_EQ(buf_put_bool(&b, follows), 0);
 	CHECK_EQ(buf_put_u32(&b, 0), 0);
 	len = b.len;
@@ -87,8 +89,10 @@ TEST(ours)
 	buf_init(&b2, 4096);
 	CHECK_EQ(kex_put_kexinit(&b, true, false), 0);
 	CHECK_EQ(kex_parse_kexinit(b.data, b.len, &ki), 0);
+
 	for (int i = 0; i < KEX_LISTS; i++)
 		CHECK(list_is(&ki, i, want[i]));
+
 	CHECK(!ki.first_kex_packet_follows);
 	CHECK_EQ(b.data[b.len - 1] | b.data[b.len - 2] | b.data[b.len - 3] |
 		 b.data[b.len - 4], 0);
@@ -98,6 +102,7 @@ TEST(ours)
 	CHECK_EQ(kex_parse_kexinit(b2.data, b2.len, &ki2), 0);
 	CHECK(memcmp(ki.cookie, ki2.cookie, 16));
 	CHECK(list_is(&ki2, KEX_LIST_KEX, "mlkem768x25519-sha256"));
+
 	for (int i = 1; i < KEX_LISTS; i++)
 		CHECK(list_is(&ki2, i, want[i]));
 
@@ -112,10 +117,10 @@ TEST(ours)
 /* OpenSSH's server lists: our method, AES-GCM both ways. */
 TEST(choose)
 {
-	static uint8_t msg[4096];
 	const char *lists[KEX_LISTS];
-	struct kex_init ki;
+	static uint8_t msg[4096];
 	struct kex_algs algs;
+	struct kex_init ki;
 	size_t len;
 
 	len = server_kexinit(msg, sizeof(msg), openssh, false);
@@ -148,6 +153,9 @@ TEST(choose)
 /* Each refusal, and strict KEX needed only the first time. */
 TEST(refusals)
 {
+	const char *lists[KEX_LISTS];
+	static uint8_t msg[4096];
+	enum kex_refusal later;
 	static const struct {
 		enum kex_list list;
 		const char *value;
@@ -173,11 +181,8 @@ TEST(refusals)
 		{ KEX_LIST_KEX, "mlkem768x25519-sha256,"
 		  "kex-strict-c-v00@openssh.com,kex-strict-c", KEX_NO_STRICT },
 	};
-	static uint8_t msg[4096];
-	const char *lists[KEX_LISTS];
-	struct kex_init ki;
 	struct kex_algs algs;
-	enum kex_refusal later;
+	struct kex_init ki;
 	size_t len;
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
@@ -186,10 +191,12 @@ TEST(refusals)
 		len = server_kexinit(msg, sizeof(msg), lists, false);
 		CHECK_EQ(kex_parse_kexinit(msg, len, &ki), 0);
 		CHECK_EQ(kex_choose(&ki, true, &algs), cases[i].why);
+
 		/* Strict KEX counts only in the first exchange. */
 		later = cases[i].why;
 		if (later == KEX_NO_STRICT)
 			later = KEX_OK;
+
 		CHECK_EQ(kex_choose(&ki, false, &algs), later);
 		CHECK(strcmp(kex_refusal_str(cases[i].why), "unknown"));
 	}
@@ -199,9 +206,11 @@ TEST(refusals)
 	CHECK_EQ(kex_parse_kexinit(msg, len, &ki), 0);
 	CHECK_EQ(kex_choose(&ki, true, &algs), KEX_GUESS);
 	CHECK_EQ(kex_choose(&ki, false, &algs), KEX_GUESS);
+
 	/* A wrong one, by method or by host key type, is to be dropped. */
 	for (int i = 0; i < 2; i++) {
 		memcpy(lists, openssh, sizeof(lists));
+
 		if (i)
 			lists[KEX_LIST_HOST_KEY] = "ssh-ed25519,"
 						   "ssh-mldsa44-ed25519";
@@ -209,6 +218,7 @@ TEST(refusals)
 			lists[KEX_LIST_KEX] = "curve25519-sha256,"
 					      "mlkem768x25519-sha256,"
 					      "kex-strict-s-v00@openssh.com";
+
 		len = server_kexinit(msg, sizeof(msg), lists, true);
 		CHECK_EQ(kex_parse_kexinit(msg, len, &ki), 0);
 		CHECK_EQ(kex_choose(&ki, true, &algs), KEX_OK);
@@ -218,6 +228,7 @@ TEST(refusals)
 		CHECK_EQ(kex_choose(&ki, true, &algs), KEX_OK);
 		CHECK(!algs.drop_guess);
 	}
+
 	CHECK(!strcmp(kex_refusal_str(KEX_HOST_KEY_CHANGED + 1), "unknown"));
 }
 
@@ -231,6 +242,7 @@ TEST(malformed)
 	len = server_kexinit(msg, sizeof(msg) - 1, openssh, false);
 	for (size_t n = 0; n < len; n++)
 		CHECK_EQ(kex_parse_kexinit(msg, n, &ki), -EBADMSG);
+
 	msg[len] = 0;
 	CHECK_EQ(kex_parse_kexinit(msg, len + 1, &ki), -EBADMSG);
 	CHECK_EQ(kex_parse_kexinit(msg, len, &ki), 0);
@@ -315,6 +327,7 @@ TEST(exchange_hash)
 
 TEST(derive)
 {
+	uint8_t h[KEX_HASH_LEN], out[96], want[96];
 	static const struct {
 		char letter;
 		bool rekey;	/* a session ID other than H */
@@ -341,21 +354,23 @@ TEST(derive)
 				  "d6373b87250f32975d6bdc13069f3964"
 				  "dc123c16b6452e3fc0ff5b39fb47360f" },
 	};
-	uint8_t h[KEX_HASH_LEN], out[96], want[96];
 
 	vector_inputs();
 	test_hex(H_HEX, h, sizeof(h));
+
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		size_t n = test_hex(cases[i].hex, want, sizeof(want));
 		const uint8_t *id = h;
 
 		if (cases[i].rekey)
 			id = sid;
+
 		CHECK_EQ(n, cases[i].len);
 		CHECK_EQ(kex_derive(k, sizeof(k), h, id, cases[i].letter, out,
 				    n), 0);
 		CHECK_MEM(out, want, n);
 	}
+
 	CHECK_EQ(kex_derive(k, sizeof(k), h, h, 'G', out, 8), -EINVAL);
 	CHECK_EQ(kex_derive(k, sizeof(k), h, h, '@', out, 8), -EINVAL);
 }
@@ -363,6 +378,8 @@ TEST(derive)
 /* The ciphers get the derived key and IV for their direction. */
 TEST(new_aead)
 {
+	uint8_t pkt[32] = { 0, 0, 0, 28, 4 }, a_out[48], b_out[48];
+	uint8_t h[KEX_HASH_LEN], key[64], iv[12];
 	static const struct {
 		enum crypto_aead_alg alg;
 		bool c2s;
@@ -378,15 +395,14 @@ TEST(new_aead)
 		  "fb0097a789a417695d06dd6563f0f1f7"
 		  "11736beca72cfe86e85026294a288022", "" },
 	};
-	uint8_t h[KEX_HASH_LEN], key[64], iv[12];
-	uint8_t pkt[32] = { 0, 0, 0, 28, 4 }, a_out[48], b_out[48];
 
 	vector_inputs();
 	test_hex(H_HEX, h, sizeof(h));
+
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		struct crypto_aead *a, *b;
 		size_t key_len = test_hex(cases[i].key, key, sizeof(key));
 		size_t iv_len = test_hex(cases[i].iv, iv, sizeof(iv));
+		struct crypto_aead *a, *b;
 
 		CHECK_EQ(kex_new_aead(&a, cases[i].alg, cases[i].c2s, k,
 				      sizeof(k), h, h), 0);
@@ -400,6 +416,7 @@ TEST(new_aead)
 		crypto_aead_free(a);
 		crypto_aead_free(b);
 	}
+
 	{
 		struct crypto_aead *a = (struct crypto_aead *)1;
 
@@ -415,6 +432,7 @@ int main(void)
 		fprintf(stderr, "crypto_init failed\n");
 		return EXIT_FAILURE;
 	}
+
 	RUN(ours);
 	RUN(choose);
 	RUN(refusals);

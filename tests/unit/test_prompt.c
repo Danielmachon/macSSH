@@ -40,6 +40,7 @@ static int answer_n(const char *in, size_t len)
 	while ((n = read(sv[1], shown + shown_len,
 			 sizeof(shown) - 1 - shown_len)) > 0)
 		shown_len += n;
+
 	shown[shown_len] = '\0';
 	close(sv[1]);
 
@@ -85,6 +86,7 @@ TEST(no)
 		CHECK(!strncmp(shown, QUESTION, strlen(QUESTION)));
 		CHECK_EQ(count(AGAIN), 0);
 	}
+
 	/* The end of input ends the line the question left open. */
 	CHECK_EQ(answer(""), PROMPT_NO);
 	CHECK(!strcmp(shown, QUESTION "\n"));
@@ -114,6 +116,7 @@ TEST(again)
 		CHECK_EQ(answer(text), PROMPT_NO);
 		CHECK(!strcmp(shown, QUESTION AGAIN "\n"));
 	}
+
 	CHECK_EQ(answer("a\nb\nc\nyes\n"), PROMPT_YES);
 	CHECK_EQ(count(AGAIN), 3);
 }
@@ -157,8 +160,10 @@ static int wait_for(int fd, const char *what)
 
 		if (got <= 0)
 			break;
+
 		n += got;
 		text[n] = '\0';
+
 		if (strstr(text, what))
 			return 0;
 	}
@@ -187,12 +192,15 @@ TEST(typed_ahead)
 	CHECK_EQ(wait_for(master, "yes"), 0);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		if (wait_for(master, "? ") || type(master, "maybe\nyes\n") ||
 		    wait_for(master, "fingerprint: ") || type(master, "no\n"))
 			_exit(EXIT_FAILURE);
+
 		_exit(EXIT_SUCCESS);
 	}
+
 	CHECK_EQ(prompt_host_key(slave, FP), PROMPT_NO);
 	{
 		int status;
@@ -200,6 +208,7 @@ TEST(typed_ahead)
 		CHECK_EQ(waitpid(pid, &status, 0), pid);
 		CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
 	}
+
 	close(slave);
 	close(master);
 }
@@ -212,6 +221,7 @@ TEST(errors)
 	CHECK(fd >= 0);
 	CHECK_EQ(prompt_host_key(fd, FP), -EBADF);
 	close(fd);
+
 	/* Cannot write the question. */
 	fd = open("/dev/full", O_RDWR);
 	if (fd >= 0) {
@@ -219,14 +229,15 @@ TEST(errors)
 		CHECK_EQ(prompt_say(fd, "x"), -ENOSPC);
 		close(fd);
 	}
+
 	CHECK_EQ(prompt_say(-1, "x"), -EBADF);
 }
 
 /* What prompt_say(@text) shows. */
 static void say(const char *text)
 {
-	int p[2];
 	ssize_t n;
+	int p[2];
 
 	CHECK_EQ(pipe(p), 0);
 	CHECK_EQ(prompt_say(p[1], "%s", text), 0);
@@ -243,10 +254,12 @@ TEST(say)
 	say("The authenticity of host 'h' cannot be established.");
 	CHECK(!strcmp(shown,
 		      "The authenticity of host 'h' cannot be established.\n"));
+
 	/* Nothing from a file can move the cursor or make a line. */
 	say("a\x1b[2Jb\nc\r\\d\x7f\x80\xff~ x");
 	CHECK(!strcmp(shown,
 		      "a\\x1b[2Jb\\x0ac\\x0d\\x5cd\\x7f\\x80\\xff~ x\n"));
+
 	/* Cut at 1023 bytes, each shown in full. */
 	memset(text, 'a', sizeof(text) - 1);
 	say(text);

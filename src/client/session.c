@@ -78,6 +78,7 @@ static bool may_read(const struct run *r)
 
 	if (r->in_eof || !r->started || busy(r) || !channel_room(&r->ch))
 		return false;
+
 	packet_out(&r->c->p, &data, &len);
 
 	return len <= OUT_LOW;
@@ -93,20 +94,25 @@ static int send_env(struct run *r)
 	     e++) {
 		const char *eq = strchr(*e, '=');
 		char name[SSH_NAME_MAX + 1];
-		size_t n = eq ? (size_t)(eq - *e) : 0;
 		bool want = false;
+		size_t n;
 
+		n = eq ? (size_t)(eq - *e) : 0;
 		if (!n || n > SSH_NAME_MAX)
 			continue;
+
 		memcpy(name, *e, n);
 		name[n] = '\0';
+
 		for (size_t i = 0; i < pats->n && !want; i++) {
 			const char *pat = pats->item[i];
 
 			want = match_pattern(pat, strlen(pat), name, false);
 		}
+
 		if (!want)
 			continue;
+
 		err = channel_env(&r->ch, name, eq + 1);
 		r->requests[r->n_requests++] = REQ_ENV;
 	}
@@ -121,6 +127,7 @@ static int term_size(int fd, struct channel_winsize *cs)
 
 	if (ioctl(fd, TIOCGWINSZ, &ws))
 		return -errno;
+
 	cs->cols = ws.ws_col;
 	cs->rows = ws.ws_row;
 	cs->width = ws.ws_xpixel;
@@ -136,28 +143,34 @@ static int start(struct run *r)
 	int err = 0;
 
 	r->start_due = false;
+
 	if (o->tty) {
+		const char *term = getenv("TERM");
 		uint8_t modes[TTYMODES_MAX];
 		struct channel_winsize ws;
 		struct termios t;
-		const char *term = getenv("TERM");
 		size_t n = 0;
 
 		if (term_size(o->in, &ws))
 			memset(&ws, 0, sizeof(ws));
+
 		if (!tty_modes(o->in, &t))
 			n = ttymodes_encode(&t, modes);
 		else
 			modes[n++] = 0;
+
 		err = channel_pty(&r->ch, term ? term : "", &ws, modes, n);
 		r->requests[r->n_requests++] = REQ_PTY;
 	}
+
 	if (!err)
 		err = send_env(r);
+
 	if (!err && o->command)
 		err = channel_exec(&r->ch, o->command);
 	else if (!err)
 		err = channel_shell(&r->ch);
+
 	r->requests[r->n_requests++] = REQ_COMMAND;
 
 	return err;
@@ -172,8 +185,10 @@ static int reply(struct run *r)
 		r->started = true;
 		return 0;
 	}
+
 	if (r->ch.reply_ok)
 		return 0;
+
 	if (req == REQ_PTY) {
 		log_warn("%s: no pty: the server refused it", name);
 	} else if (req == REQ_ENV) {
@@ -190,28 +205,33 @@ static int reply(struct run *r)
 /* A global request, which wants a failure if a reply; and the rest. */
 static int other(struct run *r, const uint8_t *pl, size_t len)
 {
-	const uint8_t *name;
 	uint8_t type, reply = SSH_MSG_REQUEST_FAILURE;
+	const uint8_t *name;
 	bool want_reply;
-	size_t n;
 	struct rd rd;
 	int err = 0;
+	size_t n;
 
 	rd_init(&rd, pl, len);
 	if (rd_u8(&rd, &type))
 		return -EBADMSG;
+
 	/* The reply to our hostkeys-prove-00; any other is out of order. */
 	if (type == SSH_MSG_REQUEST_SUCCESS || type == SSH_MSG_REQUEST_FAILURE)
 		return r->c->reply_for == CONN_REPLY_PROVE ?
 		       hostkeys_proved(&r->hk, r->c, pl, len) : -EPROTO;
+
 	if (type != SSH_MSG_GLOBAL_REQUEST)
 		return -EPROTO;
+
 	if (rd_string(&rd, &name, &n) || rd_bool(&rd, &want_reply))
 		return -EBADMSG;
+
 	if (n == strlen(HOSTKEYS_ADVERT) && !memcmp(name, HOSTKEYS_ADVERT, n)) {
 		err = hostkeys_offered(&r->hk, r->c, &rd);
 		reply = SSH_MSG_REQUEST_SUCCESS;
 	}
+
 	if (!err && want_reply)
 		err = packet_send(&r->c->p, &reply, 1);
 
@@ -223,6 +243,7 @@ static int keep(struct run *r, struct buf *b, bool gone)
 {
 	if (!gone)
 		return buf_put_bytes(b, r->ch.data, r->ch.data_len);
+
 	r->done += r->ch.data_len;
 
 	return 0;
@@ -266,18 +287,22 @@ static int flush(struct run *r, int fd, struct buf *b, bool *gone)
 
 	if (!b->len)
 		return 0;
+
 	n = write(fd, b->data, b->len);
 	if (n < 0 && (errno == EAGAIN || errno == EINTR))
 		return 0;
+
 	if (n < 0) {
 		/* A reader that went away is no news; a full disk is. */
 		if (errno == EPIPE)
 			log_debug("%s: %s", name, strerror(errno));
 		else
 			log_err("%s: %s", name, strerror(errno));
+
 		*gone = true;
 		n = b->len;
 	}
+
 	r->done += n;
 
 	return buf_consume(b, n);
@@ -285,18 +310,21 @@ static int flush(struct run *r, int fd, struct buf *b, bool *gone)
 
 static int read_in(struct run *r)
 {
-	uint8_t data[CHANNEL_PACKET];
 	size_t room = channel_room(&r->ch);
+	uint8_t data[CHANNEL_PACKET];
 	ssize_t n;
 
 	if (!r->in_ready || !may_read(r))
 		return 0;
+
 	r->in_ready = false;
 	n = read(r->o->in, data, room < sizeof(data) ? room : sizeof(data));
 	if (n < 0)
 		return errno == EAGAIN || errno == EINTR ? 0 : -errno;
+
 	if (n)
 		return channel_send(&r->ch, data, n);
+
 	r->in_eof = true;
 
 	return 0;
@@ -307,6 +335,7 @@ static int window_changed(struct run *r)
 	struct channel_winsize ws;
 
 	tty_winch_clear();
+
 	if (!r->o->tty || !r->started || r->ch.state != CHANNEL_OPEN ||
 	    term_size(r->o->in, &ws))
 		return 0;
@@ -321,24 +350,31 @@ static int local(struct run *r)
 
 	if (!err)
 		err = flush(r, r->o->err, &r->err, &r->err_gone);
+
 	if (err || busy(r))
 		return err;
+
 	if (r->start_due)
 		err = start(r);
+
 	/* Its output can go nowhere: the command is ended. */
 	if (!err && r->out_gone && r->ch.state == CHANNEL_OPEN &&
 	    !r->ch.close_sent)
 		err = channel_close(&r->ch);
+
 	if (!err && r->done && r->ch.state == CHANNEL_OPEN) {
 		err = channel_consumed(&r->ch, r->done);
 		r->done = 0;
 	}
+
 	if (!err)
 		err = read_in(r);
+
 	if (!err && r->in_eof && !r->eof_sent && r->ch.state == CHANNEL_OPEN) {
 		r->eof_sent = true;
 		err = channel_eof(&r->ch);
 	}
+
 	if (!err && kex_rekey_due(&r->c->k))
 		err = kex_rekey(&r->c->k);
 
@@ -364,32 +400,44 @@ static int loop(struct run *r)
 			if (err)
 				return err;
 		}
+
 		if (err != -EAGAIN)
 			return err;
+
 		err = local(r);
+
 		/* What may be read depends on what is still to go out. */
 		if (!err)
 			err = conn_flush(r->c);
+
 		if (err)
 			return err;
+
 		/* A CLOSE held by a key exchange goes before we end. */
 		if (r->ch.state == CHANNEL_DONE && !r->out.len &&
 		    !r->err.len && !busy(r))
 			return 0;
+
 		if (may_read(r))
 			fds[SLOT_IN].fd = r->o->in;
+
 		if (r->out.len)
 			fds[SLOT_OUT].fd = r->o->out;
+
 		if (r->err.len)
 			fds[SLOT_ERR].fd = r->o->err;
+
 		err = conn_alive(r->c, &timeout);
 		if (!err)
 			err = conn_wait(r->c, fds, ARRAY_SIZE(fds), timeout);
+
 		if (err)
 			return err;
+
 		/* An end or an error is for read() to say. */
 		if (fds[SLOT_IN].revents)
 			r->in_ready = true;
+
 		if (fds[SLOT_WINCH].revents & POLLIN) {
 			err = window_changed(r);
 			if (err)
@@ -405,6 +453,7 @@ static int status(const struct run *r)
 
 	if (ch->exited && !ch->exit_signal[0])
 		return ch->exit_status & EXIT_BYTE;
+
 	/* Ended for want of a reader, which is ours to know. */
 	if (ch->exited && !r->out_gone)
 		log_err("%s: the command was ended by signal %s%s%s%s",
@@ -428,19 +477,24 @@ int session_run(struct conn *c, const struct session_opts *o)
 		log_err("cannot set up the session: %s", strerror(-err));
 		goto out;
 	}
+
 	if (o->tty)
 		tty_enter_raw(o->in);
+
 	err = channel_open(&r.ch, &c->p);
 	if (!err)
 		err = loop(&r);
+
 	/* The terminal back first, for what is said now. */
 	tty_restore();
+
 	if (err == -ECONNREFUSED)
 		log_err("%s would not open a session: %s", c->name, r.ch.text);
 	else if (err)
 		conn_explain(c, err);
 	else
 		ret = status(&r);
+
 out:
 	tty_end();
 	buf_free(&r.out);

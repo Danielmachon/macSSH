@@ -83,28 +83,34 @@ static void echo_step(struct fixture *f)
 			n = transport_write(f->peer, f->queue, f->queued);
 			if (n == -EAGAIN)
 				return;
+
 			if (n < 0) {
 				peer_close(f);
 				return;
 			}
+
 			memmove(f->queue, f->queue + n, f->queued - n);
 			f->queued -= n;
 			f->echoed += n;
 			continue;
 		}
+
 		if (f->echoed >= f->close_after) {
 			peer_close(f);
 			return;
 		}
+
 		n = transport_read(f->peer, f->queue,
 				   f->peer_chunk < f->close_after - f->echoed ?
 				   f->peer_chunk : f->close_after - f->echoed);
 		if (n == -EAGAIN)
 			return;
+
 		if (n <= 0) {
 			peer_close(f);
 			return;
 		}
+
 		f->queued = n;
 	}
 }
@@ -128,6 +134,7 @@ static int mem_setup(struct fixture *f)
 
 	if (!err)
 		err = transport_connect(f->t);
+
 	if (!err)
 		err = transport_connect(f->peer);
 
@@ -159,8 +166,10 @@ static int fd_pair(struct fixture *f, int t_in, int t_out, int p_in,
 
 	if (!err)
 		err = transport_fd_new(&f->peer, p_in, p_out);
+
 	if (!err)
 		err = transport_connect(f->t);
+
 	if (!err)
 		err = transport_connect(f->peer);
 
@@ -184,6 +193,7 @@ static int socketpair_small_setup(struct fixture *f)
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
 		return -errno;
+
 	for (int i = 0; i < 2; i++) {
 		if (setsockopt(sv[i], SOL_SOCKET, SO_SNDBUF, &size,
 			       sizeof(size)) < 0)
@@ -200,6 +210,7 @@ static int pipes_setup(struct fixture *f)
 
 	if (pipe2(to_peer, O_CLOEXEC) < 0)
 		return -errno;
+
 	if (pipe2(from_peer, O_CLOEXEC) < 0)
 		return -errno;
 
@@ -248,12 +259,14 @@ static int tcp_listen(char *port, size_t len, int backlog)
 	fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return -errno;
+
 	if (bind(fd, (struct sockaddr *)&sin, sizeof(sin)) < 0 ||
 	    listen(fd, backlog) < 0 ||
 	    getsockname(fd, (struct sockaddr *)&sin, &sl) < 0) {
 		close(fd);
 		return -errno;
 	}
+
 	snprintf(port, len, "%u", ntohs(sin.sin_port));
 
 	return fd;
@@ -268,6 +281,7 @@ static int wait_open(struct transport *t)
 	while (!err && transport_state(t) == TRANSPORT_CONNECTING &&
 	       now_ms() < deadline)
 		err = transport_wait(t, false, NULL, 0, 100);
+
 	if (err)
 		return err;
 
@@ -281,11 +295,14 @@ static int tcp_setup_host(struct fixture *f, const char *host)
 
 	if (listen_fd < 0)
 		listen_fd = tcp_listen(listen_port, sizeof(listen_port), 8);
+
 	if (listen_fd < 0)
 		return listen_fd;
+
 	err = transport_tcp_new(&f->t, host, listen_port, 5000);
 	if (!err)
 		err = transport_connect(f->t);
+
 	if (err)
 		return err;
 
@@ -293,14 +310,17 @@ static int tcp_setup_host(struct fixture *f, const char *host)
 	pfd = (struct pollfd){ listen_fd, POLLIN, 0 };
 	if (poll(&pfd, 1, 5000) != 1)
 		return -ETIMEDOUT;
+
 	fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
 	if (fd < 0)
 		return -errno;
+
 	err = transport_fd_new(&f->peer, fd, fd);
 	if (err) {
 		close(fd);
 		return err;
 	}
+
 	err = transport_connect(f->peer);
 	if (!err)
 		err = wait_open(f->t);
@@ -330,6 +350,7 @@ static int command_setup(struct fixture *f)
 		snprintf(cmd, sizeof(cmd), "cat");
 	else
 		snprintf(cmd, sizeof(cmd), "head -c %zu", f->close_after);
+
 	err = transport_command_new(&f->t, cmd);
 	if (!err)
 		err = transport_connect(f->t);
@@ -350,6 +371,7 @@ static int fixture_setup(struct fixture *f, const struct fixture_ops *ops,
 	f->ops = ops;
 	f->close_after = close_after;
 	f->peer_chunk = peer_chunk;
+
 	if (ops == &memory_small_fixture) {
 		mem_opts = (struct transport_memory_opts){
 			.capacity = 7, .max_read = 1, .max_write = 3,
@@ -374,12 +396,16 @@ static int fixture_wait(struct fixture *f, bool want_write, int timeout_ms)
 		n = transport_pollfds(f->peer, f->queued, fds,
 				      ARRAY_SIZE(fds));
 		CHECK(n >= 0);
+
 		if (n < 0)
 			n = 0;
+
 		if (f->queued || !transport_timeout(f->peer))
 			timeout_ms = 0;
 	}
+
 	err = transport_wait(f->t, want_write, fds, n, timeout_ms);
+
 	if (f->peer) {
 		if (transport_process(f->peer, fds, n))
 			peer_close(f);
@@ -398,14 +424,15 @@ static int fixture_wait(struct fixture *f, bool want_write, int timeout_ms)
 static size_t run_echo(struct fixture *f, const uint8_t *data, size_t len,
 		       uint8_t *back, size_t wchunk, size_t rchunk)
 {
-	size_t sent = 0, got = 0;
 	uint64_t deadline = now_ms() + 20000;
 	bool eof = false, failed = false;
+	size_t sent = 0, got = 0;
 
 	while (got < len && !eof && !failed) {
 		ssize_t n;
 
 		CHECK(now_ms() < deadline);
+
 		if (now_ms() >= deadline)
 			break;
 
@@ -415,32 +442,40 @@ static size_t run_echo(struct fixture *f, const uint8_t *data, size_t len,
 			n = transport_write(f->t, data + sent, w);
 			if (n == -EAGAIN)
 				break;
+
 			if (n < 0) {
 				failed = true;
 				break;
 			}
+
 			CHECK(n > 0 && (size_t)n <= w);
 			sent += n;
 		}
+
 		for (;;) {
 			size_t r = len - got < rchunk ? len - got : rchunk;
 
 			if (!r)
 				break;
+
 			n = transport_read(f->t, back + got, r);
 			if (n == -EAGAIN)
 				break;
+
 			if (n == 0) {
 				eof = true;
 				break;
 			}
+
 			if (n < 0) {
 				failed = true;
 				break;
 			}
+
 			CHECK((size_t)n <= r);
 			got += n;
 		}
+
 		if (got < len && !eof && !failed &&
 		    fixture_wait(f, sent < len, 100) < 0)
 			failed = true;
@@ -477,6 +512,7 @@ static void suite_echo(const struct fixture_ops *ops)
 	struct fixture f;
 
 	fill(data, sizeof(data));
+
 	for (size_t i = 0; i < ARRAY_SIZE(runs); i++) {
 		size_t got;
 
@@ -488,6 +524,7 @@ static void suite_echo(const struct fixture_ops *ops)
 		if (got != runs[i].len)
 			fprintf(stderr, "%s run %zu: %zu of %zu back\n",
 				ops->name, i, got, runs[i].len);
+
 		CHECK_EQ(got, runs[i].len);
 		CHECK_MEM(back, data, runs[i].len);
 		fixture_teardown(&f);
@@ -504,6 +541,7 @@ static void suite_sudden_close(const struct fixture_ops *ops)
 	struct fixture f;
 
 	fill(data, sizeof(data));
+
 	for (size_t i = 0; i < ARRAY_SIZE(at); i++) {
 		size_t got;
 
@@ -519,15 +557,17 @@ static void suite_sudden_close(const struct fixture_ops *ops)
 static void suite_idle(const struct fixture_ops *ops)
 {
 	struct fixture f;
-	uint8_t b;
 	uint64_t t0;
+	uint8_t b;
 
 	CHECK_EQ(fixture_setup(&f, ops, NO_CLOSE, 4096), 0);
 	t0 = now_ms();
+
 	for (int i = 0; i < 3; i++) {
 		CHECK_EQ(transport_read(f.t, &b, 1), -EAGAIN);
 		CHECK_EQ(fixture_wait(&f, false, 50), 0);
 	}
+
 	CHECK(now_ms() - t0 >= 100);
 	CHECK_EQ(transport_read(f.t, &b, 0), -EINVAL);
 	CHECK_EQ(transport_write(f.t, &b, 0), -EINVAL);
@@ -544,12 +584,15 @@ static void suite_backpressure(const struct fixture_ops *ops)
 
 	CHECK_EQ(fixture_setup(&f, ops, NO_CLOSE, 4096), 0);
 	fill(data, sizeof(data));
+
 	while (total < 64 * (size_t)BIG) {
 		n = transport_write(f.t, data, sizeof(data));
 		if (n < 0)
 			break;
+
 		total += n;
 	}
+
 	CHECK_EQ(n, -EAGAIN);
 	fixture_teardown(&f);
 }
@@ -609,10 +652,12 @@ TEST(memory_limits)
 	CHECK_EQ(transport_write(a, "abcdefgh", 8), 3);
 	CHECK_EQ(transport_read(b, buf, 2), 2);
 	CHECK_MEM(buf, "ab", 2);
+
 	/* Free space runs past the end of the buffer. */
 	CHECK_EQ(transport_write(a, "defgh", 5), 3);
 	CHECK_EQ(transport_write(a, "gh", 2), 1);
 	CHECK_EQ(transport_write(a, "h", 1), -EAGAIN);
+
 	/* So does the data. */
 	CHECK_EQ(transport_read(b, buf, sizeof(buf)), 4);
 	CHECK_MEM(buf, "cdef", 4);
@@ -631,9 +676,9 @@ TEST(memory_limits)
 /* The descriptor transport on its own terms. */
 TEST(fd_transport)
 {
-	struct transport *t;
 	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
 	int sv[2], a[2], b[2], keep[3];
+	struct transport *t;
 	uint64_t t0;
 	uint8_t c;
 
@@ -680,6 +725,7 @@ TEST(fd_transport)
 	CHECK_EQ(read(b[0], &c, 1), 1);
 	CHECK_EQ(transport_read(t, &c, 1), -EAGAIN);
 	close(b[0]);
+
 	/* Nothing to write: waiting must wait, not spin on POLLERR. */
 	t0 = now_ms();
 	CHECK_EQ(transport_wait(t, false, NULL, 0, 200), 0);
@@ -710,8 +756,10 @@ TEST(fd_transport)
 	CHECK_EQ(transport_fd_new(&t, sv[0], sv[0]), 0);
 	transport_close(t);
 	CHECK(!(fcntl(keep[2], F_GETFL) & O_NONBLOCK));
+
 	for (size_t i = 0; i < ARRAY_SIZE(keep); i++)
 		close(keep[i]);
+
 	close(a[1]);
 	close(b[0]);
 	close(sv[1]);
@@ -720,9 +768,9 @@ TEST(fd_transport)
 /* A port nobody listens on: bound once, then closed. */
 static void closed_port(char *port, size_t len)
 {
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	struct sockaddr_in sin = { .sin_family = AF_INET };
 	socklen_t sl = sizeof(sin);
-	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 
 	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	CHECK(fd >= 0);
@@ -740,6 +788,7 @@ static int tcp_try(const char *host, const char *port, int timeout_ms,
 
 	if (!err)
 		err = transport_connect(*tp);
+
 	if (!err)
 		err = wait_open(*tp);
 
@@ -749,10 +798,10 @@ static int tcp_try(const char *host, const char *port, int timeout_ms,
 /* The TCP transport on its own terms. */
 TEST(tcp_transport)
 {
-	struct transport *t;
 	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
-	struct fixture f;
 	socklen_t sl = sizeof(int);
+	struct transport *t;
+	struct fixture f;
 	char port[16];
 	int on = 0;
 
@@ -808,8 +857,8 @@ static struct tcp_addr loopback(const char *port)
  */
 static int full_listener(char *port, size_t len, int *filler)
 {
-	struct tcp_addr a;
 	int fd = tcp_listen(port, len, 0);
+	struct tcp_addr a;
 
 	CHECK(fd >= 0);
 	a = loopback(port);
@@ -822,15 +871,16 @@ static int full_listener(char *port, size_t len, int *filler)
 /* Each address in turn: refused, then timed out, then the right one. */
 TEST(tcp_fallback)
 {
-	struct tcp_addr addrs[3];
 	char closed[16], full[16];
+	struct tcp_addr addrs[3];
+	int full_fd, filler, fd;
 	struct transport *t;
 	struct pollfd pfd;
-	int full_fd, filler, fd;
 	uint64_t t0;
 
 	if (listen_fd < 0)
 		listen_fd = tcp_listen(listen_port, sizeof(listen_port), 8);
+
 	CHECK(listen_fd >= 0);
 	closed_port(closed, sizeof(closed));
 	full_fd = full_listener(full, sizeof(full), &filler);
@@ -861,6 +911,7 @@ TEST(tcp_fallback)
 	fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
 	CHECK(fd >= 0);
 	CHECK_EQ(transport_write(t, "ping", 4), 4);
+
 	if (fd >= 0) {
 		char buf[4];
 
@@ -870,6 +921,7 @@ TEST(tcp_fallback)
 		CHECK_MEM(buf, "ping", 4);
 		close(fd);
 	}
+
 	transport_close(t);
 	close(filler);
 	close(full_fd);
@@ -891,12 +943,15 @@ static size_t read_line(struct transport *t, char *buf, size_t len)
 			CHECK_EQ(transport_wait(t, false, NULL, 0, 100), 0);
 			continue;
 		}
+
 		if (n <= 0)
 			break;
+
 		got += n;
 		if (memchr(buf, '\n', got))
 			break;
 	}
+
 	buf[got < len ? got : len - 1] = 0;
 
 	return got;
@@ -916,9 +971,9 @@ static struct transport *command(const char *cmd)
 /* The command transport on its own terms. */
 TEST(command_transport)
 {
-	struct transport *t;
 	char buf[256], *line, path[TEST_DIR_MAX + 8], cmd[2 * TEST_DIR_MAX];
 	unsigned long long ignored = ~0ULL;
+	struct transport *t;
 	uint64_t t0;
 	pid_t pid;
 	FILE *f;
@@ -988,8 +1043,10 @@ TEST(command_transport)
 	CHECK(now_ms() - t0 < 450);
 	f = fopen(path, "r");
 	CHECK(f && fgets(buf, sizeof(buf), f) && !strcmp(buf, "bye\n"));
+
 	if (f)
 		fclose(f);
+
 	unlink(path);
 }
 
@@ -1002,6 +1059,7 @@ TEST(suite)
 		suite_sudden_close(fixtures[i]);
 		suite_idle(fixtures[i]);
 		suite_backpressure(fixtures[i]);
+
 		if (test_failures != before)
 			fprintf(stderr, "transport %s failed\n",
 				fixtures[i]->name);

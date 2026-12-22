@@ -14,21 +14,24 @@
 static int feed(struct version *v, const void *in, size_t len,
 		size_t *used)
 {
-	const uint8_t *p = in;
-	struct version one;
-	size_t total = 0, n;
 	int ret, ret1 = -EAGAIN;
+	const uint8_t *p = in;
+	size_t total = 0, n;
+	struct version one;
 
 	version_init(v);
 	ret = version_feed(v, p, len, used);
 
 	version_init(&one);
+
 	while (total < len && ret1 == -EAGAIN) {
 		ret1 = version_feed(&one, p + total, 1, &n);
 		CHECK_EQ(n, 1);
 		total += n;
 	}
+
 	CHECK_EQ(ret1, ret);
+
 	if (!ret) {
 		CHECK_EQ(total, *used);
 		CHECK(!strcmp(one.peer, v->peer));
@@ -62,9 +65,9 @@ static int feed_long(struct version *v, const char *line, size_t n,
 TEST(local)
 {
 	struct version v;
+	const char *sw;
 	struct buf b;
 	size_t used;
-	const char *sw;
 
 	version_init(&v);
 	CHECK(!strncmp(v.local, "SSH-2.0-macSSH_", 15));
@@ -114,11 +117,13 @@ TEST(accepted)
 
 	for (size_t i = 0; i < ARRAY_SIZE(ok); i++) {
 		size_t used;
-		int ret = feed(&v, ok[i].in, strlen(ok[i].in), &used);
+		int ret;
 
+		ret = feed(&v, ok[i].in, strlen(ok[i].in), &used);
 		CHECK_EQ(ret, 0);
 		CHECK_EQ(used, strlen(ok[i].in));
 		CHECK(!strcmp(v.peer, ok[i].peer));
+
 		if (ret)
 			fprintf(stderr, "case %zu: %d\n", i, ret);
 	}
@@ -150,6 +155,7 @@ TEST(refused)
 		int ret = feed_str(&v, bad[i].in);
 
 		CHECK_EQ(ret, bad[i].err);
+
 		if (ret != bad[i].err)
 			fprintf(stderr, "case %zu: %d\n", i, ret);
 	}
@@ -162,9 +168,9 @@ TEST(refused)
 
 TEST(limits)
 {
+	uint8_t s[8] = { 0 };
 	struct version v;
 	size_t used;
-	uint8_t s[8] = { 0 };
 
 	/* The identification: 255 bytes with CR LF, no more. */
 	CHECK_EQ(feed_long(&v, "SSH-2.0-", VERSION_LINE_MAX - 8, 'x', "\r\n"),
@@ -176,6 +182,7 @@ TEST(limits)
 		 -EMSGSIZE);
 	CHECK_EQ(feed_long(&v, "SSH-2.0-", VERSION_LINE_MAX - 7, 'x', "\n"),
 		 -EMSGSIZE);
+
 	/* Found out before the line ends. */
 	CHECK_EQ(feed_long(&v, "SSH-2.0-", VERSION_LINE_MAX - 6, 'x', ""),
 		 -EMSGSIZE);

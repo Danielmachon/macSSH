@@ -29,8 +29,8 @@ TEST(gcm_wycheproof)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(gcm_vectors); i++) {
 		const struct gcm_vector *v = &gcm_vectors[i];
-		size_t aad_len, n;
 		uint8_t got[TAG_LEN];
+		size_t aad_len, n;
 		int err;
 
 		CHECK_EQ(test_hex(v->key, key, sizeof(key)), 32);
@@ -49,6 +49,7 @@ TEST(gcm_wycheproof)
 
 		memset(out, 0xaa, n);
 		err = crypto_gcm_open(key, iv, aad, aad_len, ct, n, tag, out);
+
 		if (v->valid) {
 			CHECK_EQ(err, 0);
 			CHECK_MEM(out, msg, n);
@@ -56,6 +57,7 @@ TEST(gcm_wycheproof)
 			CHECK_EQ(err, -EBADMSG);
 			CHECK(all_zero(out, n));
 		}
+
 		if ((v->valid && err) || (!v->valid && err != -EBADMSG))
 			fprintf(stderr, "Wycheproof tcId %d\n", v->tc_id);
 	}
@@ -68,6 +70,7 @@ static void packet(uint8_t *p, size_t n, uint8_t fill)
 	p[1] = 0;
 	p[2] = (n - 4) >> 8;
 	p[3] = n - 4;
+
 	for (size_t i = 4; i < n; i++)
 		p[i] = fill + i;
 }
@@ -75,11 +78,11 @@ static void packet(uint8_t *p, size_t n, uint8_t fill)
 /* RFC 5647: the length is AAD and in clear; the IV counts packets. */
 TEST(gcm_packets)
 {
+	uint8_t p[52], want[52], want_tag[TAG_LEN], next[12];
 	static const uint8_t iv0[12] = {
 		1, 2, 3, 4, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe
 	};
 	struct crypto_aead *a, *b;
-	uint8_t p[52], want[52], want_tag[TAG_LEN], next[12];
 	uint32_t len;
 
 	memset(key, 0x42, 32);
@@ -87,6 +90,7 @@ TEST(gcm_packets)
 	CHECK_EQ(crypto_aead_new(&b, CRYPTO_AES256_GCM, key, 32, iv0, 12), 0);
 
 	memcpy(next, iv0, 12);
+
 	for (int i = 0; i < 3; i++) {
 		packet(p, sizeof(p), i);
 		CHECK_EQ(crypto_gcm_seal(key, next, p, 4, p + 4, 48, want,
@@ -105,9 +109,11 @@ TEST(gcm_packets)
 
 		/* fe, ff, then a wrap to 00 that leaves the fixed part. */
 		next[11]++;
+
 		if (i == 1)
 			memset(next + 4, 0, 8);
 	}
+
 	crypto_aead_free(a);
 	crypto_aead_free(b);
 }
@@ -257,6 +263,7 @@ int main(void)
 		fprintf(stderr, "crypto_init failed\n");
 		return EXIT_FAILURE;
 	}
+
 	RUN(gcm_wycheproof);
 	RUN(gcm_packets);
 	RUN(chacha_draft_example);

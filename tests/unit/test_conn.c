@@ -53,12 +53,16 @@ static void put_known(const char *text, mode_t mode)
 	FILE *f;
 
 	unlink(user_file);
+
 	if (!text)
 		return;
+
 	f = fopen(user_file, "w");
 	CHECK(f);
+
 	if (!f)
 		return;
+
 	fputs(text, f);
 	fclose(f);
 	CHECK_EQ(chmod(user_file, mode), 0);
@@ -66,14 +70,15 @@ static void put_known(const char *text, mode_t mode)
 
 static const char *known_text(void)
 {
-	static char text[4096];
 	FILE *f = fopen(user_file, "r");
+	static char text[4096];
 	size_t n = 0;
 
 	if (f) {
 		n = fread(text, 1, sizeof(text) - 1, f);
 		fclose(f);
 	}
+
 	text[n] = '\0';
 
 	return text;
@@ -100,18 +105,23 @@ static void run(struct run *r, const char *script, const char *const *opts,
 	struct conn_opts o = {
 		.probe = probe, .ssh_dir = ssh_dir, .tty = ask_tty,
 	};
-	char cmd[8192];
 	FILE *tmp = tmpfile();
-	int saved = dup(STDERR_FILENO);
+	char cmd[8192];
+	int saved;
 	size_t n;
 
+	saved = dup(STDERR_FILENO);
+
 	config_init(&r->cfg);
+
 	for (; opts && *opts; opts++)
 		CHECK_EQ(config_option(&r->cfg, *opts), 0);
+
 	CHECK_EQ(config_option(&r->cfg, "GlobalKnownHostsFile none"), 0);
 	CHECK_EQ(config_finish(&r->cfg, "testhost", NULL, dir, "u"), 0);
 	snprintf(cmd, sizeof(cmd), "%s -e '%s' 2>/dev/null", peer_path,
 		 script);
+
 	if (!r->cfg.proxy_command_set) {
 		r->cfg.proxy_command = strdup(cmd);
 		CHECK(r->cfg.proxy_command);
@@ -123,6 +133,7 @@ static void run(struct run *r, const char *script, const char *const *opts,
 	r->err = conn_open(&r->c, &r->cfg, &o);
 	if (!r->err)
 		r->err = conn_keyed(&r->c);
+
 	fflush(stderr);
 	dup2(saved, STDERR_FILENO);
 	close(saved);
@@ -142,6 +153,7 @@ static void check_said(const char *what)
 {
 	if (!strstr(said, what))
 		fprintf(stderr, "wanted \"%s\" in: %s\n", what, said);
+
 	CHECK(strstr(said, what));
 }
 
@@ -206,6 +218,7 @@ TEST(accept_new)
 
 		run(&r, KEXED, hashed, false);
 	}
+
 	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
 	CHECK(!strncmp(known_text(), "|1|", 3));
 	done(&r);
@@ -234,12 +247,14 @@ TEST(accept_new)
 	/* Not writable: taken, with a warning. */
 	put_known("", 0400);
 	run(&r, KEXED, opts, false);
+
 	if (geteuid()) {
 		CHECK_EQ(r.err, 0);
 		CHECK_EQ(r.c.key, CONN_KEY_UNSAVED);
 		check_said("warning: cannot add testhost");
 		check_said("taken for this connection only");
 	}
+
 	done(&r);
 }
 
@@ -253,10 +268,12 @@ TEST(files)
 	snprintf(second, sizeof(second), "%s/known_hosts2", ssh_dir);
 	f = fopen(second, "w");
 	CHECK(f);
+
 	if (f) {
 		fputs(line_for("testhost", pub), f);
 		fclose(f);
 	}
+
 	put_known("", 0600);
 	run(&r, KEXED, NULL, false);
 	CHECK_EQ(r.err, 0);
@@ -301,6 +318,7 @@ TEST(refused)
 	CHECK(conn_refused(&r.c, r.err));
 	check_said(fp);
 	check_said("StrictHostKeyChecking yes refuses unknown hosts");
+
 	/* Only with a reason from the exchange. */
 	r.c.k.why = KEX_OK;
 	CHECK(!conn_refused(&r.c, r.err));
@@ -381,12 +399,14 @@ TEST(unreadable)
 
 	put_known(line_for("testhost", pub), 0);
 	run(&r, KEXED, NULL, false);
+
 	if (geteuid()) {
 		CHECK_EQ(r.err, -EACCES);
 		CHECK_EQ(r.c.key, CONN_KEY_REFUSED);
 		check_said("cannot read ");
 		check_said(user_file);
 	}
+
 	done(&r);
 }
 
@@ -420,12 +440,15 @@ TEST(disconnect)
 		n = snprintf(script, sizeof(script),
 			     "version\nexpect-version\npacket 01 00000002 "
 			     "00000190 ");
+
 		for (int i = 0; i < 400; i++)
 			n += snprintf(script + n, sizeof(script) - n, "41");
+
 		snprintf(script + n, sizeof(script) - n,
 			 " 00000000\nsleep 1000\n");
 		run(&r, script, NULL, false);
 	}
+
 	CHECK_EQ(r.c.disconnect_code, SSH_DISCONNECT_PROTOCOL_ERROR);
 	CHECK_EQ(strlen(r.c.disconnect_text), 255);
 	done(&r);
@@ -437,8 +460,8 @@ TEST(disconnect)
  */
 static const char *peer_then_ok(const char *script, char *ok)
 {
-	static char opt[8192];
 	char path[sizeof(dir) + 16];
+	static char opt[8192];
 	FILE *f;
 
 	snprintf(path, sizeof(path), "%s/script", dir);
@@ -446,8 +469,10 @@ static const char *peer_then_ok(const char *script, char *ok)
 	unlink(ok);
 	f = fopen(path, "w");
 	CHECK(f && fputs(script, f) >= 0);
+
 	if (f)
 		fclose(f);
+
 	snprintf(opt, sizeof(opt),
 		 "ProxyCommand sh -c '%s %s 2>/dev/null && touch %s'",
 		 peer_path, path, ok);
@@ -509,8 +534,8 @@ TEST(unimplemented)
 	char ok[sizeof(dir) + 16];
 	const uint8_t *pl;
 	struct run r;
-	size_t len;
 	int err = 0;
+	size_t len;
 
 	put_known(line_for("testhost", pub), 0600);
 	opts[0] = peer_then_ok("version\nexpect-version\nhostkey " SEED_HEX
@@ -519,6 +544,7 @@ TEST(unimplemented)
 			       "packet 02 00000000\nsleep 100\n", ok);
 	run(&r, "", opts, false);
 	CHECK_EQ(r.err, 0);
+
 	for (int i = 0; i < 50 && !err; i++) {
 		err = conn_take(&r.c, &pl, &len);
 		if (err == -EAGAIN)
@@ -526,6 +552,7 @@ TEST(unimplemented)
 		else if (!err)
 			CHECK(!"no message passed");
 	}
+
 	/* The peer ended once it had both. */
 	CHECK_EQ(err, -ECONNRESET);
 	done(&r);
@@ -541,19 +568,22 @@ TEST(unimplemented)
  */
 static int keep_alive(struct run *r, int *passed)
 {
+	int err = 0, timeout;
 	const uint8_t *pl;
 	size_t len;
-	int err = 0, timeout;
 
 	*passed = 0;
+
 	while (!err) {
 		err = conn_take(&r->c, &pl, &len);
 		if (!err) {
 			(*passed)++;
 			continue;
 		}
+
 		if (err != -EAGAIN)
 			break;
+
 		err = conn_alive(&r->c, &timeout);
 		if (!err)
 			err = conn_wait(&r->c, NULL, 0, timeout);
@@ -572,8 +602,8 @@ TEST(keepalive)
 	static const char *const opts[] = {
 		"ServerAliveInterval 1", "ServerAliveCountMax 2", NULL,
 	};
-	struct timespec a, b;
 	FILE *tmp = tmpfile();
+	struct timespec a, b;
 	int passed, saved;
 	struct run r;
 	long ms;
@@ -586,6 +616,7 @@ TEST(keepalive)
 		"sleep 100\n", opts, false);
 	CHECK_EQ(r.err, 0);
 	CHECK_EQ(keep_alive(&r, &passed), -ECONNRESET);
+
 	/* Three replies taken; the fourth, unasked for, came through. */
 	CHECK_EQ(passed, 1);
 	CHECK(!r.c.alive_lost);
@@ -652,6 +683,7 @@ TEST(replies)
 				     CONN_REPLY_PROVE), 0);
 	while ((err = conn_take(&r.c, &pl, &len)) == -EAGAIN)
 		CHECK_EQ(conn_wait(&r.c, NULL, 0, WAIT_MS), 0);
+
 	CHECK_EQ(err, 0);
 	CHECK_EQ(pl[0], SSH_MSG_REQUEST_SUCCESS);
 	CHECK_EQ(len, 3);
@@ -662,6 +694,7 @@ TEST(replies)
 	for (int i = 0; i < CONN_REPLIES_MAX; i++)
 		CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
 					     CONN_REPLY_KEEPALIVE), 0);
+
 	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
 				     CONN_REPLY_KEEPALIVE), -ENOBUFS);
 	done(&r);
@@ -674,6 +707,7 @@ TEST(early_message)
 	put_known(line_for("testhost", pub), 0600);
 	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
 		"packet 02 00000000\nsleep 1000\n", NULL, false);
+
 	/* The exchange is done before the IGNORE is read. */
 	CHECK_EQ(r.err, 0);
 	done(&r);
@@ -752,16 +786,20 @@ static void pty_type_ahead(struct pty *t, const char *s)
 	char echo[256];
 
 	CHECK_EQ(write(t->master, s, len), (ssize_t)len);
+
 	while (n + 1 < sizeof(echo) && poll(&p, 1, 2000) == 1) {
 		ssize_t got = read(t->master, echo + n, sizeof(echo) - 1 - n);
 
 		if (got <= 0)
 			break;
+
 		n += got;
 		echo[n] = '\0';
+
 		if (n >= len - 1 && !strncmp(echo, s, len - 1))
 			return;
 	}
+
 	CHECK(!"echoed");
 }
 
@@ -776,15 +814,19 @@ struct person {
 
 static void *person_run(void *arg)
 {
+	struct pollfd pfd = { .events = POLLIN };
+	struct timespec wait = { 0 };
 	struct person *p = arg;
-	struct pty *t = p->t;
-	struct pollfd pfd = { .fd = t->master, .events = POLLIN };
-	struct timespec wait = {
-		p->delay_ms / 1000, p->delay_ms % 1000 * 1000000,
-	};
-	const char *const *a = p->answers;
 	size_t n = 0, seen = 0;
+	const char *const *a;
+	struct pty *t;
 	ssize_t got;
+
+	t = p->t;
+	a = p->answers;
+	pfd.fd = t->master;
+	wait.tv_sec = p->delay_ms / 1000;
+	wait.tv_nsec = p->delay_ms % 1000 * 1000000;
 
 	for (;;) {
 		bool done = atomic_load(&p->done);
@@ -792,21 +834,28 @@ static void *person_run(void *arg)
 		if (poll(&pfd, 1, 100) != 1) {
 			if (done)
 				break;
+
 			continue;
 		}
+
 		got = read(t->master, t->shown + n, sizeof(t->shown) - 1 - n);
 		if (got <= 0)
 			break;
+
 		n += got;
 		t->shown[n] = '\0';
+
 		/* A question ends in "? ", asking again in ": ". */
 		if (!*a || (!strstr(t->shown + seen, "? ") &&
 			    !strstr(t->shown + seen, "fingerprint: ")))
 			continue;
+
 		seen = n;
 		nanosleep(&wait, NULL);
+
 		if (write(t->master, *a, strlen(*a)) != (ssize_t)strlen(*a))
 			break;
+
 		a++;
 	}
 
@@ -833,19 +882,20 @@ static void check_shown(const struct pty *t, const char *what)
 	if (!strstr(t->shown, what))
 		fprintf(stderr, "wanted \"%s\" on the terminal: %s\n", what,
 			t->shown);
+
 	CHECK(strstr(t->shown, what));
 }
 
 TEST(prompt)
 {
-	static const char *const none[] = { "UserKnownHostsFile none", NULL };
 	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
+	static const char *const none[] = { "UserKnownHostsFile none", NULL };
+	char text[2 * KH_ENTRY_MAX], fp_line[HOSTKEY_FP_SIZE + 1];
 	static const char *const say_yes[] = { "yes\n", NULL };
 	static const char *const say_no[] = { "no\n", NULL };
 	const char *answers[3] = { 0 };
-	char text[2 * KH_ENTRY_MAX], fp_line[HOSTKEY_FP_SIZE + 1];
-	char eof[2] = "";
 	struct termios tio;
+	char eof[2] = "";
 	struct pty t;
 	struct run r;
 
@@ -968,9 +1018,9 @@ TEST(prompt_deadline)
 {
 	static const char *const opts[] = { "ConnectTimeout 1", NULL };
 	static const char *const say_yes[] = { "yes\n", NULL };
+	uint64_t start;
 	struct pty t;
 	struct run r;
-	uint64_t start;
 
 	pty_open(&t);
 	put_known("", 0600);
@@ -995,6 +1045,7 @@ static void make_key(const char *seed_hex, uint8_t *key, char *key_fp)
 	} else {
 		CHECK_EQ(crypto_sig_key_generate(&k, priv, sizeof(priv)), 0);
 	}
+
 	CHECK_EQ(crypto_sig_key_public(k, key, CRYPTO_SIG_PUB_LEN), 0);
 	crypto_sig_key_free(k);
 	mem_wipe(priv, sizeof(priv));
@@ -1009,8 +1060,10 @@ int main(int argc, char **argv)
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 	signal(SIGPIPE, SIG_IGN);
 	test_tmpdir(dir, sizeof(dir), "test_conn");
+
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	snprintf(ssh_dir, sizeof(ssh_dir), "%s/.ssh", dir);
 	snprintf(user_file, sizeof(user_file), "%s/known_hosts", ssh_dir);
 	make_key(SEED_HEX, pub, fp);

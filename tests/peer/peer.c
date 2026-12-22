@@ -80,6 +80,7 @@ static void __attribute__((noreturn)) peer_exit(struct peer *pr, int status)
 		kex_free(&pr->k);
 		crypto_sig_key_free(pr->key);
 	}
+
 	packet_free(&pr->p);
 	buf_free(&pr->send);
 	exit(status);
@@ -116,8 +117,10 @@ static void write_all(struct peer *pr, const uint8_t *data, size_t len)
 		n = write(STDOUT_FILENO, data, len);
 		if (n < 0 && errno == EINTR)
 			continue;
+
 		if (n <= 0)
 			die(2, pr, "write: %s", strerror(errno));
+
 		data += n;
 		len -= n;
 	}
@@ -132,17 +135,22 @@ static void flush(struct peer *pr)
 		if ((size_t)pr->flip / 8 >= pr->send.len)
 			die(2, pr, "flip %ld past the %zu bytes sent",
 			    pr->flip, pr->send.len);
+
 		pr->send.data[pr->flip / 8] ^= 0x80 >> pr->flip % 8;
 		pr->flip = -1;
 	}
+
 	for (off = 0; off < pr->send.len; off += n) {
 		n = pr->send.len - off;
 		if (pr->chunk && n > pr->chunk)
 			n = pr->chunk;
+
 		if (off && pr->chunk_ms)
 			sleep_ms(pr->chunk_ms);
+
 		write_all(pr, pr->send.data + off, n);
 	}
+
 	buf_reset(&pr->send);
 }
 
@@ -150,8 +158,10 @@ static int hex_digit(char c)
 {
 	if (c >= '0' && c <= '9')
 		return c - '0';
+
 	if (c >= 'a' && c <= 'f')
 		return c - 'a' + 10;
+
 	if (c >= 'A' && c <= 'F')
 		return c - 'A' + 10;
 
@@ -166,17 +176,22 @@ static void parse_hex(struct peer *pr, const char *s, struct buf *out)
 	for (; *s; s++) {
 		if (*s == ' ' || *s == '\t')
 			continue;
+
 		d = hex_digit(*s);
 		if (d < 0)
 			die(2, pr, "bad hex digit '%c'", *s);
+
 		if (hi < 0) {
 			hi = d;
 			continue;
 		}
+
 		if (buf_put_u8(out, hi << 4 | d))
 			die(2, pr, "hex too long");
+
 		hi = -1;
 	}
+
 	if (hi >= 0)
 		die(2, pr, "odd number of hex digits");
 }
@@ -196,29 +211,37 @@ static long parse_number(struct peer *pr, const char *s, char **end)
 /* Read more of the stream into the version exchange or packet layer. */
 static void peer_read(struct peer *pr)
 {
+	size_t len, used = 0;
 	uint8_t data[4096];
-	size_t len = sizeof(data), used = 0;
 	ssize_t n;
 	int err;
 
+	len = sizeof(data);
 	if (pr->v.done && len > packet_room(&pr->p))
 		len = packet_room(&pr->p);
+
 	if (!len)
 		die(2, pr, "receive buffer full");
+
 	do
 		n = read(STDIN_FILENO, data, len);
 	while (n < 0 && errno == EINTR);
+
 	if (n < 0)
 		die(2, pr, "read: %s", strerror(errno));
+
 	if (!n)
 		die(1, pr, "the stream ended");
+
 	if (!pr->v.done) {
 		err = version_feed(&pr->v, data, n, &used);
 		if (err && err != -EAGAIN)
 			die(1, pr, "bad version line: %s", strerror(-err));
 	}
+
 	if (used < (size_t)n && packet_feed(&pr->p, data + used, n - used))
 		die(2, pr, "receive buffer full");
+
 	pr->fed += n - used;
 }
 
@@ -235,16 +258,21 @@ static void expect_quiet(struct peer *pr, long ms)
 
 	if (!pr->v.done)
 		die(2, pr, "quiet before expect-version");
+
 	if (ms > INT_MAX)
 		die(2, pr, "quiet %ld is too long", ms);
+
 	if (pr->fed)
 		die(1, pr, "%zu bytes came after the identification line",
 		    pr->fed);
+
 	do
 		n = poll(&in, 1, ms);
 	while (n < 0 && errno == EINTR);
+
 	if (n < 0)
 		die(2, pr, "poll: %s", strerror(errno));
+
 	if (n)
 		die(1, pr, "something came within %ld ms", ms);
 }
@@ -258,33 +286,40 @@ static void expect_packet(struct peer *pr, long type, const char *rest)
 
 	if (!pr->v.done)
 		die(2, pr, "expect before expect-version");
+
 	while ((err = packet_next(&pr->p, &payload, &len)) == -EAGAIN)
 		peer_read(pr);
+
 	if (err)
 		die(1, pr, "bad packet: %s", strerror(-err));
+
 	if (payload[0] != type)
 		die(1, pr, "got message %u, not %ld", payload[0], type);
+
 	buf_init(&want, PACKET_PAYLOAD_MAX);
 	parse_hex(pr, rest, &want);
 	if (want.len &&
 	    (want.len > len - 1 || memcmp(payload + 1, want.data, want.len)))
 		die(1, pr, "message %ld does not go on as expected", type);
+
 	buf_free(&want);
 }
 
 static void send_packet(struct peer *pr, const char *arg)
 {
 	const uint8_t *data;
-	size_t len;
 	struct buf payload;
+	size_t len;
 	int err;
 
 	buf_init(&payload, PACKET_PAYLOAD_MAX);
 	parse_hex(pr, arg, &payload);
 	err = packet_send(&pr->p, payload.data, payload.len);
 	buf_free(&payload);
+
 	if (err)
 		die(2, pr, "packet_send: %s", strerror(-err));
+
 	packet_out(&pr->p, &data, &len);
 	if (buf_put_bytes(&pr->send, data, len) ||
 	    packet_out_done(&pr->p, len))
@@ -336,9 +371,9 @@ static void put_blob(struct peer *pr, struct buf *out, const char *name,
 static void fault_reply(struct peer *pr, enum fault f, const uint8_t *in,
 			size_t len, struct buf *out)
 {
-	const uint8_t *k_s, *s_reply, *sig_blob, *name, *pub, *sig;
 	size_t k_s_len, s_reply_len, sig_blob_len, name_len, pub_len, sig_len;
 	const char *key_name = KEX_HOST_KEY_ALG, *sig_name = KEX_HOST_KEY_ALG;
+	const uint8_t *k_s, *s_reply, *sig_blob, *name, *pub, *sig;
 	struct rd r, b;
 
 	rd_init(&r, in + 1, len - 1);
@@ -371,14 +406,20 @@ static void fault_reply(struct peer *pr, enum fault f, const uint8_t *in,
 	default:
 		break;
 	}
+
 	if (buf_put_u8(out, SSH_MSG_KEX_HYBRID_REPLY))
 		die(2, pr, "reply too long");
+
 	put_blob(pr, out, key_name, pub, pub_len);
+
 	if (buf_put_string(out, s_reply, s_reply_len))
 		die(2, pr, "reply too long");
+
 	put_blob(pr, out, sig_name, sig, sig_len);
+
 	if (f == F_SIG_FLIP)
 		out->data[out->len - 100] ^= 0x10;
+
 	if (f == F_TRAILING && buf_put_u8(out, 0))
 		die(2, pr, "reply too long");
 }
@@ -391,13 +432,16 @@ static void fault_kexinit(struct peer *pr, const uint8_t *in, size_t len,
 
 	if (kex_parse_kexinit(in, len, &ki))
 		die(2, pr, "cannot parse our own KEXINIT");
+
 	if (buf_put_bytes(out, in, 1 + 16) ||
 	    buf_put_cstring(out, KEX_METHOD ",ext-info-s"))
 		die(2, pr, "KEXINIT too long");
+
 	for (int i = 1; i < KEX_LISTS; i++) {
 		if (buf_put_string(out, ki.list[i], ki.list_len[i]))
 			die(2, pr, "KEXINIT too long");
 	}
+
 	if (buf_put_bool(out, false) || buf_put_u32(out, 0))
 		die(2, pr, "KEXINIT too long");
 }
@@ -408,8 +452,8 @@ static void fault_kexinit(struct peer *pr, const uint8_t *in, size_t len,
  */
 static void kex_out(struct peer *pr, enum fault fault)
 {
-	const uint8_t *data;
 	size_t len, off = 0, plen;
+	const uint8_t *data;
 	struct packet plain;
 	struct buf payload;
 	uint8_t type = 0;
@@ -418,6 +462,7 @@ static void kex_out(struct peer *pr, enum fault fault)
 	packet_init(&plain);
 	plain.send_kex_done = true;
 	buf_init(&payload, PACKET_LEN_MAX);
+
 	while (fault && type != SSH_MSG_NEWKEYS && len - off >= 6) {
 		const uint8_t *pkt = data + off;
 		const uint8_t *pl = pkt + 5;
@@ -428,24 +473,31 @@ static void kex_out(struct peer *pr, enum fault fault)
 		pl_len = plen - 1 - pkt[4];
 		type = pl[0];
 		buf_reset(&payload);
+
 		if (type == SSH_MSG_KEX_HYBRID_REPLY && fault != F_NO_STRICT)
 			fault_reply(pr, fault, pl, pl_len, &payload);
 		else if (type == SSH_MSG_KEXINIT && fault == F_NO_STRICT)
 			fault_kexinit(pr, pl, pl_len, &payload);
 		else if (buf_put_bytes(&payload, pl, pl_len))
 			die(2, pr, "packet too long");
+
 		if (packet_send(&plain, payload.data, payload.len))
 			die(2, pr, "packet too long");
+
 		off += 4 + plen;
 	}
+
 	packet_out(&plain, &data, &plen);
 	if (plen && buf_put_bytes(&pr->send, data, plen))
 		die(2, pr, "packet too long");
+
 	packet_out(&pr->p, &data, &len);
 	if (len > off && buf_put_bytes(&pr->send, data + off, len - off))
 		die(2, pr, "packet too long");
+
 	if (packet_out_done(&pr->p, len))
 		die(2, pr, "packet_out_done failed");
+
 	buf_free(&payload);
 	packet_free(&plain);
 	flush(pr);
@@ -453,45 +505,57 @@ static void kex_out(struct peer *pr, enum fault fault)
 
 static void run_kex(struct peer *pr, const char *arg)
 {
+	uint8_t priv[CRYPTO_SIG_PRIV_LEN];
 	enum fault fault = F_NONE;
 	const uint8_t *payload;
 	unsigned int target;
-	uint8_t priv[CRYPTO_SIG_PRIV_LEN];
 	size_t len;
 	int err;
 
 	while (strcmp(arg, fault_names[fault]))
 		if (++fault == ARRAY_SIZE(fault_names))
 			die(2, pr, "unknown fault '%s'", arg);
+
 	if (!pr->v.done)
 		die(2, pr, "kex before expect-version");
+
 	/* Packets are sealed in a rekey, so they cannot be made again. */
 	if (fault && pr->key && pr->k.done)
 		die(2, pr, "a fault only in the first kex");
+
 	if (!pr->key) {
 		if (crypto_sig_key_generate(&pr->key, priv, sizeof(priv)) ||
 		    kex_setup_server(&pr->k, &pr->p, &pr->v, pr->key))
 			die(2, pr, "no host key");
+
 		mem_wipe(priv, sizeof(priv));
 	}
+
 	target = pr->k.done + 1;
 	err = pr->k.done ? kex_rekey(&pr->k) : kex_start(&pr->k);
+
 	/* The client may have started it. */
 	if (err && err != -EBUSY)
 		die(2, pr, "kex: %s", strerror(-err));
+
 	kex_out(pr, fault);
+
 	while (pr->k.done < target) {
 		while ((err = packet_next(&pr->p, &payload, &len)) == -EAGAIN)
 			peer_read(pr);
+
 		if (err)
 			die(1, pr, "bad packet: %s", strerror(-err));
+
 		err = kex_recv(&pr->k, payload, len);
 		if (err == KEX_PASS)
 			die(1, pr, "message %u during the key exchange",
 			    payload[0]);
+
 		if (err)
 			die(1, pr, "kex: %s, %s", strerror(-err),
 			    kex_refusal_str(pr->k.why));
+
 		kex_out(pr, fault);
 	}
 }
@@ -503,12 +567,14 @@ static void set_host_key(struct peer *pr, const char *arg)
 
 	if (pr->key)
 		die(2, pr, "hostkey given twice, or after the first kex");
+
 	buf_init(&priv, CRYPTO_SIG_PRIV_LEN);
 	parse_hex(pr, arg, &priv);
 	if (priv.len != CRYPTO_SIG_PRIV_LEN ||
 	    crypto_sig_key_new(&pr->key, priv.data, priv.len) ||
 	    kex_setup_server(&pr->k, &pr->p, &pr->v, pr->key))
 		die(2, pr, "bad host key");
+
 	buf_free(&priv);
 }
 
@@ -526,10 +592,12 @@ static void run_action(struct peer *pr, char *s)
 		if (buf_put_bytes(&pr->send, arg, strlen(arg)) ||
 		    buf_put_bytes(&pr->send, "\r\n", 2))
 			die(2, pr, "line too long");
+
 		flush(pr);
 	} else if (!strcmp(s, "version")) {
 		if (version_put(&pr->v, &pr->send))
 			die(2, pr, "version_put failed");
+
 		flush(pr);
 	} else if (!strcmp(s, "raw")) {
 		parse_hex(pr, arg, &pr->send);
@@ -574,11 +642,13 @@ static char *read_file(const char *path)
 		fprintf(stderr, "peer: %s: %s\n", path, strerror(errno));
 		exit(2);
 	}
+
 	n = fread(script, 1, SCRIPT_MAX + 1, f);
 	if (ferror(f) || n > SCRIPT_MAX) {
 		fprintf(stderr, "peer: %s: unreadable or too long\n", path);
 		exit(2);
 	}
+
 	fclose(f);
 	script[n] = 0;
 
@@ -599,7 +669,9 @@ int main(int argc, char **argv)
 		      "       macssh-peer -e SCRIPT\n", stderr);
 		return 2;
 	}
+
 	alarm(PEER_LIFETIME);
+
 	if (crypto_init()) {
 		fputs("peer: crypto_init failed\n", stderr);
 		return 2;
@@ -607,6 +679,7 @@ int main(int argc, char **argv)
 
 	version_init(&pr.v);
 	packet_init(&pr.p);
+
 	/* Send and take anything, whatever strict KEX says. */
 	pr.p.recv_kex_done = true;
 	pr.p.send_kex_done = true;
@@ -618,9 +691,12 @@ int main(int argc, char **argv)
 			*nl++ = 0;
 		else
 			nl = s + strlen(s);
+
 		pr.lineno++;
+
 		if (*s && *s != '#')
 			run_action(&pr, s);
 	}
+
 	peer_exit(&pr, 0);
 }

@@ -28,8 +28,8 @@ static void load(uint8_t *out, const char *hex, size_t len)
 
 TEST(public_key_from_seeds)
 {
-	struct crypto_sig_key *k;
 	uint8_t want[PUB_LEN], got[PUB_LEN];
+	struct crypto_sig_key *k;
 
 	load(priv, mldsa_seed, 32);
 	load(priv + 32, ed25519_seed, 32);
@@ -81,8 +81,10 @@ static void check_mldsa_sign(const char *sk_hex, const char *msg_hex,
 	load(sk, sk_hex, sizeof(sk));
 	msg_len = test_hex(msg_hex, m, sizeof(m));
 	ctx_len = test_hex(ctx_hex, ctx, sizeof(ctx));
+
 	if (rnd_hex)
 		load(rnd, rnd_hex, sizeof(rnd));
+
 	load(want, sig_hex, sizeof(want));
 
 	CHECK_EQ(crypto_mldsa_sign_kat(sk, ctx, ctx_len, rnd_hex ? rnd : NULL,
@@ -123,6 +125,7 @@ TEST(tampering)
 					   SIG_LEN), -EBADMSG);
 		sig[at[i]] ^= 0x01;
 	}
+
 	for (size_t i = 0; i < ARRAY_SIZE(pk_at); i++) {
 		pub[pk_at[i]] ^= 0x01;
 		CHECK_EQ(crypto_sig_verify(pub, PUB_LEN, msg, MSG_LEN, sig,
@@ -169,8 +172,8 @@ TEST(both_halves_must_verify)
 
 TEST(sign_and_verify)
 {
-	uint8_t sig2[SIG_LEN];
 	struct crypto_sig_key *k;
+	uint8_t sig2[SIG_LEN];
 
 	load(priv, comp_sk, PRIV_LEN);
 	load(pub, comp_pk, PUB_LEN);
@@ -259,6 +262,7 @@ int main(void)
 		fprintf(stderr, "crypto_init failed\n");
 		return EXIT_FAILURE;
 	}
+
 	RUN(public_key_from_seeds);
 	RUN(composite_known_answer);
 	RUN(mldsa_known_answer);

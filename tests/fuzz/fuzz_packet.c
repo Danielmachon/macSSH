@@ -54,6 +54,7 @@ static int drain(struct packet *p)
 
 	while ((ret = packet_next(p, &pl, &len)) == 0)
 		assert(len >= 1 && len <= PACKET_LEN_MAX);
+
 	if (ret != -EAGAIN) {
 		/* It stays. */
 		assert(packet_next(p, &pl, &len) == ret);
@@ -72,11 +73,15 @@ static void feed_packets(struct packet *p, const uint8_t *data, size_t size,
 
 		if (n > packet_room(p))
 			n = packet_room(p);
+
 		assert(n);
+
 		if (packet_feed(p, data, n))
 			return;
+
 		data += n;
 		size -= n;
+
 		if (drain(p) != -EAGAIN)
 			return;
 	}
@@ -84,19 +89,22 @@ static void feed_packets(struct packet *p, const uint8_t *data, size_t size,
 
 static void fuzz_version(const uint8_t *data, size_t size, size_t chunk)
 {
-	struct version v;
-	struct packet p;
 	size_t used = 0, n;
 	int ret = -EAGAIN;
+	struct version v;
+	struct packet p;
 
 	version_init(&v);
+
 	while (used < size && ret == -EAGAIN) {
 		n = size - used < chunk ? size - used : chunk;
 		ret = version_feed(&v, data + used, n, &n);
 		used += n;
 	}
+
 	if (ret)
 		return;
+
 	assert(strlen(v.peer) <= VERSION_LINE_MAX);
 	assert(!strncmp(v.peer, "SSH-", 4));
 
@@ -108,14 +116,15 @@ static void fuzz_version(const uint8_t *data, size_t size, size_t chunk)
 /* Payloads from @data, each a length byte and that many bytes. */
 static void fuzz_sealed(const uint8_t *data, size_t size, size_t chunk)
 {
-	struct packet a, b;
-	const uint8_t *out, *pl, *orig[64];
 	size_t olen[64], n = 0, got = 0, len, pl_len, flip;
+	const uint8_t *out, *pl, *orig[64];
 	bool disconnect = false;
+	struct packet a, b;
 	int ret;
 
 	if (size < 2)
 		return;
+
 	flip = (size_t)data[0] << 8 | data[1];
 	data += 2;
 	size -= 2;
@@ -124,26 +133,33 @@ static void fuzz_sealed(const uint8_t *data, size_t size, size_t chunk)
 	packet_init(&b);
 	after_kex(&a);
 	after_kex(&b);
+
 	/* Nothing is held: it cannot fail. */
 	if (packet_set_send_key(&a, fixed_aead(flip & 1 ? CRYPTO_AES256_GCM :
 					       CRYPTO_CHACHA20_POLY1305)))
 		abort();
+
 	packet_set_recv_key(&b, fixed_aead(flip & 1 ? CRYPTO_AES256_GCM :
 					   CRYPTO_CHACHA20_POLY1305));
+
 	while (size && n < 64) {
 		len = 1 + data[0] % (size < 255 ? size : 255);
 		if (len > size)
 			len = size;
+
 		orig[n] = data;
 		olen[n] = len;
 		assert(packet_send(&a, data, len) == 0);
+
 		/* A sender past every rule: a KEXINIT holds nothing back. */
 		a.holding = false;
 		n++;
+
 		/* Nothing is taken after it. */
 		disconnect = data[0] == SSH_MSG_DISCONNECT;
 		if (disconnect)
 			break;
+
 		data += len;
 		size -= len;
 	}
@@ -164,9 +180,11 @@ static void fuzz_sealed(const uint8_t *data, size_t size, size_t chunk)
 			       !memcmp(pl, orig[got], olen[got]));
 			got++;
 		}
+
 		if (ret == -EAGAIN)
 			ret = 0;
 	}
+
 	/*
 	 * A flip ends the stream, or leaves it waiting for more when a
 	 * ChaCha20 length decrypts to something else.
@@ -175,6 +193,7 @@ static void fuzz_sealed(const uint8_t *data, size_t size, size_t chunk)
 		assert(got < n);
 	else
 		assert(ret == (disconnect ? -ECONNRESET : 0) && got == n);
+
 	packet_free(&a);
 	packet_free(&b);
 }
@@ -190,8 +209,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		assert(crypto_init() == 0);
 		ready = true;
 	}
+
 	if (size < 2)
 		return 0;
+
 	mode = data[0] % 6;
 	chunk = 1 + data[1];
 	data += 2;
@@ -207,12 +228,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	}
 
 	packet_init(&p);
+
 	if (mode >= 2)
 		after_kex(&p);
+
 	if (mode == 3)
 		packet_set_recv_key(&p, fixed_aead(CRYPTO_AES256_GCM));
+
 	if (mode == 4)
 		packet_set_recv_key(&p, fixed_aead(CRYPTO_CHACHA20_POLY1305));
+
 	feed_packets(&p, data, size, chunk);
 	packet_free(&p);
 

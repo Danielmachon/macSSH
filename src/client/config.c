@@ -145,8 +145,10 @@ static int fail(struct config *c, const struct where *w, const char *fmt,
 			     w->line);
 	else if (w->file)
 		n = snprintf(c->err, sizeof(c->err), "%s: ", w->file);
+
 	if (n >= sizeof(c->err))
 		n = 0;
+
 	va_start(ap, fmt);
 	vsnprintf(c->err + n, sizeof(c->err) - n, fmt, ap);
 	va_end(ap);
@@ -169,6 +171,7 @@ static void free_list(struct config_list *l)
 {
 	for (size_t i = 0; i < l->n; i++)
 		free(l->item[i]);
+
 	l->n = 0;
 }
 
@@ -176,6 +179,7 @@ static void free_files(struct config_files *f)
 {
 	for (size_t i = 0; i < f->n; i++)
 		free(f->path[i]);
+
 	f->n = 0;
 }
 
@@ -224,12 +228,16 @@ static int split(struct config *c, const struct where *w, char *s,
 
 		while (is_blank(*s))
 			s++;
+
 		if (!*s || *s == '#')
 			break;
+
 		if (n == CONFIG_ARGS_MAX)
 			return fail(c, w, "too many arguments");
+
 		out = s;
 		argv[n++] = s;
+
 		while (*s && (quote || !is_blank(*s))) {
 			if (escapes(s, quote)) {
 				s++;
@@ -243,12 +251,16 @@ static int split(struct config *c, const struct where *w, char *s,
 				*out++ = *s++;
 			}
 		}
+
 		if (quote)
 			return fail(c, w, "unterminated quote");
+
 		if (*s)
 			s++;
+
 		*out = '\0';
 	}
+
 	*argc = n;
 
 	return 0;
@@ -274,13 +286,17 @@ static bool host_matches(char **argv, int argc, const char *host)
 
 	for (int i = 0; i < argc; i++) {
 		const char *p = argv[i];
-		bool negated = *p == '!';
+		bool negated;
+
+		negated = *p == '!';
 
 		p += negated;
 		if (!match_pattern(p, strlen(p), host, false))
 			continue;
+
 		if (negated)
 			return false;
+
 		any = true;
 	}
 
@@ -352,6 +368,7 @@ static int set_string(char **field, const char *s)
 {
 	if (*field)
 		return 0;
+
 	*field = strdup(s);
 
 	return *field ? 0 : -ENOMEM;
@@ -365,19 +382,25 @@ static int set_files(struct config *c, const struct where *w,
 
 	if (argc > CONFIG_FILES_MAX)
 		return fail(c, w, "at most %d files", CONFIG_FILES_MAX);
+
 	for (int i = 0; i < argc; i++) {
 		if (!strcmp(argv[i], "none") && !none)
 			return fail(c, w, "none must stand alone");
 	}
+
 	if (!active || f->set)
 		return 0;
+
 	f->set = true;
+
 	if (none)
 		return 0;
+
 	for (int i = 0; i < argc; i++) {
 		f->path[i] = strdup(argv[i]);
 		if (!f->path[i])
 			return -ENOMEM;
+
 		f->n++;
 	}
 
@@ -414,12 +437,15 @@ static int add_item(struct config *c, const struct where *w,
 		if (!strcmp(l->item[i], s))
 			return 0;
 	}
+
 	if (l->n == CONFIG_LIST_MAX)
 		return fail(c, w, "at most %d %s values", CONFIG_LIST_MAX,
 			    name);
+
 	l->item[l->n] = strdup(s);
 	if (!l->item[l->n])
 		return -ENOMEM;
+
 	l->n++;
 
 	return 0;
@@ -432,6 +458,7 @@ static int send_env(struct config *c, const struct where *w, char **argv,
 
 	if (!argc)
 		return fail(c, w, "SendEnv needs a pattern");
+
 	for (int i = 0; !err && i < argc; i++) {
 		if (strspn(argv[i], ENV_PATTERN_CHARS) != strlen(argv[i]))
 			err = fail(c, w, "SendEnv: %s is not a variable's name "
@@ -469,23 +496,28 @@ static int line(struct config *c, const struct where *w, char *s,
 
 	if (!raw)
 		return -ENOMEM;
+
 	/* "Keyword=value" and "Keyword = value": the = is a blank. */
 	kw = s + strspn(s, " \t");
 	kw += strcspn(kw, " \t=");
 	kw += strspn(kw, " \t");
 	if (*kw == '=')
 		*kw = ' ';
+
 	err = split(c, w, s, argv, &argc);
 	if (err || !argc)
 		goto out;
+
 	k = find_keyword(argv[0]);
 	if (k < 0) {
 		err = fail(c, w, "unknown keyword %s", argv[0]);
 		goto out;
 	}
+
 	kw = argv[0];
 	arg = argv + 1;
 	argc--;
+
 	switch (keywords[k].kind) {
 	case K_HOST:
 		if (!host)
@@ -504,9 +536,11 @@ static int line(struct config *c, const struct where *w, char *s,
 		break;
 	case K_USER:
 		err = one_arg(c, w, kw, argc);
+
 		/* One from -o is checked as the command line's is. */
 		if (!err && *active && !c->user)
 			c->user_from_option = !host;
+
 		if (!err && *active)
 			err = set_string(&c->user, arg[0]);
 		break;
@@ -515,6 +549,7 @@ static int line(struct config *c, const struct where *w, char *s,
 		if (!err)
 			err = get_number(c, w, "Port", arg[0], 1,
 					 CONFIG_PORT_MAX, &v);
+
 		if (!err && *active && !c->port)
 			c->port = v;
 		break;
@@ -523,11 +558,15 @@ static int line(struct config *c, const struct where *w, char *s,
 			err = fail(c, w, "ProxyCommand needs a command");
 			break;
 		}
+
 		if (!*active || c->proxy_command_set)
 			break;
+
 		c->proxy_command_set = true;
+
 		if (argc == 1 && !strcmp(arg[0], "none"))
 			break;
+
 		err = set_string(&c->proxy_command, rest(raw));
 		break;
 	case K_CONNECT_TIMEOUT:
@@ -535,6 +574,7 @@ static int line(struct config *c, const struct where *w, char *s,
 		if (!err && strcasecmp(arg[0], "none"))
 			err = get_number(c, w, "ConnectTimeout", arg[0], 0,
 					 CONFIG_TIMEOUT_MAX, &v);
+
 		if (!err && *active && c->connect_timeout < 0)
 			c->connect_timeout = v;
 		break;
@@ -544,6 +584,7 @@ static int line(struct config *c, const struct where *w, char *s,
 			err = fail(c, w, "%s needs a file", kw);
 			break;
 		}
+
 		err = set_files(c, w, keywords[k].kind == K_USER_KNOWN_HOSTS ?
 				&c->user_known_hosts : &c->global_known_hosts,
 				arg, argc, *active);
@@ -554,6 +595,7 @@ static int line(struct config *c, const struct where *w, char *s,
 		err = one_arg(c, w, kw, argc);
 		if (!err)
 			err = strict_mode(c, w, arg[0], &mode);
+
 		if (!err && *active && !c->strict)
 			c->strict = mode;
 		break;
@@ -564,6 +606,7 @@ static int line(struct config *c, const struct where *w, char *s,
 		err = one_arg(c, w, kw, argc);
 		if (!err)
 			err = yes_no(c, w, kw, arg[0], &yes);
+
 		if (!err && *active && c->hash_known_hosts < 0)
 			c->hash_known_hosts = yes;
 		break;
@@ -576,8 +619,10 @@ static int line(struct config *c, const struct where *w, char *s,
 			err = fail(c, w, "UpdateHostKeys ask: macSSH does not "
 				   "ask, but takes keys the server proves it "
 				   "has: yes or no");
+
 		if (!err)
 			err = yes_no(c, w, kw, arg[0], &yes);
+
 		if (!err && *active && c->update_host_keys < 0)
 			c->update_host_keys = yes;
 		break;
@@ -589,8 +634,10 @@ static int line(struct config *c, const struct where *w, char *s,
 		while (!err && i < ARRAY_SIZE(log_levels) &&
 		       strcasecmp(arg[0], log_levels[i].name))
 			i++;
+
 		if (!err && i == ARRAY_SIZE(log_levels))
 			err = fail(c, w, "unknown LogLevel %s", arg[0]);
+
 		if (!err && *active && c->log_level < 0)
 			c->log_level = log_levels[i].level;
 		break;
@@ -604,7 +651,9 @@ static int line(struct config *c, const struct where *w, char *s,
 		err = one_arg(c, w, kw, argc);
 		if (err || !*active || c->identity_agent_set)
 			break;
+
 		c->identity_agent_set = true;
+
 		if (strcmp(arg[0], "none"))
 			err = set_string(&c->identity_agent, arg[0]);
 		break;
@@ -618,9 +667,11 @@ static int line(struct config *c, const struct where *w, char *s,
 		while (!err && i < ARRAY_SIZE(tty_modes) &&
 		       strcasecmp(arg[0], tty_modes[i].name))
 			i++;
+
 		if (!err && i == ARRAY_SIZE(tty_modes))
 			err = fail(c, w, "RequestTTY: %s is not auto, yes, no "
 				   "or force", arg[0]);
+
 		if (!err && *active && !c->request_tty)
 			c->request_tty = tty_modes[i].mode;
 		break;
@@ -634,6 +685,7 @@ static int line(struct config *c, const struct where *w, char *s,
 		if (!err)
 			err = get_number(c, w, kw, arg[0], 0,
 					 CONFIG_TIMEOUT_MAX, &v);
+
 		if (!err && *active && *field < 0)
 			*field = v;
 		break;
@@ -645,6 +697,7 @@ static int line(struct config *c, const struct where *w, char *s,
 			   "choice to make", keywords[k].name);
 		break;
 	}
+
 out:
 	free(raw);
 
@@ -660,9 +713,11 @@ int config_option(struct config *c, const char *opt)
 
 	if (strlen(opt) > CONFIG_LINE_MAX)
 		return fail(c, &w, "option too long");
+
 	s = strdup(opt);
 	if (!s)
 		return -ENOMEM;
+
 	trim(s);
 	err = line(c, &w, s, NULL, &active);
 	free(s);
@@ -681,13 +736,18 @@ int config_parse(struct config *c, const char *text, size_t len,
 
 	if (memchr(text, '\0', len))
 		return fail(c, &w, "a NUL byte in the file");
+
 	while (!err && off < len) {
 		const char *nl = memchr(text + off, '\n', len - off);
-		size_t n = nl ? (size_t)(nl - text) - off : len - off;
+		size_t n;
+
+		n = nl ? (size_t)(nl - text) - off : len - off;
 
 		w.line++;
+
 		if (n > CONFIG_LINE_MAX)
 			return fail(c, &w, "line too long");
+
 		memcpy(buf, text + off, n);
 		buf[n] = '\0';
 		trim(buf);
@@ -704,48 +764,59 @@ int config_read(struct config *c, const char *path, const char *host,
 	struct where w = { .file = path };
 	struct stat st;
 	ssize_t n = 0;
-	char *text;
 	int err, fd;
+	char *text;
 
 	/* Read nothing, as with -F none. */
 	if (!strcmp(path, "/dev/null"))
 		return 0;
+
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0 && errno == ENOENT && !required)
 		return 0;
+
 	if (fd < 0)
 		return fail(c, &w, "cannot open: %s", strerror(errno));
+
 	if (fstat(fd, &st)) {
 		err = fail(c, &w, "%s", strerror(errno));
 		goto out;
 	}
+
 	/* It can name a command to run: no one else may change it. */
 	if (!S_ISREG(st.st_mode) || (st.st_uid && st.st_uid != getuid()) ||
 	    st.st_mode & WRITABLE_BY_OTHERS) {
 		err = fail(c, &w, "bad owner or permissions");
 		goto out;
 	}
+
 	if (st.st_size > CONFIG_SIZE_MAX) {
 		err = fail(c, &w, "larger than %d bytes", CONFIG_SIZE_MAX);
 		goto out;
 	}
+
 	text = malloc(st.st_size + 1);
 	if (!text) {
 		err = -ENOMEM;
 		goto out;
 	}
+
 	while (n < st.st_size) {
 		ssize_t r = read(fd, text + n, st.st_size - n);
 
 		if (r <= 0)
 			break;
+
 		n += r;
 	}
+
 	if (n < st.st_size)
 		err = fail(c, &w, "cannot read");
 	else
 		err = config_parse(c, text, n, path, host);
+
 	free(text);
+
 out:
 	close(fd);
 
@@ -762,6 +833,7 @@ static const char *token(const struct tokens *t, char k)
 {
 	if (!strchr(t->allowed, k))
 		return NULL;
+
 	switch (k) {
 	case 'h':
 		return t->h;
@@ -785,6 +857,7 @@ static int expand(struct config *c, const char *what, char **s,
 
 	if (!out)
 		return -ENOMEM;
+
 	for (const char *p = *s; *p; p++) {
 		const char *add = p;
 		size_t n = 1;
@@ -797,9 +870,11 @@ static int expand(struct config *c, const char *what, char **s,
 					    "%s: unknown token %%%.1s", what,
 					    p + 1);
 			}
+
 			n = strlen(add);
 			p++;
 		}
+
 		if (len + n + 1 > cap) {
 			char *more;
 
@@ -810,11 +885,14 @@ static int expand(struct config *c, const char *what, char **s,
 				free(out);
 				return -ENOMEM;
 			}
+
 			out = more;
 		}
+
 		memcpy(out + len, add, n);
 		len += n;
 	}
+
 	out[len] = '\0';
 	free(*s);
 	*s = out;
@@ -829,11 +907,14 @@ static int tilde(struct config *c, char **path, const char *home)
 
 	if (p[0] != '~')
 		return 0;
+
 	if (p[1] && p[1] != '/')
 		return fail(c, &(struct where){ 0 }, "%s: ~user is not taken",
 			    p);
+
 	if (asprintf(&out, "%s%s", home, p + 1) < 0)
 		return -ENOMEM;
+
 	free(p);
 	*path = out;
 
@@ -845,11 +926,14 @@ static int default_files(struct config_files *f, const char *const *paths,
 {
 	if (f->set)
 		return 0;
+
 	f->set = true;
+
 	for (size_t i = 0; i < n; i++) {
 		f->path[i] = strdup(paths[i]);
 		if (!f->path[i])
 			return -ENOMEM;
+
 		f->n++;
 	}
 
@@ -867,6 +951,7 @@ static bool shell_safe(const char *s, const char *also)
 	if (!s[0] || s[0] == '-' || strpbrk(s, "'`\"$\\;&<>|(){}") ||
 	    strpbrk(s, also))
 		return false;
+
 	for (; *s; s++) {
 		if ((unsigned char)*s <= ' ' || *s == ASCII_DEL)
 			return false;
@@ -879,76 +964,99 @@ int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login)
 {
 	struct tokens t = { .h = host, .n = host, .allowed = "h" };
-	struct where w = { 0 };
 	char port[CONFIG_PORT_SIZE];
+	struct where w = { 0 };
 	int err;
 
 	if (!shell_safe(host, ","))
 		return fail(c, &w, "%s: not a host name macSSH takes", host);
+
 	if (user && !shell_safe(user, ""))
 		return fail(c, &w, "%s: not a user name macSSH takes", user);
+
 	if (!user && c->user_from_option && !shell_safe(c->user, ""))
 		return fail(c, &w, "%s: not a user name macSSH takes", c->user);
+
 	if (user) {
 		free(c->user);
 		c->user = strdup(user);
 		if (!c->user)
 			return -ENOMEM;
 	}
+
 	if (!c->port)
 		c->port = CONFIG_DEFAULT_PORT;
+
 	/* Only a HostName given is expanded: a host may hold a %. */
 	if (c->host_name)
 		err = expand(c, "HostName", &c->host_name, &t);
 	else
 		err = set_string(&c->host_name, host);
+
 	if (!err)
 		err = set_string(&c->user, login);
+
 	if (!err && c->proxy_command) {
 		snprintf(port, sizeof(port), "%u", c->port);
 		t = (struct tokens){ .h = c->host_name, .n = host, .p = port,
 				     .r = c->user, .allowed = "hnpr" };
 		err = expand(c, "ProxyCommand", &c->proxy_command, &t);
 	}
+
 	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
 	if (c->update_host_keys < 0)
 		c->update_host_keys = !c->user_known_hosts.set ||
 				      (c->user_known_hosts.n == 1 &&
 				       !strcmp(c->user_known_hosts.path[0],
 					       user_files[0]));
+
 	if (!err)
 		err = default_files(&c->user_known_hosts, user_files,
 				    ARRAY_SIZE(user_files));
+
 	if (!err)
 		err = default_files(&c->global_known_hosts, global_files,
 				    ARRAY_SIZE(global_files));
+
 	for (size_t i = 0; !err && i < c->user_known_hosts.n; i++)
 		err = tilde(c, &c->user_known_hosts.path[i], home);
+
 	for (size_t i = 0; !err && i < c->global_known_hosts.n; i++)
 		err = tilde(c, &c->global_known_hosts.path[i], home);
+
 	if (!c->strict)
 		c->strict = CONFIG_STRICT_ASK;
+
 	if (c->connect_timeout < 0)
 		c->connect_timeout = 0;
+
 	if (c->hash_known_hosts < 0)
 		c->hash_known_hosts = 0;
+
 	if (c->log_level < 0)
 		c->log_level = LOG_INFO;
+
 	if (!err && !c->identities.n)
 		err = add_item(c, &w, &c->identities, "IdentityFile",
 			       CONFIG_DEFAULT_IDENTITY);
+
 	for (size_t i = 0; !err && i < c->identities.n; i++)
 		err = tilde(c, &c->identities.item[i], home);
+
 	if (!err && !c->identity_agent_set) {
 		c->identity_agent_set = true;
 		err = set_string(&c->identity_agent, CONFIG_AGENT_FROM_ENV);
 	}
+
 	if (!err && c->identity_agent)
 		err = tilde(c, &c->identity_agent, home);
+
 	if (!c->request_tty)
 		c->request_tty = CONFIG_TTY_AUTO;
+
 	if (c->alive_interval < 0)
 		c->alive_interval = 0;
+
 	if (c->alive_count_max < 0)
 		c->alive_count_max = CONFIG_ALIVE_COUNT_DEFAULT;
 

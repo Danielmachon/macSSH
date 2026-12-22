@@ -74,11 +74,13 @@ static void show_list(const struct conn *c, enum kex_list l,
 
 	if (!server_kexinit(c, &ki))
 		return;
+
 	n = ki.list_len[l];
 	if (!n) {
 		log_err("%s offers no %s", c->name, what);
 		return;
 	}
+
 	log_err("%s offers %s: %.*s%s", c->name, what,
 		(int)(n < EXPLAIN_LIST_MAX ? n : EXPLAIN_LIST_MAX),
 		(const char *)ki.list[l], n > EXPLAIN_LIST_MAX ? "..." : "");
@@ -98,13 +100,14 @@ static bool offers(const struct conn *c, enum kex_list l, const char *name)
  */
 static bool known_pq(const struct conn *c, struct kh_place *at)
 {
+	uint8_t none[CRYPTO_SIG_PUB_LEN] = { 0 };
 	const struct config_files *lists[] = {
 		&c->cfg->user_known_hosts, &c->cfg->global_known_hosts,
 	};
-	uint8_t none[CRYPTO_SIG_PUB_LEN] = { 0 };
 	struct kh_result r;
 
 	kh_result_init(&r);
+
 	for (size_t i = 0; i < ARRAY_SIZE(lists); i++) {
 		for (size_t j = 0; j < lists[i]->n; j++) {
 			const char *path = lists[i]->path[j];
@@ -114,6 +117,7 @@ static bool known_pq(const struct conn *c, struct kh_place *at)
 				log_debug("cannot read %s", path);
 		}
 	}
+
 	*at = r.at;
 
 	return r.status != KH_NEW;
@@ -130,6 +134,7 @@ static void say_lacks(const struct conn *c, enum kex_refusal why)
 			"needs %s, which OpenSSH has from 9.9", c->name,
 			KEX_METHOD);
 		show_list(c, KEX_LIST_KEX, "key exchange");
+
 		if (offers(c, KEX_LIST_KEX, SNTRUP_OPENSSH) ||
 		    offers(c, KEX_LIST_KEX, SNTRUP))
 			log_err("its post-quantum method, %s, is OpenSSH 8.5 "
@@ -170,6 +175,7 @@ static void say_lacks(const struct conn *c, enum kex_refusal why)
 	default:
 		return;
 	}
+
 	if (known_pq(c, &at))
 		log_err("%s has a post-quantum host key in %s:%lu: the server "
 			"no longer offers what it did, or someone between is "
@@ -210,6 +216,7 @@ static void say_disconnect(const struct conn *c)
 		reason_name(c->disconnect_code), c->disconnect_code,
 		c->disconnect_text[0] ? ": \"" : "", c->disconnect_text,
 		c->disconnect_text[0] ? "\"" : "");
+
 	if (!c->disconnect_keyed)
 		log_err("(what the server said is not authenticated: it came "
 			"before the keys)");
@@ -220,10 +227,12 @@ void conn_explain(const struct conn *c, int err)
 	/* conn_open() said why it could not name the host. */
 	if (!c->name[0] || said_by_kex(c))
 		return;
+
 	if (c->disconnected) {
 		say_disconnect(c);
 		return;
 	}
+
 	if (c->alive_lost) {
 		log_err("%s did not answer for %lld s: the connection is taken "
 			"as lost (ServerAliveInterval %d, ServerAliveCountMax "
@@ -233,6 +242,7 @@ void conn_explain(const struct conn *c, int err)
 			c->cfg->alive_count_max);
 		return;
 	}
+
 	switch (err) {
 	case -ETIMEDOUT:
 		log_err("%s: no answer within %d s (ConnectTimeout)", c->name,
@@ -269,12 +279,13 @@ void conn_explain(const struct conn *c, int err)
 
 void conn_verdict(const struct conn *c)
 {
-	const struct kex_algs *a = &c->k.algs;
 	char fp[HOSTKEY_FP_SIZE], where[VERDICT_PART_MAX];
+	const struct kex_algs *a = &c->k.algs;
 	char ciphers[VERDICT_PART_MAX];
 
 	if (hostkey_fingerprint(c->host_pub, fp))
 		fp[0] = '\0';
+
 	switch (c->key) {
 	case CONN_KEY_KNOWN:
 		snprintf(where, sizeof(where), "known, %s:%lu", c->kh.at.file,
@@ -291,6 +302,7 @@ void conn_verdict(const struct conn *c)
 		snprintf(where, sizeof(where), "not in known_hosts");
 		break;
 	}
+
 	if (a->cipher_c2s == a->cipher_s2c)
 		snprintf(ciphers, sizeof(ciphers), "%s",
 			 cipher_name(a->cipher_c2s));
@@ -298,6 +310,7 @@ void conn_verdict(const struct conn *c)
 		snprintf(ciphers, sizeof(ciphers), "%s out, %s in",
 			 cipher_name(a->cipher_c2s),
 			 cipher_name(a->cipher_s2c));
+
 	log_info("%s: post-quantum: %s, host key %s %s (%s), %s, strict key "
 		 "exchange", c->name, KEX_METHOD, KEX_HOST_KEY_ALG, fp, where,
 		 ciphers);

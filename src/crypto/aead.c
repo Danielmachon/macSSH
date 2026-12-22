@@ -90,6 +90,7 @@ static int gcm(const uint8_t *key, const uint8_t *iv, bool enc,
 	ctx = EVP_CIPHER_CTX_new();
 	if (!ctx)
 		return -ENOMEM;
+
 	if (EVP_CipherInit_ex2(ctx, cipher, key, iv, enc, NULL) != 1 ||
 	    (aad_len &&
 	     EVP_CipherUpdate(ctx, NULL, &len, aad, aad_len) != 1) ||
@@ -105,14 +106,17 @@ static int gcm(const uint8_t *key, const uint8_t *iv, bool enc,
 		if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, TAG_LEN,
 					tag) != 1)
 			goto out;
+
 		if (EVP_CipherFinal_ex(ctx, out + n, &len) == 1)
 			err = 0;
 		else
 			err = -EBADMSG;
 	}
+
 out:
 	if (err)
 		OPENSSL_cleanse(out, n);
+
 	EVP_CIPHER_CTX_free(ctx);
 
 	return err;
@@ -162,9 +166,11 @@ static int chacha_xor(EVP_CIPHER_CTX *ctx, uint32_t seq, uint8_t counter,
 
 	if (n > INT_MAX)
 		return -EINVAL;
+
 	err = chacha_set(ctx, seq, counter);
 	if (err || !n)
 		return err;
+
 	if (EVP_CipherUpdate(ctx, out, &len, in, n) != 1 || (size_t)len != n)
 		return -EIO;
 
@@ -183,11 +189,14 @@ static int chacha_tag(struct crypto_aead *a, uint32_t seq,
 	err = chacha_xor(a->main, seq, 0, zero, sizeof(zero), key);
 	if (err)
 		goto out;
+
 	err = -EIO;
+
 	if (EVP_MAC_init(a->mac, key, sizeof(key), NULL) == 1 &&
 	    EVP_MAC_update(a->mac, in, n) == 1 &&
 	    EVP_MAC_final(a->mac, tag, &len, TAG_LEN) == 1 && len == TAG_LEN)
 		err = 0;
+
 out:
 	OPENSSL_cleanse(key, sizeof(key));
 
@@ -215,6 +224,7 @@ int crypto_aead_new(struct crypto_aead **ap, enum crypto_aead_alg alg,
 	struct crypto_aead *a;
 
 	*ap = NULL;
+
 	if (!crypto_aead_key_len(alg) || key_len != crypto_aead_key_len(alg) ||
 	    iv_len != crypto_aead_iv_len(alg))
 		return -EINVAL;
@@ -222,6 +232,7 @@ int crypto_aead_new(struct crypto_aead **ap, enum crypto_aead_alg alg,
 	a = calloc(1, sizeof(*a));
 	if (!a)
 		return -ENOMEM;
+
 	a->alg = alg;
 
 	if (alg == CRYPTO_AES256_GCM) {
@@ -246,6 +257,7 @@ void crypto_aead_free(struct crypto_aead *a)
 {
 	if (!a)
 		return;
+
 	EVP_CIPHER_CTX_free(a->main);
 	EVP_CIPHER_CTX_free(a->header);
 	EVP_MAC_CTX_free(a->mac);
@@ -273,6 +285,7 @@ int crypto_aead_length(struct crypto_aead *a, uint32_t seq,
 		if (err)
 			return err;
 	}
+
 	*len = buf_load_u32(p);
 
 	return 0;
@@ -301,6 +314,7 @@ int crypto_aead_seal(struct crypto_aead *a, uint32_t seq,
 		if (!err)
 			err = chacha_xor(a->main, seq, 1, in + LENGTH_LEN,
 					 n - LENGTH_LEN, out + LENGTH_LEN);
+
 		if (!err)
 			err = chacha_tag(a, seq, out, n, out + n);
 	}
@@ -321,6 +335,7 @@ int crypto_aead_open(struct crypto_aead *a, uint32_t seq,
 
 	if (in_len < LENGTH_LEN + TAG_LEN || out_len != in_len - TAG_LEN)
 		return -EINVAL;
+
 	n = out_len;
 
 	/* Copied first, since @out may be @in. */
@@ -346,9 +361,11 @@ int crypto_aead_open(struct crypto_aead *a, uint32_t seq,
 			if (!ok)
 				err = -EBADMSG;
 		}
+
 		if (!err)
 			err = chacha_xor(a->header, seq, 0, in, LENGTH_LEN,
 					 out);
+
 		if (!err)
 			err = chacha_xor(a->main, seq, 1, in + LENGTH_LEN,
 					 n - LENGTH_LEN, out + LENGTH_LEN);

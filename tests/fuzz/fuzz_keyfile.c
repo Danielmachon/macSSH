@@ -29,16 +29,21 @@ static void check(const char *text, size_t len)
 {
 	const uint8_t *p;
 	struct keyfile k;
-	int err = keyfile_parse(text, len, &k);
+	int err;
 
+	err = keyfile_parse(text, len, &k);
 	assert(err == 0 || err == -EBADMSG || err == -ENOKEY ||
 	       err == -EKEYREJECTED || err == -ENOMEM);
+
 	if (err) {
 		p = (const uint8_t *)&k;
+
 		for (size_t i = 0; i < sizeof(k); i++)
 			assert(!p[i]);
+
 		return;
 	}
+
 	assert(memchr(k.comment, '\0', sizeof(k.comment)));
 	keyfile_wipe(&k);
 }
@@ -46,8 +51,8 @@ static void check(const char *text, size_t len)
 static void armoured(const uint8_t *blob, size_t n)
 {
 	size_t len = strlen(BEGIN) + BASE64_SIZE(n) + 1 + strlen(END);
-	char *text = malloc(len);
 	size_t off = strlen(BEGIN);
+	char *text = malloc(len);
 
 	assert(text);
 	memcpy(text, BEGIN, off);
@@ -70,16 +75,20 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		assert(crypto_init() == 0);
 		started = true;
 	}
+
 	if (!size)
 		return 0;
+
 	/* A copy of the exact size, so that ASan sees any overread. */
 	copy = malloc(size - 1 ? size - 1 : 1);
 	assert(copy);
 	memcpy(copy, data + 1, size - 1);
+
 	if (data[0] & 1)
 		armoured((const uint8_t *)copy, size - 1);
 	else
 		check(copy, size - 1);
+
 	free(copy);
 
 	return 0;

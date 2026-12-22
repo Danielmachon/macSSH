@@ -55,20 +55,22 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-	static bool ready;
 	struct hostkeys h = { 0 };
 	struct conn c = { 0 };
+	static bool ready;
 	uint8_t *reply;
-	size_t n;
 	struct rd r;
+	size_t n;
 	FILE *f;
 
 	if (!ready) {
 		setup();
 		ready = true;
 	}
+
 	if (!size)
 		return 0;
+
 	n = data[0] < size - 1 ? data[0] : size - 1;
 	f = fopen(known, "w");
 	assert(f && fprintf(f, "%s\n", line) > 0);
@@ -90,6 +92,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		assert(hostkeys_proved(&h, &c, reply, size - n) == 0);
 		free(reply);
 	}
+
 	packet_free(&c.p);
 
 	return 0;

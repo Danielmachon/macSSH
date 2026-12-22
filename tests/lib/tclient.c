@@ -21,6 +21,7 @@ static int host_key_cb(void *arg, const uint8_t *pub, size_t len)
 	struct tclient *c = arg;
 
 	c->host_key_calls++;
+
 	if (len == sizeof(c->host_pub))
 		memcpy(c->host_pub, pub, len);
 
@@ -38,10 +39,13 @@ int tclient_start(struct tclient *c, const char *command, bool kex)
 	err = version_put(&c->v, &c->p.out);
 	if (!err && kex)
 		err = kex_start(&c->k);
+
 	if (!err)
 		err = transport_command_new(&c->t, command);
+
 	if (!err)
 		err = transport_connect(c->t);
+
 	if (!err && transport_state(c->t) != TRANSPORT_OPEN)
 		err = -ENOTCONN;
 
@@ -71,9 +75,11 @@ static int write_out(struct tclient *c)
 	packet_out(&c->p, &data, &len);
 	if (!len)
 		return 0;
+
 	n = transport_write(c->t, data, len);
 	if (n == -EAGAIN)
 		return 0;
+
 	if (n < 0)
 		return n;
 
@@ -83,23 +89,28 @@ static int write_out(struct tclient *c)
 /* Feed what the transport has: -EAGAIN if nothing, -ECONNRESET at end. */
 static int read_in(struct tclient *c)
 {
+	size_t len, used = 0;
 	uint8_t data[16384];
-	size_t len = sizeof(data), used = 0;
 	ssize_t n;
 	int err;
 
+	len = sizeof(data);
 	if (c->v.done && len > packet_room(&c->p))
 		len = packet_room(&c->p);
+
 	n = transport_read(c->t, data, len);
 	if (n == 0)
 		return -ECONNRESET;
+
 	if (n < 0)
 		return n;
+
 	if (!c->v.done) {
 		err = version_feed(&c->v, data, n, &used);
 		if (err != -EAGAIN && err)
 			return err;
 	}
+
 	if (used < (size_t)n)
 		return packet_feed(&c->p, data + used, n - used);
 
@@ -124,28 +135,37 @@ static int run(struct tclient *c, const uint8_t **payload, size_t *len,
 			err = kex_recv(&c->k, pl, pl_len);
 			if (err == KEX_PASS && !payload)
 				return -EPROTO;
+
 			if (err == KEX_PASS) {
 				*payload = pl;
 				*len = pl_len;
 				return write_out(c);
 			}
+
 			if (err)
 				return err;
 		}
+
 		if (c->v.done && err != -EAGAIN)
 			return err;
+
 		if (!payload && c->k.done >= n)
 			return write_out(c);
+
 		err = write_out(c);
 		if (err)
 			return err;
+
 		err = read_in(c);
 		if (!err)
 			continue;
+
 		if (err != -EAGAIN)
 			return err;
+
 		if (now_ms() >= deadline)
 			return -ETIMEDOUT;
+
 		packet_out(&c->p, &data, &out_len);
 		err = transport_wait(c->t, out_len, NULL, 0,
 				     deadline - now_ms());

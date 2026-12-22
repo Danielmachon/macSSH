@@ -36,7 +36,9 @@ void tty_restore(void)
 {
 	if (saved_tio_fd >= 0)
 		tcsetattr(saved_tio_fd, TCSADRAIN, &saved_tio);
+
 	saved_tio_fd = -1;
+
 	for (int i = 0; i < TTY_STD_FDS; i++) {
 		int fd = nonblocked[i], flags;
 
@@ -61,6 +63,7 @@ static void on_winch(int sig)
 	/* A full pipe has a wake-up waiting already. */
 	if (write(winch_pipe[PIPE_WRITE], "", 1) < 0)
 		errno = saved;
+
 	errno = saved;
 }
 
@@ -71,6 +74,7 @@ void tty_enter_raw(int fd)
 
 	if (tcgetattr(fd, &saved_tio))
 		return;
+
 	t = saved_tio;
 	t.c_iflag |= IGNPAR;
 	t.c_iflag &= ~(ISTRIP | INLCR | IGNCR | ICRNL | IXON | IXANY | IXOFF);
@@ -78,6 +82,7 @@ void tty_enter_raw(int fd)
 	t.c_oflag &= ~OPOST;
 	t.c_cc[VMIN] = 1;
 	t.c_cc[VTIME] = 0;
+
 	if (!tcsetattr(fd, TCSADRAIN, &t))
 		saved_tio_fd = fd;
 }
@@ -97,6 +102,7 @@ static int make_pipe(int fds[PIPE_ENDS])
 {
 	if (pipe(fds))
 		return -errno;
+
 	for (int i = 0; i < PIPE_ENDS; i++) {
 		if (fcntl(fds[i], F_SETFL, O_NONBLOCK) ||
 		    fcntl(fds[i], F_SETFD, FD_CLOEXEC))
@@ -118,13 +124,17 @@ static int nonblock(int fd, int slot)
 
 	if (isatty(fd))
 		return 0;
+
 	flags = fcntl(fd, F_GETFL);
 	if (flags < 0)
 		return -errno;
+
 	if (flags & O_NONBLOCK)
 		return 0;
+
 	if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
 		return -errno;
+
 	nonblocked[slot] = fd;
 
 	return 0;
@@ -135,8 +145,10 @@ static void catch_fatal(void)
 	struct sigaction sa = { .sa_handler = on_fatal };
 
 	sigemptyset(&sa.sa_mask);
+
 	for (size_t i = 0; i < ARRAY_SIZE(fatal); i++) {
 		sigaction(fatal[i], NULL, &fatal_saved[i]);
+
 		/* As OpenSSH: one our caller ignores stays ignored. */
 		if (fatal_saved[i].sa_handler != SIG_IGN)
 			sigaction(fatal[i], &sa, NULL);
@@ -158,6 +170,7 @@ int tty_start(const int fds[TTY_STD_FDS])
 	err = make_pipe(winch_pipe);
 	for (int i = 0; !err && i < TTY_STD_FDS; i++)
 		err = nonblock(fds[i], i);
+
 	if (!err)
 		signal(SIGWINCH, on_winch);
 
@@ -182,6 +195,7 @@ void tty_end(void)
 	signal(SIGWINCH, SIG_DFL);
 	tty_restore();
 	uncatch_fatal();
+
 	for (int i = 0; i < PIPE_ENDS; i++) {
 		close(winch_pipe[i]);
 		winch_pipe[i] = -1;

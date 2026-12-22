@@ -35,6 +35,7 @@ int hostkey_fingerprint(const uint8_t pub[CRYPTO_SIG_PUB_LEN],
 		err = base64_encode(fp + n, HOSTKEY_FP_SIZE - n, d, sizeof(d),
 				    false);
 	}
+
 	if (err)
 		fp[0] = '\0';
 
@@ -63,8 +64,10 @@ int hostkey_from_base64(const char *s, size_t len,
 	err = base64_decode(blob, sizeof(blob), &n, s, len);
 	if (err == -EMSGSIZE)
 		err = -EBADMSG;
+
 	if (!err)
 		err = kex_parse_blob(blob, n, CRYPTO_SIG_PUB_LEN, &p);
+
 	if (!err)
 		memcpy(pub, p, CRYPTO_SIG_PUB_LEN);
 

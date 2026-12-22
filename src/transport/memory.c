@@ -50,8 +50,11 @@ static int mem_connect(struct transport *t)
 static ssize_t mem_read(struct transport *t, void *buf, size_t len)
 {
 	struct mem_end *e = to_end(t);
-	struct mem_pipe *p = &e->s->pipe[!e->side];
-	size_t cap = e->s->capacity, n, first;
+	size_t cap, n, first;
+	struct mem_pipe *p;
+
+	p = &e->s->pipe[!e->side];
+	cap = e->s->capacity;
 
 	if (!p->len)
 		return p->writer_closed ? 0 : -EAGAIN;
@@ -69,11 +72,15 @@ static ssize_t mem_read(struct transport *t, void *buf, size_t len)
 static ssize_t mem_write(struct transport *t, const void *buf, size_t len)
 {
 	struct mem_end *e = to_end(t);
-	struct mem_pipe *p = &e->s->pipe[e->side];
-	size_t cap = e->s->capacity, n, at, first;
+	size_t cap, n, at, first;
+	struct mem_pipe *p;
+
+	p = &e->s->pipe[e->side];
+	cap = e->s->capacity;
 
 	if (p->reader_closed)
 		return -EPIPE;
+
 	if (p->len == cap)
 		return -EAGAIN;
 
@@ -98,7 +105,9 @@ static int mem_pollfds(struct transport *t, bool want_write,
 static int mem_timeout(const struct transport *t)
 {
 	const struct mem_end *e = to_end(t);
-	const struct mem_pipe *p = &e->s->pipe[!e->side];
+	const struct mem_pipe *p;
+
+	p = &e->s->pipe[!e->side];
 
 	return p->len || p->writer_closed ? 0 : -1;
 }
@@ -124,6 +133,7 @@ static void mem_close(struct transport *t)
 	s->pipe[e->side].writer_closed = true;
 	s->pipe[!e->side].reader_closed = true;
 	free(e);
+
 	if (!--s->refs)
 		mem_free(s);
 }
@@ -144,6 +154,7 @@ static struct mem_end *mem_end_new(struct mem_shared *s, int side)
 
 	if (!e)
 		return NULL;
+
 	e->t.ops = &mem_ops;
 	e->t.state = TRANSPORT_NEW;
 	snprintf(e->t.desc, sizeof(e->t.desc), "memory end %d", side);
@@ -157,19 +168,21 @@ static struct mem_end *mem_end_new(struct mem_shared *s, int side)
 int transport_memory_pair(struct transport **a, struct transport **b,
 			  const struct transport_memory_opts *opts)
 {
-	struct mem_shared *s;
 	struct mem_end *ea = NULL, *eb = NULL;
+	struct mem_shared *s;
 
 	*a = NULL;
 	*b = NULL;
 	s = calloc(1, sizeof(*s));
 	if (!s)
 		return -ENOMEM;
+
 	if (opts) {
 		s->capacity = opts->capacity;
 		s->max_read = opts->max_read;
 		s->max_write = opts->max_write;
 	}
+
 	if (!s->capacity)
 		s->capacity = DEFAULT_CAPACITY;
 
@@ -177,9 +190,11 @@ int transport_memory_pair(struct transport **a, struct transport **b,
 	s->pipe[1].buf = malloc(s->capacity);
 	if (!s->pipe[0].buf || !s->pipe[1].buf)
 		goto fail;
+
 	ea = mem_end_new(s, 0);
 	if (!ea)
 		goto fail;
+
 	eb = mem_end_new(s, 1);
 	if (!eb)
 		goto fail;
@@ -187,6 +202,7 @@ int transport_memory_pair(struct transport **a, struct transport **b,
 	*a = &ea->t;
 	*b = &eb->t;
 	return 0;
+
 fail:
 	if (ea)
 		mem_close(&ea->t);

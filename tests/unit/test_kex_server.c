@@ -46,6 +46,7 @@ static void pair_init(struct pair *pr)
 	memset(pr, 0, sizeof(*pr));
 	version_init(&pr->c.v);
 	version_init(&pr->s.v);
+
 	/* Each has the other's line, as the version exchange leaves it. */
 	snprintf(pr->c.v.peer, sizeof(pr->c.v.peer), "SSH-2.0-server_1");
 	snprintf(pr->s.v.peer, sizeof(pr->s.v.peer), "%s", pr->c.v.local);
@@ -75,6 +76,7 @@ static bool carry(struct packet *from, struct packet *to)
 	packet_out(from, &data, &len);
 	if (!len)
 		return false;
+
 	CHECK_EQ(packet_feed(to, data, len), 0);
 	CHECK_EQ(packet_out_done(from, len), 0);
 
@@ -110,14 +112,18 @@ static void fill(struct packet *p)
 
 	for (;;) {
 		room = p->out.max - p->out.len + p->out_off;
+
 		/* A packet adds at most 40 bytes to its payload here. */
 		if (room < KEX_OUT_ROOM + 41)
 			break;
+
 		n = room - KEX_OUT_ROOM - 40;
 		if (n > sizeof(ignore))
 			n = sizeof(ignore);
+
 		CHECK_EQ(packet_send(p, ignore, n), 0);
 	}
+
 	CHECK(room >= KEX_OUT_ROOM);
 }
 
@@ -136,6 +142,7 @@ static int take_filled(struct side *sd)
 		if (!kex_busy(&sd->k) && pl[0] >= SSH_MSG_KEXINIT &&
 		    pl[0] < SSH_MSG_USERAUTH_REQUEST)
 			fill(&sd->p);
+
 		err = kex_recv(&sd->k, pl, len);
 		if (err == KEX_PASS)
 			sd->passed[pl[0]]++;
@@ -150,8 +157,8 @@ static int take_filled(struct side *sd)
 static bool carry_some(struct side *from, struct side *to, int *err)
 {
 	const uint8_t *data;
-	size_t len, n;
 	bool moved = false;
+	size_t len, n;
 
 	packet_out(&from->p, &data, &len);
 	while (len && !*err) {
@@ -177,6 +184,7 @@ static int run(struct pair *pr)
 		err = take(&pr->s);
 		if (err)
 			return err;
+
 		moved |= carry(&pr->s.p, &pr->c.p);
 		err = take(&pr->c);
 		if (err)
@@ -196,8 +204,8 @@ static void send_msg(struct side *sd, uint8_t type)
 /* A message each way over the keys in use. */
 static void check_traffic(struct pair *pr)
 {
-	unsigned int c = pr->c.passed[SSH_MSG_SERVICE_ACCEPT];
 	unsigned int s = pr->s.passed[SSH_MSG_SERVICE_REQUEST];
+	unsigned int c = pr->c.passed[SSH_MSG_SERVICE_ACCEPT];
 
 	CHECK(!kex_busy(&pr->c.k) && !kex_busy(&pr->s.k));
 	send_msg(&pr->c, SSH_MSG_SERVICE_REQUEST);
@@ -214,10 +222,13 @@ TEST(exchange)
 		struct pair pr;
 
 		pair_init(&pr);
+
 		if (order != 1)
 			CHECK_EQ(kex_start(&pr.c.k), 0);
+
 		if (order != 0)
 			CHECK_EQ(kex_start(&pr.s.k), 0);
+
 		CHECK_EQ(run(&pr), 0);
 		CHECK_EQ(pr.c.k.done, 1);
 		CHECK_EQ(pr.s.k.done, 1);
@@ -226,6 +237,7 @@ TEST(exchange)
 		CHECK_EQ(pr.s.k.algs.cipher_c2s, CRYPTO_AES256_GCM);
 		CHECK_EQ(pr.s.k.algs.cipher_s2c, CRYPTO_AES256_GCM);
 		CHECK(pr.s.k.algs.ext_info);
+
 		/* Our server offers server-sig-algs alone. */
 		CHECK(pr.c.k.ext_info && pr.c.k.ext_sig_alg);
 		CHECK(!pr.c.k.ext_ping);
@@ -275,8 +287,8 @@ TEST(out_room)
 {
 	for (int server = 0; server < 2; server++) {
 		struct side *from;
-		struct pair pr;
 		bool moved = true;
+		struct pair pr;
 		int err = 0;
 
 		pair_init(&pr);
@@ -285,11 +297,13 @@ TEST(out_room)
 		from = server ? &pr.s : &pr.c;
 		fill(&from->p);
 		CHECK_EQ(kex_rekey(&from->k), 0);
+
 		while (moved && !err) {
 			moved = carry_some(&pr.c, &pr.s, &err);
 			if (!err)
 				moved |= carry_some(&pr.s, &pr.c, &err);
 		}
+
 		CHECK_EQ(err, 0);
 		CHECK_EQ(pr.c.k.done, 2);
 		CHECK_EQ(pr.s.k.done, 2);
@@ -309,11 +323,14 @@ TEST(rekey)
 	CHECK_EQ(kex_start(&pr.c.k), 0);
 	CHECK_EQ(run(&pr), 0);
 	memcpy(sid, pr.c.k.session_id, sizeof(sid));
+
 	for (unsigned int i = 0; i < 6; i++) {
 		if (i % 3 != 1)
 			CHECK_EQ(kex_rekey(&pr.c.k), 0);
+
 		if (i % 3 != 0)
 			CHECK_EQ(kex_rekey(&pr.s.k), 0);
+
 		CHECK_EQ(run(&pr), 0);
 		CHECK_EQ(pr.c.k.done, 2 + i);
 		CHECK_EQ(pr.s.k.done, 2 + i);
@@ -321,7 +338,9 @@ TEST(rekey)
 		CHECK_MEM(pr.s.k.session_id, sid, sizeof(sid));
 		check_traffic(&pr);
 	}
+
 	CHECK_EQ(pr.host_key_calls, 1);
+
 	/* EXT_INFO only once. */
 	CHECK_EQ(pr.c.passed[SSH_MSG_EXT_INFO], 0);
 	pair_free(&pr);
@@ -339,8 +358,10 @@ static void client_kexinit(struct buf *b, const char *kex, const char *c2s,
 	buf_init(b, 4096);
 	CHECK_EQ(buf_put_u8(b, SSH_MSG_KEXINIT), 0);
 	CHECK_EQ(buf_put_bytes(b, "0123456789abcdef", 16), 0);
+
 	for (int i = 0; i < KEX_LISTS; i++)
 		CHECK_EQ(buf_put_cstring(b, lists[i]), 0);
+
 	CHECK_EQ(buf_put_bool(b, follows), 0);
 	CHECK_EQ(buf_put_u32(b, 0), 0);
 }
@@ -383,16 +404,19 @@ TEST(choose)
 			       false);
 		CHECK_EQ(kex_parse_kexinit(b.data, b.len, &ki), 0);
 		CHECK_EQ(kex_choose_server(&ki, true, &algs), cases[i].why);
+
 		if (!cases[i].why) {
 			CHECK_EQ(algs.cipher_c2s, cases[i].c2s_alg);
 			CHECK_EQ(algs.cipher_s2c, cases[i].s2c_alg);
 			CHECK_EQ(algs.ext_info, cases[i].ext_info);
 		}
+
 		/* Neither marker counts after the first. */
 		if (cases[i].why == KEX_NO_STRICT) {
 			CHECK_EQ(kex_choose_server(&ki, false, &algs), KEX_OK);
 			CHECK(!algs.ext_info);
 		}
+
 		buf_free(&b);
 	}
 }
@@ -470,16 +494,16 @@ static void server_waiting(struct pair *pr)
 /* What a client may get wrong. */
 TEST(bad_client)
 {
-	static const uint8_t bad_any[] = {
-		SSH_MSG_KEX_HYBRID_REPLY, SSH_MSG_NEWKEYS, 22, 49,
+	uint8_t init[1 + 4 + CRYPTO_KEM_INIT_LEN + 1] = {
+		SSH_MSG_KEX_HYBRID_INIT, 0, 0,
+		CRYPTO_KEM_INIT_LEN >> 8, CRYPTO_KEM_INIT_LEN & 0xff,
 	};
 	static const uint8_t bad_in_kex[] = {
 		SSH_MSG_SERVICE_REQUEST, SSH_MSG_USERAUTH_REQUEST,
 		SSH_MSG_CHANNEL_DATA,
 	};
-	uint8_t init[1 + 4 + CRYPTO_KEM_INIT_LEN + 1] = {
-		SSH_MSG_KEX_HYBRID_INIT, 0, 0,
-		CRYPTO_KEM_INIT_LEN >> 8, CRYPTO_KEM_INIT_LEN & 0xff,
+	static const uint8_t bad_any[] = {
+		SSH_MSG_KEX_HYBRID_REPLY, SSH_MSG_NEWKEYS, 22, 49,
 	};
 	uint8_t msg[2] = { 0, 0 };
 	struct crypto_kem *kem;
@@ -497,6 +521,7 @@ TEST(bad_client)
 		CHECK_EQ(kex_recv(&pr.s.k, msg, 2), -EPROTO);
 		pair_free(&pr);
 	}
+
 	for (size_t i = 0; i < ARRAY_SIZE(bad_in_kex); i++) {
 		server_waiting(&pr);
 		msg[0] = bad_in_kex[i];
@@ -570,6 +595,7 @@ int main(void)
 	    crypto_sig_key_generate(&host_key, priv, sizeof(priv)) ||
 	    crypto_sig_key_public(host_key, host_pub, sizeof(host_pub)))
 		return EXIT_FAILURE;
+
 	mem_wipe(priv, sizeof(priv));
 	RUN(exchange);
 	RUN(directions);

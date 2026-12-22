@@ -29,8 +29,10 @@ static int write_all(int fd, const char *s, size_t len)
 
 		if (n < 0 && errno == EINTR)
 			continue;
+
 		if (n < 0)
 			return -errno;
+
 		s += n;
 		len -= n;
 	}
@@ -49,8 +51,10 @@ int prompt_say(int fd, const char *fmt, ...)
 	va_start(ap, fmt);
 	len = vsnprintf(text, sizeof(text), fmt, ap);
 	va_end(ap);
+
 	if (len < 0)
 		return -EINVAL;
+
 	n = log_escape(line, text);
 	line[n++] = '\n';
 
@@ -74,17 +78,22 @@ static int read_line(int fd, char *line, size_t size, bool *whole)
 
 		if (got < 0 && errno == EINTR)
 			continue;
+
 		if (got < 0)
 			return -errno;
+
 		if (!got)
 			return -ENODATA;
+
 		if (c == '\n')
 			break;
+
 		if (!c || n + 1 == size)
 			*whole = false;
 		else
 			line[n++] = c;
 	}
+
 	line[n] = '\0';
 
 	return 0;
@@ -111,6 +120,7 @@ static char *trim(char *s)
 	n = strlen(s);
 	while (n && strchr(PROMPT_SPACE, s[n - 1]))
 		n--;
+
 	s[n] = '\0';
 
 	return s;
@@ -128,21 +138,28 @@ int prompt_host_key(int fd, const char *fp)
 
 		if (!err)
 			err = write_all(fd, question, strlen(question));
+
 		if (!err)
 			err = read_line(fd, line, sizeof(line), &whole);
+
 		/* End the line the question left open. */
 		if (err == -ENODATA) {
 			err = write_all(fd, "\n", 1);
 			return err ? err : PROMPT_NO;
 		}
+
 		if (err)
 			return err;
+
 		question = PROMPT_AGAIN;
+
 		if (!whole)
 			continue;
+
 		a = trim(line);
 		if (!strcasecmp(a, "yes") || !strcmp(a, fp))
 			return PROMPT_YES;
+
 		if (!*a || !strcasecmp(a, "no"))
 			return PROMPT_NO;
 	}

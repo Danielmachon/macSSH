@@ -59,15 +59,19 @@ static void inside(const char *p, size_t n, const char *s, size_t len)
 static void one_line(const char *s, size_t len)
 {
 	struct kh_line l;
-	int ret = kh_parse_line(s, len, &l);
+	int ret;
 
+	ret = kh_parse_line(s, len, &l);
 	assert(ret == 0 || ret == 1 || ret == -EBADMSG);
+
 	if (ret != 1)
 		return;
+
 	inside(l.hosts, l.hosts_len, s, len);
 	inside(l.type, l.type_len, s, len);
 	inside(l.key, l.key_len, s, len);
 	assert(l.hosts_len && l.type_len && l.key_len);
+
 	for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
 		enum kh_match m = kh_match_hosts(l.hosts, l.hosts_len,
 						 names[i]);
@@ -81,8 +85,8 @@ static void one_line(const char *s, size_t len)
 static void entry(const uint8_t *data, size_t size)
 {
 	char host[KH_HOST_MAX + 2], name[KH_NAME_MAX + 1];
-	char line[KH_ENTRY_MAX];
 	uint8_t key[CRYPTO_SIG_PUB_LEN];
+	char line[KH_ENTRY_MAX];
 	unsigned int port;
 	struct kh_line l;
 	bool hash;
@@ -90,6 +94,7 @@ static void entry(const uint8_t *data, size_t size)
 
 	if (size < 3)
 		return;
+
 	port = data[0] << 8 | data[1];
 	hash = data[2] & 1;
 	data += 3;
@@ -97,21 +102,27 @@ static void entry(const uint8_t *data, size_t size)
 	n = size < sizeof(host) - 1 ? size : sizeof(host) - 1;
 	memcpy(host, data, n);
 	host[n] = '\0';
+
 	if (kh_name(name, host, port))
 		return;
+
 	if (kh_entry(line, name, pub, hash))
 		return;
+
 	assert(!strchr(line, '\n') && !strchr(line, '\r'));
 	assert(kh_parse_line(line, strlen(line), &l) == 1);
 	assert(l.marker == KH_PLAIN);
 	assert(l.type_len == strlen(KEX_HOST_KEY_ALG) &&
 	       !memcmp(l.type, KEX_HOST_KEY_ALG, l.type_len));
 	assert(kh_match_hosts(l.hosts, l.hosts_len, name) == KH_LITERAL);
+
 	if (!hash)
 		assert(l.hosts_len == strlen(name) &&
 		       !memcmp(l.hosts, name, l.hosts_len));
+
 	assert(hostkey_from_base64(l.key, l.key_len, key) == 0);
 	assert(!memcmp(key, pub, sizeof(key)));
+
 	/* Nothing after the key. */
 	assert(l.key + l.key_len == line + strlen(line));
 }
@@ -123,14 +134,17 @@ static void whole_file(const uint8_t *data, size_t size)
 
 	assert(ftruncate(file_fd, 0) == 0);
 	assert(pwrite(file_fd, data, size, 0) == (ssize_t)size);
+
 	for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
 		kh_result_init(&r);
 		err = kh_check_file(file_path, names[i], pub, &r);
 		assert(err == 0);
 		assert(r.status == KH_NEW || r.status == KH_CHANGED ||
 		       r.status == KH_KNOWN || r.status == KH_REVOKED_KEY);
+
 		if (r.status != KH_NEW)
 			assert(r.at.file == file_path && r.at.line);
+
 		if (r.other)
 			assert(strlen(r.other_type) <= SSH_NAME_MAX);
 	}
@@ -139,13 +153,16 @@ static void whole_file(const uint8_t *data, size_t size)
 static void pattern(const char *s, size_t len)
 {
 	const char *nul = memchr(s, '\0', len);
-	size_t n = nul ? (size_t)(nul - s) : len;
 	char name[KH_NAME_MAX + 1];
-	size_t m = nul ? len - n - 1 : 0;
 	enum kh_match r;
+	size_t n;
+	size_t m;
 
+	n = nul ? (size_t)(nul - s) : len;
+	m = nul ? len - n - 1 : 0;
 	if (m > KH_NAME_MAX)
 		m = KH_NAME_MAX;
+
 	memcpy(name, nul ? nul + 1 : "", m);
 	name[m] = '\0';
 	r = kh_match_hosts(s, n, name);
@@ -158,12 +175,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 	if (file_fd < 0)
 		setup();
+
 	if (!size)
 		return 0;
+
 	/* A copy of the exact size, so that ASan sees any overread. */
 	copy = malloc(size - 1 ? size - 1 : 1);
 	assert(copy);
 	memcpy(copy, data + 1, size - 1);
+
 	switch (data[0] % 4) {
 	case 0:
 		one_line(copy, size - 1);
@@ -178,6 +198,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		pattern(copy, size - 1);
 		break;
 	}
+
 	free(copy);
 
 	return 0;

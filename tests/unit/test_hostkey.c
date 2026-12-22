@@ -76,8 +76,8 @@ TEST(openssh_key)
 /* Re-encode a changed blob and check that it is refused. */
 static void check_refused(const uint8_t *blob, size_t len)
 {
-	uint8_t pub[CRYPTO_SIG_PUB_LEN];
 	char b64[BASE64_SIZE(HOSTKEY_BLOB_LEN + TRAILING)];
+	uint8_t pub[CRYPTO_SIG_PUB_LEN];
 
 	CHECK_EQ(base64_encode(b64, sizeof(b64), blob, len, true), 0);
 	CHECK_EQ(hostkey_from_base64(b64, strlen(b64), pub), -EBADMSG);
@@ -120,10 +120,12 @@ int main(void)
 	/* A failed fingerprint is an empty string, not garbage. */
 	CHECK_EQ(hostkey_fingerprint(pub, fp), -EINVAL);
 	CHECK_EQ(fp[0], '\0');
+
 	if (crypto_init()) {
 		fprintf(stderr, "crypto_init failed\n");
 		return EXIT_FAILURE;
 	}
+
 	RUN(openssh_key);
 	RUN(refused);
 	crypto_exit();

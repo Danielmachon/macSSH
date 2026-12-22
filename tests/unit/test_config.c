@@ -33,7 +33,9 @@ static void parse(struct config *c, const char *text, const char *host,
 
 	if (err != want || (msg && !strstr(c->err, msg)))
 		fprintf(stderr, "%s: got %d, %s\n", text, err, c->err);
+
 	CHECK_EQ(err, want);
+
 	if (msg)
 		CHECK(strstr(c->err, msg));
 }
@@ -45,7 +47,9 @@ static void option(struct config *c, const char *opt, int want,
 
 	if (err != want || (msg && !strstr(c->err, msg)))
 		fprintf(stderr, "-o %s: got %d, %s\n", opt, err, c->err);
+
 	CHECK_EQ(err, want);
+
 	if (msg)
 		CHECK(strstr(c->err, msg));
 }
@@ -55,6 +59,7 @@ static void check_files(const struct config_files *f,
 			const char *const *want, size_t n)
 {
 	CHECK_EQ(f->n, n);
+
 	for (size_t i = 0; i < n && i < f->n; i++)
 		CHECK(!strcmp(f->path[i], want[i]));
 }
@@ -116,6 +121,7 @@ TEST(numbers)
 		CHECK_EQ(c.connect_timeout, -1);
 		config_free(&c);
 	}
+
 	config_init(&c);
 	option(&c, "Port " XSTR(CONFIG_PORT_MAX), 0, NULL);
 	option(&c, "ConnectTimeout 2147483", 0, NULL);
@@ -258,6 +264,7 @@ TEST(quotes)
 		option(&c, cases[i].opt, 0, NULL);
 		if (!c.user || strcmp(c.user, cases[i].user))
 			fprintf(stderr, "%s: [%s]\n", cases[i].opt, c.user);
+
 		CHECK(c.user && !strcmp(c.user, cases[i].user));
 		config_free(&c);
 	}
@@ -291,13 +298,13 @@ TEST(host_case)
 /* What may reach a shell through ProxyCommand. */
 TEST(names)
 {
+	static const char *const good_hosts[] = {
+		"example.com", "fe80::1%eth0", "a_b", "[a]", "\xc3\xa6",
+	};
 	static const char *const bad_hosts[] = {
 		"a;touch /tmp/x;", "-oProxyCommand=x", "a b", "a$b", "a`b`",
 		"a\"b", "a'b", "a\\b", "a&b", "a|b", "a<b", "a>b", "a(b)",
 		"a{b}", "a\x01", "a\x7f", "a\tb", "",
-	};
-	static const char *const good_hosts[] = {
-		"example.com", "fe80::1%eth0", "a_b", "[a]", "\xc3\xa6",
 	};
 	struct config c;
 
@@ -315,10 +322,12 @@ TEST(names)
 		CHECK(strstr(c.err, "not a user name"));
 		config_free(&c);
 	}
+
 	for (size_t i = 0; i < ARRAY_SIZE(good_hosts); i++) {
 		config_init(&c);
 		if (config_finish(&c, good_hosts[i], good_hosts[i], "/h", "u"))
 			fprintf(stderr, "%s: %s\n", good_hosts[i], c.err);
+
 		CHECK(!c.err[0]);
 		config_free(&c);
 	}
@@ -448,11 +457,11 @@ TEST(files)
 
 TEST(defaults)
 {
-	static const char *const user[] = {
-		"/home/u/.ssh/known_hosts", "/home/u/.ssh/known_hosts2",
-	};
 	static const char *const global[] = {
 		"/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2",
+	};
+	static const char *const user[] = {
+		"/home/u/.ssh/known_hosts", "/home/u/.ssh/known_hosts2",
 	};
 	struct config c;
 
@@ -509,6 +518,7 @@ TEST(values)
 /* Only the first value counts, and only where the lines apply. */
 TEST(first_and_active)
 {
+	static const char *const want[] = { "/a", "/b" };
 	static const char text[] =
 		"Host other\n"
 		"  UserKnownHostsFile /other\n"
@@ -527,7 +537,6 @@ TEST(first_and_active)
 		"  HashKnownHosts no\n"
 		"  LogLevel ERROR\n"
 		"  LogLevel INFO\n";
-	static const char *const want[] = { "/a", "/b" };
 	struct config c;
 
 	config_init(&c);
@@ -548,6 +557,7 @@ TEST(many_args)
 	/* All the words a line takes, with "Host" and "h"; then one more. */
 	for (int i = 1; i < CONFIG_ARGS_MAX - 1; i++)
 		strcat(text, " a");
+
 	strcat(text, " h\nPort " XSTR(TEST_PORT) "\n");
 	config_init(&c);
 	parse(&c, text, "h", 0, NULL);
@@ -555,8 +565,10 @@ TEST(many_args)
 	config_free(&c);
 
 	strcpy(text, "Host");
+
 	for (int i = 0; i < CONFIG_ARGS_MAX; i++)
 		strcat(text, " a");
+
 	config_init(&c);
 	parse(&c, text, "h", -EINVAL, "too many arguments");
 	config_free(&c);
@@ -583,10 +595,12 @@ static const char *put(const char *name, const char *text, mode_t mode)
 	snprintf(path, sizeof(path), "%s/%s", dir, name);
 	f = fopen(path, "w");
 	CHECK(f);
+
 	if (f) {
 		fputs(text, f);
 		fclose(f);
 	}
+
 	CHECK_EQ(chmod(path, mode), 0);
 
 	return path;
@@ -622,8 +636,10 @@ TEST(read)
 	f = put("empty", "", OWN_MODE);
 	CHECK_EQ(config_read(&c, f, "h", true), 0);
 	f = put("unreadable", "", 0);
+
 	if (geteuid())
 		CHECK_EQ(config_read(&c, f, "h", false), -EINVAL);
+
 	config_free(&c);
 }
 
@@ -719,9 +735,11 @@ TEST(session)
 	CHECK_EQ(finish(&c, "h"), -EINVAL);
 	config_free(&c);
 	config_init(&c);
+
 	for (int i = 0; i <= CONFIG_LIST_MAX; i++)
 		n += snprintf(text + n, sizeof(text) - n,
 			      "IdentityFile /k/%d\n", i);
+
 	parse(&c, text, "h", -EINVAL, "at most 16 IdentityFile values");
 	CHECK_EQ(c.identities.n, CONFIG_LIST_MAX);
 	config_free(&c);

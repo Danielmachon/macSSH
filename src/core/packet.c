@@ -67,9 +67,9 @@ static int packet_fail(struct packet *p, int err)
 static int release(struct packet *p)
 {
 	const uint8_t *pl;
-	size_t len;
 	struct rd r;
 	int err = 0;
+	size_t len;
 
 	rd_init(&r, p->held.data, p->held.len);
 	while (!err && rd_left(&r)) {
@@ -77,6 +77,7 @@ static int release(struct packet *p)
 		if (!err)
 			err = packet_send(p, pl, len);
 	}
+
 	buf_reset(&p->held);
 
 	return err ? packet_fail(p, err) : 0;
@@ -111,9 +112,11 @@ static int take(struct buf *b, size_t *off, size_t n, bool all)
 
 	if (n > b->len - *off)
 		return -EINVAL;
+
 	*off += n;
 	if (!all && *off < b->len - *off)
 		return 0;
+
 	err = buf_consume(b, *off);
 	if (!err)
 		*off = 0;
@@ -128,6 +131,7 @@ static int drop_used(struct packet *p, bool all)
 
 	if (err)
 		return packet_fail(p, err);
+
 	p->in_used = 0;
 
 	return 0;
@@ -144,8 +148,10 @@ int packet_feed(struct packet *p, const uint8_t *data, size_t len)
 
 	if (p->err)
 		return p->err;
+
 	if (len > packet_room(p))
 		return -ENOBUFS;
+
 	err = drop_used(p, len > p->in.max - p->in.len);
 	if (!err)
 		err = buf_put_bytes(&p->in, data, len);
@@ -192,8 +198,10 @@ static unsigned int kex_recv_bit(const struct packet *p, uint8_t type)
 {
 	if (type == SSH_MSG_KEXINIT)
 		return KEX_SEEN_KEXINIT;
+
 	if (type == peer_method_msg(p))
 		return KEX_SEEN_METHOD;
+
 	if (type == SSH_MSG_NEWKEYS)
 		return KEX_SEEN_NEWKEYS;
 
@@ -208,24 +216,31 @@ static int recv_check(struct packet *p, uint8_t type)
 	/* It ends the connection, so it may come at any time. */
 	if (type == SSH_MSG_DISCONNECT)
 		return 0;
+
 	if (!p->recv_kex_done) {
 		if (!bit || p->kex_seen & bit)
 			return -EPROTO;
+
 		if (!p->kex_seen && type != SSH_MSG_KEXINIT)
 			return -EPROTO;
+
 		/* NEWKEYS only after the peer's message of the method. */
 		if (type == SSH_MSG_NEWKEYS &&
 		    !(p->kex_seen & kex_recv_bit(p, peer_method_msg(p))))
 			return -EPROTO;
+
 		p->kex_seen |= bit;
 	}
+
 	if (type == SSH_MSG_NEWKEYS) {
 		p->recv_kex_done = true;
 		p->recv_seq = 0;
 		return 0;
 	}
+
 	if (p->recv_seq == UINT32_MAX)
 		return -EOVERFLOW;
+
 	p->recv_seq++;
 
 	return 0;
@@ -241,10 +256,13 @@ static int skip_guess(struct packet *p, uint8_t type, size_t used,
 		      const uint8_t **payload, size_t *len)
 {
 	p->drop_guess = false;
+
 	if (type < METHOD_MSG_FIRST || type > METHOD_MSG_LAST)
 		return packet_fail(p, -EPROTO);
+
 	if (p->recv_seq == UINT32_MAX)
 		return packet_fail(p, -EOVERFLOW);
+
 	p->recv_seq++;
 	p->recv_bytes += used;
 	p->in_used = used;
@@ -255,29 +273,35 @@ static int skip_guess(struct packet *p, uint8_t type, size_t used,
 int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 {
 	size_t tag = p->recv_aead ? CRYPTO_AEAD_TAG_LEN : 0;
-	uint8_t *in;
 	size_t in_len;
 	uint32_t plen;
+	uint8_t *in;
 	uint8_t pad;
 	int err;
 
 	if (p->err)
 		return p->err;
+
 	err = drop_used(p, false);
 	if (err)
 		return err;
+
 	in_len = p->in.len - p->in_off;
 	if (in_len < PACKET_LENGTH_LEN)
 		return -EAGAIN;
+
 	in = p->in.data + p->in_off;
 	err = recv_length(p, &plen);
 	if (err)
 		return packet_fail(p, err);
+
 	if (plen > PACKET_LEN_MAX)
 		return packet_fail(p, -EMSGSIZE);
+
 	/* The padding length, some payload and the padding. */
 	if (plen < 1 + 1 + PADDING_MIN || !recv_aligned(p, plen))
 		return packet_fail(p, -EBADMSG);
+
 	if (in_len - PACKET_LENGTH_LEN < plen + tag)
 		return -EAGAIN;
 
@@ -288,22 +312,28 @@ int packet_next(struct packet *p, const uint8_t **payload, size_t *len)
 		if (err)
 			return packet_fail(p, err);
 	}
+
 	pad = in[PACKET_PAD_OFF];
 	if (pad < PADDING_MIN || pad > plen - 1 - 1)
 		return packet_fail(p, -EBADMSG);
+
 	if (p->drop_guess)
 		return skip_guess(p, in[PACKET_PAYLOAD_OFF],
 				  PACKET_LENGTH_LEN + plen + tag, payload, len);
+
 	err = recv_check(p, in[PACKET_PAYLOAD_OFF]);
 	if (err)
 		return packet_fail(p, err);
+
 	*payload = in + PACKET_PAYLOAD_OFF;
 	*len = plen - 1 - pad;
 	p->in_used = PACKET_LENGTH_LEN + plen + tag;
+
 	if (in[PACKET_PAYLOAD_OFF] == SSH_MSG_NEWKEYS)
 		p->recv_bytes = 0;
 	else
 		p->recv_bytes += p->in_used;
+
 	/* Nothing may follow a DISCONNECT. */
 	if (in[PACKET_PAYLOAD_OFF] == SSH_MSG_DISCONNECT)
 		p->err = -ECONNRESET;
@@ -360,21 +390,28 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 
 	if (p->err)
 		return p->err;
+
 	if (!len || len > PACKET_PAYLOAD_MAX)
 		return -EINVAL;
+
 	if (!p->send_kex_done && !kex_send_ok(p, payload[0]))
 		return -EINVAL;
+
 	if (p->holding && !rekey_send_ok(payload[0]))
 		return hold(p, payload, len);
+
 	if (p->send_seq == UINT32_MAX && payload[0] != SSH_MSG_NEWKEYS)
 		return -EOVERFLOW;
+
 	pad = block - counted % block;
 	if (pad < PADDING_MIN)
 		pad += block;
+
 	plen = 1 + len + pad;
 	total = PACKET_LENGTH_LEN + plen + tag;
 	if (total > p->out.max - p->out.len + p->out_off)
 		return -ENOBUFS;
+
 	if (total > p->out.max - p->out.len) {
 		err = take(&p->out, &p->out_off, 0, true);
 		if (err)
@@ -384,6 +421,7 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 	err = buf_reserve(&p->out, total, &pkt);
 	if (err)
 		return packet_fail(p, err);
+
 	buf_store_u32(pkt, plen);
 	pkt[PACKET_PAD_OFF] = pad;
 	memcpy(pkt + PACKET_PAYLOAD_OFF, payload, len);
@@ -391,12 +429,15 @@ int packet_send(struct packet *p, const uint8_t *payload, size_t len)
 	if (!err && p->send_aead)
 		err = crypto_aead_seal(p->send_aead, p->send_seq, pkt,
 				       PACKET_LENGTH_LEN + plen, pkt, total);
+
 	if (err) {
 		p->out.len -= total;
 		return packet_fail(p, err);
 	}
+
 	if (payload[0] == SSH_MSG_KEXINIT && p->send_kex_done)
 		p->holding = true;
+
 	if (payload[0] == SSH_MSG_NEWKEYS) {
 		p->send_kex_done = true;
 		p->send_seq = 0;

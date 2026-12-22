@@ -67,37 +67,46 @@ static void slurp(FILE *f, char *out)
 static void run(struct result *res, const char *const *args)
 {
 	char home[PATH_SIZE], xdg_var[2 * PATH_SIZE], locale_var[PATH_SIZE];
-	char *argv[ARGS_MAX], *envp[5];
 	FILE *out = tmpfile(), *err = tmpfile();
+	char *argv[ARGS_MAX], *envp[5];
 	int n = 0, e = 0, status;
 	pid_t pid;
 
 	CHECK(out && err);
 	argv[n++] = macssh_path;
+
 	/* Whatever this machine has there is not the test's. */
 	argv[n++] = "-o";
 	argv[n++] = "GlobalKnownHostsFile none";
+
 	for (; *args && n + 1 < ARGS_MAX; args++)
 		argv[n++] = (char *)*args;
+
 	argv[n] = NULL;
 	snprintf(home, sizeof(home), "HOME=%s", home_env ? home_env : dir);
+
 	if (!no_home)
 		envp[e++] = home;
+
 	envp[e++] = "PATH=/usr/bin:/bin";
+
 	if (xdg_env) {
 		snprintf(xdg_var, sizeof(xdg_var), "XDG_CONFIG_HOME=%s",
 			 xdg_env);
 		envp[e++] = xdg_var;
 	}
+
 	if (locale_env) {
 		snprintf(locale_var, sizeof(locale_var), "LC_ALL=%s",
 			 locale_env);
 		envp[e++] = locale_var;
 	}
+
 	envp[e] = NULL;
 	fflush(stderr);
 	pid = fork();
 	CHECK(pid >= 0);
+
 	if (!pid) {
 		setsid();
 		dup2(full_stdout ? open("/dev/full", O_WRONLY) : fileno(out),
@@ -106,9 +115,12 @@ static void run(struct result *res, const char *const *args)
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
 	}
+
 	res->status = -1;
+
 	if (waitpid(pid, &status, 0) == pid && WIFEXITED(status))
 		res->status = WEXITSTATUS(status);
+
 	slurp(out, res->out);
 	slurp(err, res->err);
 }
@@ -120,6 +132,7 @@ static void has(const char *text, const char *what)
 {
 	if (!strstr(text, what))
 		fprintf(stderr, "wanted \"%s\" in: %s\n", what, text);
+
 	CHECK(strstr(text, what));
 }
 
@@ -128,12 +141,16 @@ static void put_file(const char *path, const char *text)
 	FILE *f;
 
 	unlink(path);
+
 	if (!text)
 		return;
+
 	f = fopen(path, "w");
 	CHECK(f);
+
 	if (!f)
 		return;
+
 	fputs(text, f);
 	fclose(f);
 	CHECK_EQ(chmod(path, 0600), 0);
@@ -148,6 +165,7 @@ static void read_file(const char *path, char *out, size_t size)
 		n = fread(out, 1, size - 1, f);
 		fclose(f);
 	}
+
 	out[n] = '\0';
 }
 
@@ -184,16 +202,19 @@ TEST(usage)
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
 	has(r.err, "usage: macssh [-qtTv]");
+
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
 		CHECK_EQ(r.status, 255);
 		has(r.err, "usage: macssh");
 		CHECK(!r.out[0]);
 	}
+
 	MACSSH(&r, "-p", "0", "h");
 	has(r.err, "bad port '0'");
 	MACSSH(&r, "--probe", "h", "ls");
 	has(r.err, "--probe runs no command");
+
 	/* getopt's messages, with our prefix. */
 	MACSSH(&r, "-qx", "h");
 	has(r.err, "macssh: error: unknown option -x\n");
@@ -201,9 +222,11 @@ TEST(usage)
 	MACSSH(&r, "--nope", "h");
 	has(r.err, "macssh: error: unknown option --nope\n");
 	CHECK(!strstr(r.err, "unrecognized option"));
+
 	/* Not the last of its group, and after a long one. */
 	MACSSH(&r, "--probe", "-xq", "h");
 	has(r.err, "macssh: error: unknown option -x\n");
+
 	/* A byte that is not ASCII, named as log messages escape it. */
 	MACSSH(&r, "-q", "-\xc3\xa9", "h");
 	has(r.err, "macssh: error: unknown option -\\xc3\n");
@@ -262,9 +285,11 @@ TEST(config_errors)
 	MACSSH(&r, "-o", proxy_closes, "h");
 	snprintf(text, sizeof(text), "%s:2: ", path);
 	has(r.err, text);
+
 	/* Unknown keywords are refused under any Host, as by OpenSSH. */
 	MACSSH(&r, "-o", proxy_closes, "other");
 	has(r.err, text);
+
 	/* What is under Host h is only for h. */
 	put_file(path, "Host h\n  Port 2222\n");
 	MACSSH(&r, "-o", proxy, "--probe", "h");
@@ -273,6 +298,7 @@ TEST(config_errors)
 	MACSSH(&r, "-o", proxy, "--probe", "other");
 	CHECK_EQ(r.status, 0);
 	CHECK(!strncmp(r.out, "other ", 6));
+
 	/* A relative one is not taken. */
 	xdg_env = "relative";
 	MACSSH(&r, "-o", proxy_closes, "h");
@@ -340,6 +366,7 @@ TEST(outcomes)
 	has(r.err, fp);
 	has(r.err, "no ssh-mldsa44-ed25519 key to log in with");
 	CHECK(!r.out[0]);
+
 	/* With --, what follows the host is the command. */
 	MACSSH(&r, "-F", "none", "-o", proxy, "--", "testhost", "--probe");
 	CHECK_EQ(r.status, 255);
@@ -445,6 +472,7 @@ TEST(home)
 
 	if (!geteuid())
 		return;
+
 	for (size_t i = 0; i < ARRAY_SIZE(homes); i++) {
 		home_env = homes[i];
 		MACSSH(&r, "-F", "none", "-o", proxy, "-o",
@@ -477,6 +505,7 @@ TEST(user)
 	       "bob", "--probe");
 	read_file(path, user, sizeof(user));
 	CHECK(!strcmp(user, "alice\n"));
+
 	/* The host is after the last @, as in OpenSSH. */
 	MACSSH(&r, "-F", "none", "-o", proxy_user, "a@b@testhost", "--probe");
 	CHECK_EQ(r.status, 0);
@@ -491,6 +520,7 @@ TEST(user)
 	       "--probe", "testhost");
 	read_file(path, user, sizeof(user));
 	CHECK(!strcmp(user, "carol\n"));
+
 	/* A user name a shell would read apart is refused. */
 	MACSSH(&r, "-F", "none", "-o", proxy_user, "-l", "a;b", "--probe",
 	       "testhost");
@@ -516,6 +546,7 @@ TEST(levels)
 	/* Taken, but it cannot be added. */
 	put_file(known, "");
 	CHECK_EQ(chmod(known, 0400), 0);
+
 	if (geteuid()) {
 		MACSSH(&r, "-F", "none", "-o", proxy, "-o",
 		       "StrictHostKeyChecking accept-new", "testhost");
@@ -525,6 +556,7 @@ TEST(levels)
 		CHECK(!strstr(r.err, "warning:"));
 		has(r.err, "no ssh-mldsa44-ed25519 key to log in with");
 	}
+
 	CHECK_EQ(chmod(known, 0600), 0);
 }
 
@@ -544,17 +576,22 @@ int main(int argc, char **argv)
 	uint8_t priv[CRYPTO_SIG_PRIV_LEN];
 	struct crypto_sig_key *k;
 	char path[2 * PATH_SIZE];
-	int n = slash ? (int)(slash - argv[0] + 1) : 0;
+	int n;
+
+	n = slash ? (int)(slash - argv[0] + 1) : 0;
 
 	(void)argc;
+
 	/* The peer is built next to this test, macssh one level up. */
 	snprintf(peer_path, sizeof(peer_path), "%.*smacssh-peer", n, argv[0]);
 	snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh", n,
 		 argv[0]);
 	signal(SIGPIPE, SIG_IGN);
 	test_tmpdir(dir, sizeof(dir), "test_cli");
+
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	snprintf(path, sizeof(path), "%s/.ssh", dir);
 	CHECK_EQ(mkdir(path, 0700), 0);
 	snprintf(known, sizeof(known), "%s/.ssh/known_hosts", dir);
@@ -578,6 +615,7 @@ int main(int argc, char **argv)
 	make_proxy(proxy_no_strict, sizeof(proxy_no_strict), "no-strict",
 		   NO_STRICT);
 	make_proxy(proxy_closes, sizeof(proxy_closes), "closes", "close\n");
+
 	/* "Hej Søren", U+202E RIGHT-TO-LEFT OVERRIDE, "!" */
 	make_proxy(proxy_utf8, sizeof(proxy_utf8), "utf8",
 		   "version\nexpect-version\npacket 01 0000000b 0000000f "

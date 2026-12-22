@@ -31,17 +31,21 @@ int agent_open(struct agent *a, const char *path)
 	int err, fd;
 
 	a->fd = -1;
+
 	if (n >= sizeof(addr.sun_path))
 		return -ENAMETOOLONG;
+
 	memcpy(addr.sun_path, path, n + 1);
 	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		return -errno;
+
 	if (connect(fd, (const struct sockaddr *)&addr, sizeof(addr))) {
 		err = -errno;
 		close(fd);
 		return err;
 	}
+
 	a->fd = fd;
 
 	return 0;
@@ -51,6 +55,7 @@ void agent_close(struct agent *a)
 {
 	if (a->fd >= 0)
 		close(a->fd);
+
 	a->fd = -1;
 }
 
@@ -61,8 +66,10 @@ static int send_all(int fd, const uint8_t *p, size_t n)
 
 		if (done < 0 && errno == EINTR)
 			continue;
+
 		if (done < 0)
 			return -errno;
+
 		p += done;
 		n -= done;
 	}
@@ -77,10 +84,13 @@ static int recv_all(int fd, uint8_t *p, size_t n)
 
 		if (got < 0 && errno == EINTR)
 			continue;
+
 		if (got < 0)
 			return -errno;
+
 		if (!got)
 			return -ECONNRESET;
+
 		p += got;
 		n -= got;
 	}
@@ -97,19 +107,24 @@ static int call(struct agent *a, const struct buf *req, struct buf *reply)
 
 	if (a->fd < 0)
 		return -ENOTCONN;
+
 	buf_store_u32(len, req->len);
 	err = send_all(a->fd, len, sizeof(len));
 	if (!err)
 		err = send_all(a->fd, req->data, req->len);
+
 	if (!err)
 		err = recv_all(a->fd, len, sizeof(len));
+
 	if (!err) {
 		n = buf_load_u32(len);
 		err = n > AGENT_REPLY_MAX ? -EBADMSG :
 					    buf_reserve(reply, n, &p);
 	}
+
 	if (!err)
 		err = recv_all(a->fd, p, n);
+
 	/* What is left unread would be taken as the next reply. */
 	if (err)
 		agent_close(a);
@@ -130,6 +145,7 @@ static int answer_type(struct rd *r, uint8_t want)
 
 	if (rd_u8(r, &type))
 		return -EBADMSG;
+
 	if (failed(type))
 		return -EPERM;
 
@@ -148,14 +164,19 @@ static int take_key(const uint8_t *blob, size_t len, const uint8_t *comment,
 	rd_init(&r, blob, len);
 	if (rd_string(&r, &type, &type_len))
 		return -EBADMSG;
+
 	if (type_len != strlen(KEX_HOST_KEY_ALG) ||
 	    memcmp(type, KEX_HOST_KEY_ALG, type_len) || *n == max)
 		return 0;
+
 	if (kex_parse_blob(blob, len, CRYPTO_SIG_PUB_LEN, &pub))
 		return -EBADMSG;
+
 	memcpy(keys[*n].pub, pub, CRYPTO_SIG_PUB_LEN);
+
 	if (comment_len > AGENT_COMMENT_MAX)
 		comment_len = AGENT_COMMENT_MAX;
+
 	memcpy(keys[*n].comment, comment, comment_len);
 	keys[*n].comment[comment_len] = '\0';
 	(*n)++;
@@ -179,12 +200,15 @@ int agent_keys(struct agent *a, struct agent_key *keys, size_t max,
 	err = buf_put_u8(&req, AGENTC_REQUEST_IDENTITIES);
 	if (!err)
 		err = call(a, &req, &reply);
+
 	if (err)
 		goto out;
+
 	rd_init(&r, reply.data, reply.len);
 	err = answer_type(&r, AGENT_IDENTITIES_ANSWER);
 	if (!err && (rd_u32(&r, &count) || count > AGENT_KEYS_MAX))
 		err = -EBADMSG;
+
 	for (uint32_t i = 0; !err && i < count; i++) {
 		if (rd_string(&r, &blob, &blob_len) ||
 		    rd_string(&r, &comment, &comment_len))
@@ -193,10 +217,13 @@ int agent_keys(struct agent *a, struct agent_key *keys, size_t max,
 			err = take_key(blob, blob_len, comment, comment_len,
 				       keys, max, n);
 	}
+
 	if (!err && rd_end(&r))
 		err = -EBADMSG;
+
 	if (err)
 		*n = 0;
+
 out:
 	buf_free(&req);
 	buf_free(&reply);
@@ -220,22 +247,29 @@ int agent_sign(struct agent *a, const uint8_t pub[CRYPTO_SIG_PUB_LEN],
 	err = buf_put_u8(&req, AGENTC_SIGN_REQUEST);
 	if (!err)
 		err = buf_put_string(&req, blob, sizeof(blob));
+
 	if (!err)
 		err = buf_put_string(&req, data, len);
+
 	/* No flags: they choose among RSA signatures. */
 	if (!err)
 		err = buf_put_u32(&req, 0);
+
 	if (!err)
 		err = call(a, &req, &reply);
+
 	if (err)
 		goto out;
+
 	rd_init(&r, reply.data, reply.len);
 	err = answer_type(&r, AGENT_SIGN_RESPONSE);
 	if (!err && (rd_string(&r, &s, &s_len) || rd_end(&r) ||
 		     kex_parse_blob(s, s_len, CRYPTO_SIG_LEN, &body)))
 		err = -EBADMSG;
+
 	if (!err)
 		memcpy(sig, body, CRYPTO_SIG_LEN);
+
 out:
 	buf_free(&req);
 	buf_free(&reply);

@@ -50,6 +50,7 @@ static void read_file(const char *path, char *out, size_t size)
 		n = fread(out, 1, size - 1, f);
 		fclose(f);
 	}
+
 	out[n] = '\0';
 }
 
@@ -84,22 +85,26 @@ static void has(const char *text, const char *what)
 {
 	if (!strstr(text, what))
 		fprintf(stderr, "wanted \"%s\" in: %s\n", what, text);
+
 	CHECK(strstr(text, what));
 }
 
 /* Whether @log comes to hold @what within WAIT_MS. */
 static void log_shows(const char *log, const char *what)
 {
-	static char text[OUT_MAX];
 	struct timespec pause = { 0, POLL_MS * 1000000L };
+	static char text[OUT_MAX];
 	int waited;
 
 	for (waited = 0; waited < WAIT_MS; waited += POLL_MS) {
 		read_file(log, text, sizeof(text));
+
 		if (strstr(text, what))
 			break;
+
 		nanosleep(&pause, NULL);
 	}
+
 	has(text, what);
 }
 
@@ -164,7 +169,9 @@ int main(int argc, char **argv)
 		fputs("usage: interop_dropbear DIR\n", stderr);
 		return EXIT_FAILURE;
 	}
+
 	dir = argv[1];
+
 	/* macssh is built in .. from here. */
 	snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh",
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);

@@ -83,8 +83,10 @@ TEST(parse_line)
 		struct kh_line l;
 
 		CHECK_EQ(kh_parse_line(s, strlen(s), &l), cases[i].ret);
+
 		if (cases[i].ret != 1)
 			continue;
+
 		CHECK_EQ(l.marker, cases[i].marker);
 		CHECK_EQ(l.hosts_len, strlen(cases[i].hosts));
 		CHECK_MEM(l.hosts, cases[i].hosts, l.hosts_len);
@@ -195,18 +197,23 @@ TEST(match_hosts)
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		const char *h = cases[i].hosts;
-		char *copy = malloc(strlen(h) + 1);
 		enum kh_match m;
+		char *copy;
+
+		copy = malloc(strlen(h) + 1);
 
 		/* An exact-size copy, so ASan sees any overread. */
 		CHECK(copy);
+
 		if (!copy)
 			continue;
+
 		memcpy(copy, h, strlen(h));
 		m = kh_match_hosts(copy, strlen(h), cases[i].name);
 		if (m != cases[i].m)
 			fprintf(stderr, "case %zu: %s against %s: %d\n", i,
 				cases[i].name, h, m);
+
 		CHECK_EQ(m, cases[i].m);
 		free(copy);
 	}
@@ -216,8 +223,8 @@ TEST(match_hosts)
 TEST(long_pattern)
 {
 	static const char first[] = "example.com,";
-	size_t n = strlen(first);
 	char hosts[sizeof(first) + OPENSSH_PATTERN_MAX];
+	size_t n = strlen(first);
 
 	memset(hosts, 'a', sizeof(hosts));
 	memcpy(hosts, first, n);
@@ -239,12 +246,14 @@ static const char *put_file(const char *name, const char *text, size_t len)
 {
 	static char path[PATHS][PATH_SIZE];
 	static unsigned int next;
-	char *p = path[next++ % ARRAY_SIZE(path)];
+	char *p;
 	FILE *f;
 
+	p = path[next++ % ARRAY_SIZE(path)];
 	snprintf(p, sizeof(path[0]), "%s/%s", dir, name);
 	f = fopen(p, "w");
 	CHECK(f);
+
 	if (f) {
 		CHECK_EQ(fwrite(text, 1, len, f), len);
 		CHECK_EQ(fclose(f), 0);
@@ -281,8 +290,10 @@ static unsigned long line_of(const char *text, const char *needle)
 	unsigned long line = 1;
 
 	CHECK(at);
+
 	if (!at)
 		return 0;
+
 	at += strspn(needle, "\n");
 	for (const char *c = text; c < at; c++)
 		line += *c == '\n';
@@ -303,8 +314,8 @@ static struct kh_result check(const char *file, const char *name,
 
 TEST(check_file)
 {
-	struct kh_result r;
 	const char *f, *fmt;
+	struct kh_result r;
 
 	/* Missing, empty, other hosts. */
 	r = check("/nonexistent/known_hosts", "h", key_a);
@@ -391,8 +402,8 @@ TEST(check_file)
 TEST(other_types)
 {
 	char type[TYPE_TOO_LONG + 1], text[sizeof(type) + sizeof("h  x\n")];
-	struct kh_result r;
 	const char *f, *fmt;
+	struct kh_result r;
 
 	fmt = "h ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA\n"
 	      "h ecdsa-sha2-nistp256 AAAA\n";
@@ -426,9 +437,12 @@ TEST(skipped_lines)
 {
 	static const char start[] = "h " T, nul_start[] = "h\0 " T;
 	static char text[2 * KH_LINE_MAX];
-	size_t n = 0, len = strlen(start), nul_len = sizeof(nul_start) - 1;
-	struct kh_result r;
+	size_t n = 0, len, nul_len;
 	const char *f, *fmt;
+	struct kh_result r;
+
+	len = strlen(start);
+	nul_len = sizeof(nul_start) - 1;
 
 	fmt = "@foo h " T KA "\nh\nh " T "AAAA\nh " T KA "!\nh " T KA "\r\n"
 	      "h " T KB;
@@ -479,6 +493,7 @@ TEST(read_errors)
 	kh_result_init(&r);
 	CHECK_EQ(kh_check_file(dir, "h", key_a, &r), -EIO);
 	CHECK_EQ(chmod(f, 0), 0);
+
 	if (geteuid())
 		CHECK_EQ(kh_check_file(f, "h", key_a, &r), -EACCES);
 }
@@ -487,14 +502,16 @@ TEST(read_errors)
 static const char *slurp(const char *path)
 {
 	static char text[FILE_MAX];
-	size_t n = 0;
 	FILE *f = fopen(path, "r");
+	size_t n = 0;
 
 	CHECK(f);
+
 	if (f) {
 		n = fread(text, 1, sizeof(text) - 1, f);
 		fclose(f);
 	}
+
 	text[n] = '\0';
 
 	return text;
@@ -552,6 +569,7 @@ TEST(entry)
 /* Names that kh_name() could not have made are not written. */
 TEST(bad_names)
 {
+	char path[PATH_SIZE], line[KH_ENTRY_MAX];
 	static const char *const bad[] = {
 		"", "a\nb", "a\n* ssh-ed25519 AAAA\nb", "a b", "a\tb", "*",
 		"a?", "!a", "a,b", "[a]b", "[a]", "[a]:", "[]:22", "[a]:0",
@@ -559,15 +577,16 @@ TEST(bad_names)
 		"[a:22", "[a]:2]:22", "|1|x", "#a", "@a", "a\\b", "a\x7f",
 		"\xc3\xa6", "A", "example.COM", "[A]:2222", "[a]:22",
 	};
-	char path[PATH_SIZE], line[KH_ENTRY_MAX];
 
 	snprintf(path, sizeof(path), "%s/badnames", dir);
 	CHECK_EQ(kh_add(path, "[a]:2222", key_a, false, NULL), 0);
 	strcpy(line, slurp(path));
+
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		CHECK_EQ(kh_add(path, bad[i], key_a, false, NULL), -EINVAL);
 		CHECK_EQ(kh_add(path, bad[i], key_a, true, NULL), -EINVAL);
 	}
+
 	CHECK(!strcmp(slurp(path), line));
 }
 
@@ -606,6 +625,7 @@ TEST(add)
 	CHECK_EQ(mode_of(f), SHARED_MODE);
 	f = put_file("one", "#", strlen("#"));
 	CHECK_EQ(kh_add(f, "h", key_a, false, NULL), 0);
+
 	/* "#", then the newline and line that follow "# x" in want. */
 	CHECK(!strcmp(slurp(f) + 1, want + strlen("# x")));
 	CHECK_EQ(slurp(f)[0], '#');
@@ -631,8 +651,10 @@ TEST(add)
 	/* Not writable; a name too long for a line. */
 	f = put_file("readonly", "", 0);
 	CHECK_EQ(chmod(f, READ_ONLY), 0);
+
 	if (geteuid())
 		CHECK_EQ(kh_add(f, "h", key_a, false, NULL), -EACCES);
+
 	memset(want, 'a', KH_NAME_MAX + 1);
 	want[KH_NAME_MAX + 1] = '\0';
 	CHECK_EQ(kh_add(path, want, key_a, false, NULL), -EINVAL);
@@ -647,6 +669,7 @@ static struct kh_scan scan(const char *file, const uint8_t *const *keys,
 
 	for (size_t i = 0; i < n; i++)
 		memcpy(k[i], keys[i], CRYPTO_SIG_PUB_LEN);
+
 	CHECK_EQ(kh_scan(&file, 1, "example.com", k[0], n, &sc), 0);
 
 	return sc;
@@ -658,6 +681,8 @@ static struct kh_scan scan(const char *file, const uint8_t *const *keys,
  */
 TEST(scan)
 {
+	const uint8_t *ab[] = { key_a, key_b }, *b[] = { key_b };
+	uint8_t many[KH_UPDATE_KEYS_MAX + 1][CRYPTO_SIG_PUB_LEN];
 	static const char *const complex[] = {
 		"example.* " T KA "\n",
 		"example.com,example.org " T KA "\n",
@@ -668,8 +693,6 @@ TEST(scan)
 		/* A key to be removed, which another name has too. */
 		"example.com " T KA "\nexample.org " T KA "\n",
 	};
-	const uint8_t *ab[] = { key_a, key_b }, *b[] = { key_b };
-	uint8_t many[KH_UPDATE_KEYS_MAX + 1][CRYPTO_SIG_PUB_LEN];
 	const char *f, *none = "/nonexistent";
 	struct kh_scan sc;
 
@@ -681,10 +704,12 @@ TEST(scan)
 	CHECK(sc.listed[0] && !sc.complex);
 	CHECK_EQ(sc.n_old, 1);
 	CHECK_MEM(sc.old[0], key_a, sizeof(key_a));
+
 	/* An old key twice is one. */
 	f = put_keys("scan", "example.com " T KA "\nexample.com " T KA "\n");
 	sc = scan(f, b, 1);
 	CHECK_EQ(sc.n_old, 1);
+
 	for (size_t i = 0; i < ARRAY_SIZE(complex); i++) {
 		f = put_keys("scan", complex[i]);
 		sc = scan(f, ab + (i == ARRAY_SIZE(complex) - 1), 1);
@@ -707,6 +732,7 @@ static bool replace(const char *file, const uint8_t *const *keys, size_t n,
 
 	for (size_t i = 0; i < n; i++)
 		memcpy(k[i], keys[i], CRYPTO_SIG_PUB_LEN);
+
 	CHECK_EQ(kh_replace(file, "example.com", k[0], n, add, hash,
 			    &changed), 0);
 
@@ -721,8 +747,8 @@ static bool replace(const char *file, const uint8_t *const *keys, size_t n,
 TEST(replace)
 {
 	const uint8_t *a[] = { key_a }, *bc[] = { key_b, key_c };
-	char want[FILE_MAX], old[PATH_SIZE + sizeof(".old")];
 	static char before[FILE_MAX], longline[KH_LINE_MAX + 2];
+	char want[FILE_MAX], old[PATH_SIZE + sizeof(".old")];
 	struct kh_result r;
 	const char *f;
 	size_t n;
@@ -802,10 +828,12 @@ static void make_key(uint8_t *pub, char *b64)
 int main(void)
 {
 	test_tmpdir(dir, sizeof(dir), "test_knownhosts");
+
 	if (crypto_init()) {
 		fprintf(stderr, "cannot set up\n");
 		return EXIT_FAILURE;
 	}
+
 	make_key(key_a, b64_a);
 	make_key(key_b, b64_b);
 	make_key(key_c, b64_c);

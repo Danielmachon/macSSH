@@ -47,9 +47,12 @@ static size_t field(const char *s, size_t len, size_t *off, const char **f)
 
 	while (*off < len && is_blank(s[*off]))
 		(*off)++;
+
 	start = *off;
+
 	while (*off < len && !is_blank(s[*off]))
 		(*off)++;
+
 	*f = s + start;
 
 	return *off - start;
@@ -61,11 +64,14 @@ int kh_parse_line(const char *s, size_t len, struct kh_line *l)
 	const char *f;
 
 	memset(l, 0, sizeof(*l));
+
 	if (len && s[len - 1] == '\r')
 		len--;
+
 	n = field(s, len, &off, &f);
 	if (!n || f[0] == '#')
 		return 0;
+
 	if (f[0] == '@') {
 		if (equals(f, n, "@revoked"))
 			l->marker = KH_REVOKED;
@@ -73,12 +79,15 @@ int kh_parse_line(const char *s, size_t len, struct kh_line *l)
 			l->marker = KH_CA;
 		else
 			return -EBADMSG;
+
 		n = field(s, len, &off, &f);
 	}
+
 	l->hosts = f;
 	l->hosts_len = n;
 	l->type_len = field(s, len, &off, &l->type);
 	l->key_len = field(s, len, &off, &l->key);
+
 	/* An empty hosts field leaves the others empty too. */
 	if (!l->type_len || !l->key_len)
 		return -EBADMSG;
@@ -93,21 +102,24 @@ int kh_parse_line(const char *s, size_t len, struct kh_line *l)
 static bool match_hashed(const char *hosts, size_t len, const char *name)
 {
 	uint8_t salt[CRYPTO_HMAC_SHA1_LEN], mac[CRYPTO_HMAC_SHA1_LEN];
-	char hash[BASE64_SIZE(CRYPTO_HMAC_SHA1_LEN)];
 	size_t magic = strlen(KH_HASH_MAGIC), salt_len, n;
+	char hash[BASE64_SIZE(CRYPTO_HMAC_SHA1_LEN)];
 	const char *s, *bar;
 
 	if (len < magic || memcmp(hosts, KH_HASH_MAGIC, magic))
 		return false;
+
 	s = hosts + magic;
 	len -= magic;
 	bar = memchr(s, KH_HASH_DELIM, len);
 	if (!bar)
 		return false;
+
 	salt_len = bar - s;
 	if (base64_decode(salt, sizeof(salt), &n, s, salt_len) ||
 	    n != sizeof(salt))
 		return false;
+
 	if (crypto_hmac_sha1(salt, sizeof(salt), name, strlen(name), mac) ||
 	    base64_encode(hash, sizeof(hash), mac, sizeof(mac), true))
 		return false;
@@ -124,28 +136,36 @@ enum kh_match kh_match_hosts(const char *hosts, size_t len,
 	if (len && hosts[0] == KH_HASH_DELIM)
 		return match_hashed(hosts, len, name) ? KH_LITERAL :
 							KH_NO_MATCH;
+
 	while (i <= len) {
 		const char *end = memchr(hosts + i, ',', len - i);
-		size_t n = end ? (size_t)(end - hosts) - i : len - i;
 		const char *p = hosts + i;
-		bool negated = n && p[0] == '!';
+		bool negated;
+		size_t n;
 
+		n = end ? (size_t)(end - hosts) - i : len - i;
+		negated = n && p[0] == '!';
 		if (negated) {
 			p++;
 			n--;
 		}
+
 		if (n > KH_PATTERN_MAX)
 			return KH_NO_MATCH;
+
 		if (match_pattern(p, n, name, true)) {
 			if (negated)
 				return KH_NO_MATCH;
+
 			if (memchr(p, '*', n) || memchr(p, '?', n))
 				best = best ? best : KH_PATTERN;
 			else
 				best = KH_LITERAL;
 		}
+
 		if (!end)
 			break;
+
 		i = end - hosts + 1;
 	}
 
@@ -163,6 +183,7 @@ static bool valid_host(const char *s, size_t n)
 {
 	if (!n || n > KH_HOST_MAX)
 		return false;
+
 	for (size_t i = 0; i < n; i++) {
 		if (!name_char(s[i]) || s[i] != match_lower(s[i]))
 			return false;
@@ -179,14 +200,18 @@ static bool valid_name(const char *name)
 
 	if (name[0] != '[')
 		return valid_host(name, strlen(name));
+
 	end = strstr(name, KH_PORT_SEP);
 	if (!end || !valid_host(name + 1, end - name - 1))
 		return false;
+
 	end += strlen(KH_PORT_SEP);
+
 	/* Digits as %u writes them, from 1 to the most, but not the default. */
 	if (end[0] < '1' || end[0] > '9' || strlen(end) > KH_PORT_DIGITS ||
 	    strspn(end, "0123456789") != strlen(end))
 		return false;
+
 	port = strtol(end, NULL, DECIMAL);
 
 	return port <= KH_PORT_MAX && port != KH_DEFAULT_PORT;
@@ -199,16 +224,21 @@ int kh_name(char out[KH_NAME_MAX + 1], const char *host, unsigned int port)
 
 	if (!len || len > KH_HOST_MAX || port < 1 || port > KH_PORT_MAX)
 		return -EINVAL;
+
 	for (size_t i = 0; i < len; i++) {
 		if (!name_char(host[i]))
 			return -EINVAL;
 	}
+
 	if (port != KH_DEFAULT_PORT)
 		*p++ = '[';
+
 	for (size_t i = 0; i < len; i++)
 		*p++ = match_lower(host[i]);
+
 	if (port != KH_DEFAULT_PORT)
 		p += sprintf(p, "]:%u", port);
+
 	*p = '\0';
 
 	return 0;
@@ -232,17 +262,22 @@ static int read_line(FILE *f, char *buf, size_t size, size_t *len,
 	int c;
 
 	*skip = false;
+
 	while ((c = getc(f)) != EOF) {
 		any = true;
+
 		if (c == '\n')
 			break;
+
 		if (n < size)
 			buf[n++] = c;
 		else
 			*skip = true;
 	}
+
 	if (ferror(f))
 		return -EIO;
+
 	*len = n;
 
 	return any;
@@ -262,19 +297,24 @@ static void check_line(const struct kh_line *l, enum kh_match m,
 
 			if (n > SSH_NAME_MAX)
 				n = SSH_NAME_MAX;
+
 			memcpy(r->other_type, l->type, n);
 			r->other_type[n] = '\0';
 			r->other_at = *at;
 			r->other = true;
 		}
+
 		return;
 	}
+
 	if (hostkey_from_base64(l->key, l->key_len, key)) {
 		log_debug("%s:%lu: not a valid %s key, skipped", at->file,
 			  at->line, KEX_HOST_KEY_ALG);
 		return;
 	}
+
 	same = crypto_memeq(key, pub, sizeof(key));
+
 	if (l->marker == KH_REVOKED) {
 		if (same && r->status != KH_REVOKED_KEY) {
 			r->status = KH_REVOKED_KEY;
@@ -305,29 +345,36 @@ int kh_check_file(const char *file, const char *name,
 	f = fopen(file, "re");
 	if (!f)
 		return errno == ENOENT ? 0 : -errno;
+
 	buf = malloc(KH_LINE_MAX);
 	if (!buf) {
 		fclose(f);
 		return -ENOMEM;
 	}
+
 	while ((ret = read_line(f, buf, KH_LINE_MAX, &len, &skip)) > 0) {
 		enum kh_match m;
 
 		at.line++;
+
 		if (skip) {
 			log_debug("%s:%lu: line too long, skipped", file,
 				  at.line);
 			continue;
 		}
+
 		ret = kh_parse_line(buf, len, &l);
 		if (ret < 0)
 			log_debug("%s:%lu: malformed, skipped", file, at.line);
+
 		if (ret <= 0 || l.marker == KH_CA)
 			continue;
+
 		m = kh_match_hosts(l.hosts, l.hosts_len, name);
 		if (m)
 			check_line(&l, m, &at, pub, r);
 	}
+
 	fclose(f);
 	free(buf);
 
@@ -339,32 +386,40 @@ int kh_entry(char out[KH_ENTRY_MAX], const char *name,
 {
 	uint8_t salt[CRYPTO_HMAC_SHA1_LEN], mac[CRYPTO_HMAC_SHA1_LEN];
 	char salt64[BASE64_SIZE(CRYPTO_HMAC_SHA1_LEN)];
-	char mac64[sizeof(salt64)], key[HOSTKEY_BASE64_SIZE];
+	char mac64[BASE64_SIZE(CRYPTO_HMAC_SHA1_LEN)];
+	char key[HOSTKEY_BASE64_SIZE];
 	int err, n;
 
 	/* Nothing the file treats apart, so one line holds one entry. */
 	if (!valid_name(name))
 		return -EINVAL;
+
 	err = hostkey_base64(pub, key);
 	if (err)
 		return err;
+
 	if (!hash) {
 		n = snprintf(out, KH_ENTRY_MAX, "%s %s %s", name,
 			     KEX_HOST_KEY_ALG, key);
 		return n > 0 && (size_t)n < KH_ENTRY_MAX ? 0 : -EINVAL;
 	}
+
 	err = crypto_random(salt, sizeof(salt));
 	if (!err)
 		err = crypto_hmac_sha1(salt, sizeof(salt), name, strlen(name),
 				       mac);
+
 	if (!err)
 		err = base64_encode(salt64, sizeof(salt64), salt, sizeof(salt),
 				    true);
+
 	if (!err)
 		err = base64_encode(mac64, sizeof(mac64), mac, sizeof(mac),
 				    true);
+
 	if (err)
 		return err;
+
 	n = snprintf(out, KH_ENTRY_MAX, "%s%s|%s %s %s", KH_HASH_MAGIC,
 		     salt64, mac64, KEX_HOST_KEY_ALG, key);
 
@@ -378,6 +433,7 @@ static int write_all(int fd, const char *p, size_t n)
 
 		if (w < 0)
 			return -errno;
+
 		p += w;
 		n -= w;
 	}
@@ -388,8 +444,8 @@ static int write_all(int fd, const char *p, size_t n)
 /* Whether @file's directory is @dir. */
 static bool in_dir(const char *file, const char *dir)
 {
-	size_t n = strlen(dir);
 	const char *slash = strrchr(file, '/');
+	size_t n = strlen(dir);
 
 	return slash && (size_t)(slash - file) == n && !memcmp(file, dir, n);
 }
@@ -402,6 +458,7 @@ static int open_append(const char *file, const char *make_dir)
 	if (fd < 0 && errno == ENOENT && make_dir && in_dir(file, make_dir)) {
 		if (mkdir(make_dir, KH_DIR_MODE) && errno != EEXIST)
 			return -errno;
+
 		fd = open(file, flags, KH_FILE_MODE);
 	}
 
@@ -416,16 +473,18 @@ int kh_add(const char *file, const char *name,
 	char line[1 + KH_ENTRY_MAX + 1] = "\n";
 	const char *start = line + 1;
 	struct stat st;
-	char last;
 	int err, fd;
+	char last;
 
 	err = kh_entry(line + 1, name, pub, hash);
 	if (err)
 		return err;
+
 	strcat(line, "\n");
 	fd = open_append(file, make_dir);
 	if (fd < 0)
 		return fd;
+
 	err = fstat(fd, &st) ? -errno : 0;
 	if (!err && st.st_size > 0) {
 		ssize_t n = pread(fd, &last, 1, st.st_size - 1);
@@ -435,8 +494,10 @@ int kh_add(const char *file, const char *name,
 		else if (n == 1 && last != '\n')
 			start = line;
 	}
+
 	if (!err)
 		err = write_all(fd, start, strlen(start));
+
 	if (close(fd) && !err)
 		err = -errno;
 
@@ -483,32 +544,42 @@ static void scan_line(const struct kh_line *l, struct scan_arg *a)
 	enum kh_match m = kh_match_hosts(l->hosts, l->hosts_len, a->name);
 	uint8_t pub[CRYPTO_SIG_PUB_LEN];
 	struct kh_scan *s = a->s;
-	bool ml = mldsa_key(l, pub);
+	bool ml;
 	int i;
+
+	ml = mldsa_key(l, pub);
 
 	if (a->second) {
 		if (!m && ml && key_index(s->old[0], s->n_old, pub) >= 0)
 			s->complex = true;
+
 		return;
 	}
+
 	if (!m) {
 		if (ml && key_index(a->keys, a->n_keys, pub) >= 0)
 			s->complex = true;
+
 		return;
 	}
+
 	if (m == KH_PATTERN || !alone(l)) {
 		s->complex = true;
 		return;
 	}
+
 	if (!ml)
 		return;
+
 	i = key_index(a->keys, a->n_keys, pub);
 	if (i >= 0) {
 		s->listed[i] = true;
 		return;
 	}
+
 	if (key_index(s->old[0], s->n_old, pub) >= 0)
 		return;
+
 	if (s->n_old < ARRAY_SIZE(s->old))
 		memcpy(s->old[s->n_old++], pub, CRYPTO_SIG_PUB_LEN);
 	else
@@ -527,15 +598,18 @@ static int scan_file(const char *file, struct scan_arg *a)
 	f = fopen(file, "re");
 	if (!f)
 		return errno == ENOENT ? 0 : -errno;
+
 	buf = malloc(KH_LINE_MAX);
 	if (!buf) {
 		fclose(f);
 		return -ENOMEM;
 	}
+
 	while ((ret = read_line(f, buf, KH_LINE_MAX, &len, &skip)) > 0) {
 		if (!skip && kh_parse_line(buf, len, &l) > 0)
 			scan_line(&l, a);
 	}
+
 	fclose(f);
 	free(buf);
 
@@ -551,12 +625,16 @@ int kh_scan(const char *const *files, size_t n, const char *name,
 	int err = 0;
 
 	memset(s, 0, sizeof(*s));
+
 	if (n_keys > ARRAY_SIZE(s->listed))
 		return -E2BIG;
+
 	for (size_t i = 0; i < n && !err; i++)
 		err = scan_file(files[i], &a);
+
 	/* Then the old keys, now known, under other names. */
 	a.second = true;
+
 	for (size_t i = 0; i < n && !err; i++)
 		err = scan_file(files[i], &a);
 
@@ -578,6 +656,7 @@ static bool drops(const char *s, size_t len, const char *name,
 	    !alone(&l) || kh_match_hosts(l.hosts, l.hosts_len, name) !=
 	    KH_LITERAL || !mldsa_key(&l, pub))
 		return false;
+
 	i = key_index(keys, n_keys, pub);
 	if (i >= 0)
 		present[i] = true;
@@ -599,40 +678,50 @@ static int copy_replacing(FILE *in, FILE *out, const char *file,
 			  const char *name, const uint8_t *keys, size_t n_keys,
 			  bool add, bool hash, bool *changed)
 {
-	bool present[KH_UPDATE_KEYS_MAX] = { false };
 	char fp[HOSTKEY_FP_SIZE], entry[KH_ENTRY_MAX];
+	bool present[KH_UPDATE_KEYS_MAX] = { false };
 	uint8_t pub[CRYPTO_SIG_PUB_LEN];
 	unsigned long at = 0;
-	size_t size = 0;
 	char *line = NULL;
-	ssize_t n;
+	size_t size = 0;
 	int err = 0;
+	ssize_t n;
 
 	while (!err && (n = getline(&line, &size, in)) >= 0) {
 		at++;
+
 		if (n && line[n - 1] == '\n')
 			n--;
+
 		if (!drops(line, n, name, keys, n_keys, present, pub)) {
 			err = put_line(out, line, n);
 			continue;
 		}
+
 		*changed = true;
+
 		if (!hostkey_fingerprint(pub, fp))
 			log_info("%s:%lu: removed %s, which %s no longer has",
 				 file, at, fp, name);
 	}
+
 	if (!err && ferror(in))
 		err = -EIO;
+
 	free(line);
+
 	for (size_t i = 0; add && i < n_keys && !err; i++) {
 		const uint8_t *key = keys + i * CRYPTO_SIG_PUB_LEN;
 
 		if (present[i])
 			continue;
+
 		err = kh_entry(entry, name, key, hash);
 		if (!err)
 			err = put_line(out, entry, strlen(entry));
+
 		*changed = true;
+
 		if (!err && !hostkey_fingerprint(key, fp))
 			log_info("%s: added %s, which %s proved it has", file,
 				 fp, name);
@@ -660,12 +749,16 @@ static int swap_in(const char *file, const char *temp)
 
 	if (!old)
 		return -ENOMEM;
+
 	if (unlink(old) && errno != ENOENT)
 		err = -errno;
+
 	if (!err && link(file, old))
 		err = -errno;
+
 	if (!err && rename(temp, file))
 		err = -errno;
+
 	free(old);
 
 	return err;
@@ -674,52 +767,69 @@ static int swap_in(const char *file, const char *temp)
 int kh_replace(const char *file, const char *name, const uint8_t *keys,
 	       size_t n_keys, bool add, bool hash, bool *changed)
 {
-	char *temp = NULL;
 	FILE *in, *out = NULL;
-	struct stat st;
+	char *temp = NULL;
 	int err = 0, fd;
+	struct stat st;
 
 	*changed = false;
+
 	if (n_keys > KH_UPDATE_KEYS_MAX)
 		return -E2BIG;
+
 	in = fopen(file, "re");
 	if (!in)
 		return errno == ENOENT ? 0 : -errno;
+
 	if (fstat(fileno(in), &st))
 		err = -errno;
+
 	if (!err)
 		temp = with_suffix(file, KH_TEMP_SUFFIX);
+
 	if (!err && !temp)
 		err = -ENOMEM;
+
 	fd = err ? -1 : mkstemp(temp);
 	if (!err && fd < 0)
 		err = -errno;
+
 	if (!err && fchmod(fd, st.st_mode & KH_MODE_BITS))
 		err = -errno;
+
 	if (!err) {
 		out = fdopen(fd, "w");
 		if (!out)
 			err = -errno;
 	}
+
 	if (!err)
 		err = copy_replacing(in, out, file, name, keys, n_keys, add,
 				     hash, changed);
+
 	if (!err && fflush(out))
 		err = -errno;
+
 	if (!err && fsync(fileno(out)))
 		err = -errno;
+
 	if (out) {
 		if (fclose(out) && !err)
 			err = -errno;
 	} else if (fd >= 0) {
 		close(fd);
 	}
+
 	fclose(in);
+
 	if (!err && *changed)
 		err = swap_in(file, temp);
+
 	if (temp && (err || !*changed))
 		unlink(temp);
+
 	free(temp);
+
 	if (err)
 		*changed = false;
 

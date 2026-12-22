@@ -46,6 +46,7 @@ TEST(memeq)
 	memcpy(b, a, sizeof(b));
 	CHECK(crypto_memeq(a, b, sizeof(a)));
 	CHECK(crypto_memeq(a, b, 0));
+
 	for (size_t i = 0; i < sizeof(a); i++) {
 		b[i] ^= 0x01;
 		CHECK(!crypto_memeq(a, b, sizeof(a)));

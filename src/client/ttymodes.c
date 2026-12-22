@@ -137,17 +137,20 @@ size_t ttymodes_encode(const struct termios *t, uint8_t out[TTYMODES_MAX])
 
 	n += put(out + n, TTY_OP_ISPEED, baud(cfgetispeed(t)));
 	n += put(out + n, TTY_OP_OSPEED, baud(cfgetospeed(t)));
+
 	for (size_t i = 0; i < ARRAY_SIZE(chars); i++) {
 		cc_t c = t->c_cc[chars[i].index];
 
 		n += put(out + n, chars[i].op,
 			 c == _POSIX_VDISABLE ? TTY_CHAR_OFF : c);
 	}
+
 	for (size_t i = 0; i < ARRAY_SIZE(flags); i++) {
 		bool on = field_of(t, flags[i].field) & flags[i].bit;
 
 		n += put(out + n, flags[i].op, on);
 	}
+
 	n += put(out + n, TTY_OP_CS7, (t->c_cflag & CSIZE) == CS7);
 	n += put(out + n, TTY_OP_CS8, (t->c_cflag & CSIZE) == CS8);
 	out[n++] = TTY_OP_END;

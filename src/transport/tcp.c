@@ -50,6 +50,7 @@ static void tcp_drop_socket(struct tcp_transport *tt)
 {
 	if (tt->io.in >= 0)
 		close(tt->io.in);
+
 	tt->io.in = -1;
 	tt->io.out = -1;
 }
@@ -75,9 +76,11 @@ static int tcp_opened(struct tcp_transport *tt)
 	/* SSH packets are small and interactive. */
 	if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) < 0)
 		return -errno;
+
 	err = fdio_init(&tt->io, fd, fd);
 	if (err)
 		return err;
+
 	tt->t.state = TRANSPORT_OPEN;
 
 	return 0;
@@ -88,8 +91,10 @@ static int tcp_try_next(struct tcp_transport *tt)
 {
 	while (tt->next < tt->naddrs) {
 		const struct tcp_addr *a = &tt->addrs[tt->next++];
-		const struct sockaddr *sa = (const struct sockaddr *)&a->addr;
+		const struct sockaddr *sa;
 		int fd;
+
+		sa = (const struct sockaddr *)&a->addr;
 
 		tcp_describe(tt, a);
 		fd = socket(sa->sa_family,
@@ -98,16 +103,20 @@ static int tcp_try_next(struct tcp_transport *tt)
 			tt->err = -errno;
 			continue;
 		}
+
 		tt->io.in = fd;
 		tt->io.out = fd;
+
 		if (!connect(fd, sa, a->len))
 			return tcp_opened(tt);
+
 		if (errno == EINPROGRESS) {
 			tt->t.state = TRANSPORT_CONNECTING;
 			tt->deadline = tt->timeout_ms > 0 ?
 				       now_ms() + tt->timeout_ms : 0;
 			return 0;
 		}
+
 		tt->err = -errno;
 		tcp_drop_socket(tt);
 	}
@@ -134,12 +143,15 @@ static int tcp_take_addrs(struct tcp_transport *tt, const struct addrinfo *ai)
 
 	for (const struct addrinfo *p = ai; p; p = p->ai_next)
 		n++;
+
 	tt->addrs = calloc(n, sizeof(*tt->addrs));
 	if (!tt->addrs)
 		return -ENOMEM;
+
 	for (const struct addrinfo *p = ai; p; p = p->ai_next) {
 		if (p->ai_addrlen > sizeof(tt->addrs[0].addr))
 			continue;
+
 		memcpy(&tt->addrs[tt->naddrs].addr, p->ai_addr, p->ai_addrlen);
 		tt->addrs[tt->naddrs++].len = p->ai_addrlen;
 	}
@@ -150,11 +162,11 @@ static int tcp_take_addrs(struct tcp_transport *tt, const struct addrinfo *ai)
 /* Name resolution blocks; nothing after it does. */
 static int tcp_connect(struct transport *t)
 {
+	struct tcp_transport *tt = to_tcp(t);
 	const struct addrinfo hints = {
 		.ai_family = AF_UNSPEC,
 		.ai_socktype = SOCK_STREAM,
 	};
-	struct tcp_transport *tt = to_tcp(t);
 	struct addrinfo *ai;
 	int ret;
 
@@ -165,8 +177,10 @@ static int tcp_connect(struct transport *t)
 				 tt->host, tt->port, gai_strerror(ret));
 			return gai_errno(ret);
 		}
+
 		ret = tcp_take_addrs(tt, ai);
 		freeaddrinfo(ai);
+
 		if (ret)
 			return ret;
 	}
@@ -191,8 +205,10 @@ static int tcp_pollfds(struct transport *t, bool want_write,
 
 	if (t->state == TRANSPORT_OPEN)
 		return fdio_pollfds(&tt->io, want_write, fds, max);
+
 	if (max < 1)
 		return -EINVAL;
+
 	fds[0] = (struct pollfd){ tt->io.in, POLLOUT, 0 };
 
 	return 1;
@@ -205,6 +221,7 @@ static int tcp_timeout(const struct transport *t)
 
 	if (t->state != TRANSPORT_CONNECTING || !tt->deadline)
 		return -1;
+
 	now = now_ms();
 
 	return now >= tt->deadline ? 0 : (int)(tt->deadline - now);
@@ -215,6 +232,7 @@ static int tcp_attempt_done(struct tcp_transport *tt, int err)
 {
 	if (!err)
 		return tcp_opened(tt);
+
 	tt->err = err;
 	tcp_drop_socket(tt);
 
@@ -235,8 +253,10 @@ static int tcp_process(struct transport *t, const struct pollfd *fds,
 		if (getsockopt(tt->io.in, SOL_SOCKET, SO_ERROR, &soerr,
 			       &len) < 0)
 			soerr = errno;
+
 		return tcp_attempt_done(tt, -soerr);
 	}
+
 	if (tt->deadline && now_ms() >= tt->deadline)
 		return tcp_attempt_done(tt, -ETIMEDOUT);
 
@@ -273,9 +293,11 @@ int transport_tcp_new_addrs(struct transport **tp,
 
 	if (!n)
 		return -EINVAL;
+
 	err = transport_tcp_new(tp, "test", "0", timeout_ms);
 	if (err)
 		return err;
+
 	tt = to_tcp(*tp);
 	tt->addrs = calloc(n, sizeof(*addrs));
 	if (!tt->addrs) {
@@ -283,6 +305,7 @@ int transport_tcp_new_addrs(struct transport **tp,
 		*tp = NULL;
 		return -ENOMEM;
 	}
+
 	memcpy(tt->addrs, addrs, n * sizeof(*addrs));
 	tt->naddrs = n;
 
@@ -295,11 +318,14 @@ int transport_tcp_new(struct transport **tp, const char *host,
 	struct tcp_transport *tt;
 
 	*tp = NULL;
+
 	if (!*host || !*port)
 		return -EINVAL;
+
 	tt = calloc(1, sizeof(*tt));
 	if (!tt)
 		return -ENOMEM;
+
 	tt->t.ops = &tcp_ops;
 	tt->t.state = TRANSPORT_NEW;
 	tt->io.in = -1;
@@ -311,6 +337,7 @@ int transport_tcp_new(struct transport **tp, const char *host,
 		tcp_close(&tt->t);
 		return -ENOMEM;
 	}
+
 	tcp_describe(tt, NULL);
 	*tp = &tt->t;
 

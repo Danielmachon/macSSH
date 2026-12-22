@@ -161,14 +161,15 @@ static size_t plain_blob_len;
 
 static void decode_plain(void)
 {
-	static char b64[TEXT_MAX];
 	const char *s = plain_key + strlen(BEGIN);
+	static char b64[TEXT_MAX];
 	size_t n = 0;
 
 	for (; strncmp(s, END, strlen(END)); s++) {
 		if (*s != '\n')
 			b64[n++] = *s;
 	}
+
 	CHECK_EQ(base64_decode(plain_blob, sizeof(plain_blob), &plain_blob_len,
 			       b64, n), 0);
 }
@@ -193,14 +194,15 @@ static int parse_blob(const uint8_t *blob, size_t len, struct keyfile *k)
 TEST(openssh_key)
 {
 	uint8_t sig[CRYPTO_SIG_LEN];
-	char fp[HOSTKEY_FP_SIZE];
 	struct crypto_sig_key *key;
+	char fp[HOSTKEY_FP_SIZE];
 	struct keyfile k;
 
 	CHECK_EQ(keyfile_parse(plain_key, strlen(plain_key), &k), 0);
 	CHECK_EQ(hostkey_fingerprint(k.pub, fp), 0);
 	CHECK(!strcmp(fp, PLAIN_FP));
 	CHECK(!strcmp(k.comment, "test"));
+
 	/* It signs, and the public key checks it. */
 	CHECK_EQ(crypto_sig_key_new(&key, k.priv, sizeof(k.priv)), 0);
 	CHECK_EQ(crypto_sig_sign(key, "m", 1, sig, sizeof(sig)), 0);
@@ -222,11 +224,14 @@ TEST(text)
 
 	/* CR LF line ends, and text around the key. */
 	n = snprintf(text, sizeof(text), "junk\r\n");
+
 	for (const char *s = plain_key; *s; s++) {
 		if (*s == '\n')
 			text[n++] = '\r';
+
 		text[n++] = *s;
 	}
+
 	n += snprintf(text + n, sizeof(text) - n, "more\n");
 	CHECK_EQ(keyfile_parse(text, n, &k), 0);
 	keyfile_wipe(&k);
@@ -234,8 +239,10 @@ TEST(text)
 	/* Every cut is refused. */
 	for (size_t i = 0; i < strlen(plain_key) - 1; i++)
 		CHECK(keyfile_parse(plain_key, i, &k) < 0);
+
 	CHECK_EQ(keyfile_parse("", 0, &k), -EBADMSG);
 	CHECK_EQ(keyfile_parse(BEGIN END, strlen(BEGIN END), &k), -EBADMSG);
+
 	/* Whitespace inside the base64 is not base64. */
 	snprintf(text, sizeof(text), "%s", plain_key);
 	text[strlen(BEGIN) + 5] = ' ';
@@ -261,8 +268,8 @@ static bool is_zero(const void *p, size_t n)
 TEST(every_byte)
 {
 	static uint8_t blob[BLOB_MAX];
-	struct keyfile k;
 	size_t comment = 0;
+	struct keyfile k;
 	int err;
 
 	/* The comment, "test", is followed by padding to the end. */
@@ -272,11 +279,14 @@ TEST(every_byte)
 			break;
 		}
 	}
+
 	CHECK(comment);
+
 	for (size_t i = 0; i < plain_blob_len; i++) {
 		memcpy(blob, plain_blob, plain_blob_len);
 		blob[i] ^= 0x01;
 		err = parse_blob(blob, plain_blob_len, &k);
+
 		if (i >= comment - 1 && i < comment + 4) {
 			CHECK_EQ(err, 0);
 			CHECK(strcmp(k.comment, "test"));
@@ -287,6 +297,7 @@ TEST(every_byte)
 			/* Nothing is left behind. */
 			CHECK(is_zero(&k, sizeof(k)));
 		}
+
 		keyfile_wipe(&k);
 	}
 }
@@ -325,14 +336,18 @@ static int rebuilt(size_t priv_len, size_t comment_len, size_t pad,
 	CHECK_EQ(buf_put_cstring(&pub, KEX_HOST_KEY_ALG), 0);
 	CHECK_EQ(buf_put_string(&pub, from.pub, sizeof(from.pub)), 0);
 	CHECK_EQ(buf_put_string(&b, pub.data, pub.len), 0);
+
 	for (int i = 0; i < 2; i++)
 		CHECK_EQ(buf_put_u32(&part, 7), 0);
+
 	CHECK_EQ(buf_put_cstring(&part, KEX_HOST_KEY_ALG), 0);
 	CHECK_EQ(buf_put_string(&part, from.pub, sizeof(from.pub)), 0);
 	CHECK_EQ(buf_put_string(&part, priv, priv_len), 0);
 	CHECK_EQ(buf_put_string(&part, comment, comment_len), 0);
+
 	for (size_t i = 1; i <= pad; i++)
 		CHECK_EQ(buf_put_u8(&part, i), 0);
+
 	CHECK_EQ(buf_put_string(&b, part.data, part.len), 0);
 	err = parse_blob(b.data, b.len, k);
 	keyfile_wipe(&from);
@@ -355,15 +370,18 @@ TEST(private_part)
 	CHECK_EQ(rebuilt(CRYPTO_SIG_PRIV_LEN, 4, 1, &k), 0);
 	CHECK(!strcmp(k.comment, "cccc"));
 	keyfile_wipe(&k);
+
 	/* No padding to a whole block, or a whole block more of it. */
 	CHECK_EQ(rebuilt(CRYPTO_SIG_PRIV_LEN, 4, 0, &k), -EBADMSG);
 	CHECK_EQ(rebuilt(CRYPTO_SIG_PRIV_LEN, 4, 9, &k), -EBADMSG);
 	CHECK_EQ(rebuilt(CRYPTO_SIG_PRIV_LEN, 5, 0, &k), 0);
 	keyfile_wipe(&k);
 	CHECK_EQ(rebuilt(CRYPTO_SIG_PRIV_LEN, 5, 8, &k), -EBADMSG);
+
 	/* A private key a byte longer. */
 	CHECK_EQ(rebuilt(CRYPTO_SIG_PRIV_LEN + 1, 4, 0, &k), -EBADMSG);
 	CHECK(is_zero(&k, sizeof(k)));
+
 	/* A long comment is cut. */
 	CHECK_EQ(rebuilt(CRYPTO_SIG_PRIV_LEN, 2 * KEYFILE_COMMENT_MAX - 3, 0,
 			 &k), 0);
@@ -385,8 +403,10 @@ TEST(built)
 	CHECK_EQ(buf_put_cstring(&pub, "ssh-ed25519"), 0);
 	CHECK_EQ(buf_put_string(&pub, ed25519_pub, sizeof(ed25519_pub)), 0);
 	CHECK_EQ(buf_put_string(&b, pub.data, pub.len), 0);
+
 	for (int i = 0; i < 2; i++)
 		CHECK_EQ(buf_put_u32(&priv, 7), 0);
+
 	CHECK_EQ(buf_put_cstring(&priv, "ssh-ed25519"), 0);
 	CHECK_EQ(buf_put_string(&b, priv.data, priv.len), 0);
 	CHECK_EQ(parse_blob(b.data, b.len, &k), -ENOKEY);
@@ -399,6 +419,7 @@ TEST(built)
 	put_header(&b, "aes256-ctr", 1);
 	CHECK_EQ(parse_blob(b.data, b.len, &k), -EKEYREJECTED);
 	buf_free(&b);
+
 	for (uint32_t n = 0; n <= 2; n += 2) {
 		size_t head = sizeof("openssh-key-v1") + 3 * 4 + 4 + 4 + 4;
 
@@ -420,8 +441,10 @@ static void put(const char *path, const char *text, size_t len, mode_t mode)
 	FILE *f = fopen(path, "w");
 
 	CHECK(f);
+
 	if (!f)
 		return;
+
 	CHECK_EQ(fwrite(text, 1, len, f), len);
 	fclose(f);
 	CHECK_EQ(chmod(path, mode), 0);
@@ -438,6 +461,7 @@ TEST(read)
 	CHECK_EQ(keyfile_read(path, &k), 0);
 	CHECK(!strcmp(k.comment, "test"));
 	keyfile_wipe(&k);
+
 	/* Others may read it: refused, as OpenSSH does. */
 	CHECK_EQ(chmod(path, 0640), 0);
 	CHECK_EQ(keyfile_read(path, &k), -EPERM);
@@ -460,8 +484,10 @@ TEST(read)
 int main(void)
 {
 	test_tmpdir(dir, sizeof(dir), "test_keyfile");
+
 	if (crypto_init())
 		return EXIT_FAILURE;
+
 	decode_plain();
 	RUN(openssh_key);
 	RUN(text);

@@ -16,6 +16,7 @@ bool match_pattern(const char *p, size_t plen, const char *s, bool fold)
 			c = match_lower(c);
 			d = match_lower(d);
 		}
+
 		if (pi < plen && c == '*') {
 			starred = true;
 			star = pi++;
@@ -31,6 +32,7 @@ bool match_pattern(const char *p, size_t plen, const char *s, bool fold)
 			return false;
 		}
 	}
+
 	while (pi < plen && p[pi] == '*')
 		pi++;
 
