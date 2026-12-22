@@ -1045,6 +1045,91 @@ TEST(pump_ended)
 	close(null);
 }
 
+/* A pump that holds the loop itself, and one end of its input. */
+struct holder {
+	struct loop_owner own;
+	struct pump p;
+	int in;
+	bool told;		/* the last request came */
+};
+
+static int holder_told(struct loop *l, void *arg, struct rd *r)
+{
+	struct holder *h = arg;
+
+	h->told = true;
+	loop_release(l);
+
+	return 0;
+}
+
+static int holder_event(struct loop *l, void *arg, struct channel *ch, int ev)
+{
+	struct holder *h = arg;
+
+	if (ev == CHANNEL_OPENED)
+		pump_start(&h->p);
+
+	/* Input after the server's EOF, which is no end of ours. */
+	if (ev == CHANNEL_EOF)
+		CHECK_EQ(write(h->in, "in", 2), 2);
+
+	return pump_event(&h->p, ev);
+}
+
+static const struct loop_owner_ops holder_ops = { .event = holder_event };
+
+/*
+ * The hold of a pump goes once, when its channel is closed, or with the
+ * pump: what else holds the loop holds it after.
+ */
+TEST(pump_holds)
+{
+	struct pump_opts o = { .out = -1, .err = -1, .hold = true };
+	struct holder h = { 0 };
+	struct channel *ch;
+	struct run r;
+	int in[2];
+
+	CHECK_EQ(pipe(in), 0);
+	CHECK_EQ(start(&r, KEXED CONFIRM_HEX("00001000", "00001000")
+		"packet 60 00000000\n"
+		"expect 94 00000005 00000002 696e\n"
+		"packet 61 00000000\n"
+		"expect 97 00000005\n"
+		"sleep 200\n"
+		"packet 50 " TEST_REQ_HEX " 01\n"
+		"expect 82\n"
+		"packet 50 " DONE_REQ_HEX " 00\n"
+		"sleep 500\n"), 0);
+	CHECK_EQ(loop_on_request(&r.l, DONE_REQ, holder_told, &h), 0);
+	CHECK_EQ(channel_open_session(&r.c.chans, &ch), 0);
+	h.own = (struct loop_owner){ &holder_ops, &h };
+	h.in = in[1];
+	o.in = in[0];
+	loop_own(ch, &h.own);
+	CHECK_EQ(pump_init(&h.p, &r.l, ch, &o), 0);
+	CHECK_EQ(r.l.holds, 1);
+
+	/* This one is let go by the last request. */
+	loop_hold(&r.l);
+	CHECK_EQ(loop_run(&r.l), 0);
+	CHECK(h.told);
+	CHECK(ch->state == CHANNEL_DONE);
+	CHECK_EQ(r.l.holds, 0);
+	pump_fini(&h.p);
+	CHECK_EQ(r.l.holds, 0);
+
+	/* A pump that ends before its channel. */
+	CHECK_EQ(pump_init(&h.p, &r.l, ch, &o), 0);
+	CHECK_EQ(r.l.holds, 1);
+	pump_fini(&h.p);
+	CHECK_EQ(r.l.holds, 0);
+	stop(&r);
+	close(in[0]);
+	close(in[1]);
+}
+
 /* Fill @fd, which does not block, until it takes no more. */
 static size_t fill(int fd)
 {
@@ -1449,6 +1534,7 @@ int main(int argc, char **argv)
 	RUN(pump_gone);
 	RUN(pump_socket);
 	RUN(pump_ended);
+	RUN(pump_holds);
 	RUN(pump_slow_reader);
 	RUN(pump_refused);
 	RUN(pump_full_disk);

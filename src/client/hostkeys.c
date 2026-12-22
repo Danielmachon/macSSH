@@ -254,6 +254,19 @@ static int check_proof(const struct hostkeys *h, const struct conn *c,
 	return err;
 }
 
+/* The list, as a global request, which is taken whatever comes of it. */
+static int listed(struct loop *l, void *arg, struct rd *r)
+{
+	int err = hostkeys_offered(arg, l->c, r);
+
+	return err ? err : 1;
+}
+
+int hostkeys_watch(struct hostkeys *h, struct loop *l)
+{
+	return loop_on_request(l, HOSTKEYS_ADVERT, listed, h);
+}
+
 int hostkeys_proved(struct hostkeys *h, struct conn *c, const uint8_t *pl,
 		    size_t len)
 {

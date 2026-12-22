@@ -18,6 +18,20 @@ macssh \- strictly post-quantum SSH client
 .RI [ command ]
 .br
 .B macssh
+.RB [ \-qvT ]
+.RB [ \-F
+.IR file ]
+.RB [ \-l
+.IR user ]
+.RB [ \-o
+.IR option ]
+.RB [ \-p
+.IR port ]
+.B \-W
+.IB host : port
+.RI [ user @] host
+.br
+.B macssh
 .RB [ \-h ]
 .RB [ \-V ]
 .RB [ \-\-selftest ]
@@ -111,6 +125,29 @@ Say more: debug messages; twice, more still.
 .TP
 .B \-V
 Print the version.
+.TP
+.BI \-W " host" : port
+Pass stdin and stdout to
+.I host
+and
+.IR port ,
+as the server reaches them, and run no command.
+An IPv6 address goes in brackets.
+With a slash in it, the argument is the path of a Unix socket at the
+server.
+macssh ends once the other end has closed the connection; the end of
+stdin is passed on.
+.IP
+As a
+.B ProxyCommand
+it makes the server a jump host:
+.IP
+.EX
+macssh \-o 'ProxyCommand macssh \-W "[%h]:%p" jump\-host' host
+.EE
+.IP
+The jump host sees only encrypted bytes: the connection through it is
+checked and protected as any other.
 .TP
 .B \-\-probe
 Connect, check the host key and stop, asking nothing and writing
@@ -269,7 +306,9 @@ The remote command's exit status, or:
 .TP
 .B 0
 .B \-\-probe
-reached the server.
+reached the server, or both ways of
+.B \-W
+have ended.
 .TP
 .B 1
 The server was refused before login: for what it offers, such as no
@@ -278,8 +317,10 @@ strict key exchange, or for its host key, changed, revoked or not
 accepted.
 .TP
 .B 255
-Any other error: usage, configuration, the connection, login, or the
-remote command ended by a signal.
+Any other error: usage, configuration, the connection, login, the
+remote command ended by a signal, or a
+.B \-W
+that the server could not connect or whose output could not be written.
 .SH FILES
 .TP
 .I ~/.config/macssh/config

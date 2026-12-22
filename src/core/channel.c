@@ -10,6 +10,7 @@
 
 #define CHANNEL_SESSION		"session"
 #define CHANNEL_DIRECT_TCPIP	"direct-tcpip"
+#define CHANNEL_DIRECT_UNIX	"direct-streamlocal@openssh.com"
 /* RFC 4254 section 5.2: the one kind of extended data. */
 #define EXTENDED_STDERR		1
 /* A DATA message: its type, the channel and the data's length. */
@@ -42,7 +43,7 @@ enum {
 static const char *const known_kinds[] = {
 	CHANNEL_SESSION, "x11", "forwarded-tcpip", CHANNEL_DIRECT_TCPIP,
 	"auth-agent@openssh.com", "agent-connect",
-	"forwarded-streamlocal@openssh.com", "direct-streamlocal@openssh.com",
+	"forwarded-streamlocal@openssh.com", CHANNEL_DIRECT_UNIX,
 	"tun@openssh.com",
 };
 
@@ -289,17 +290,18 @@ int channel_open_session(struct channels *t, struct channel **ch)
 	return channel_open(t, CHANNEL_SESSION, NULL, 0, ch);
 }
 
-int channel_open_direct_tcpip(struct channels *t, const char *host,
-			      uint32_t port, const char *orig,
-			      uint32_t orig_port, struct channel **ch)
+/* Where to, or a Unix socket if @port is NULL, and the client's end. */
+static int open_direct(struct channels *t, const char *kind, const char *to,
+		       const uint32_t *port, const char *orig,
+		       uint32_t orig_port, struct channel **ch)
 {
 	struct buf b;
 	int err;
 
 	buf_init(&b, PACKET_PAYLOAD_MAX - OPEN_ROOM);
-	err = buf_put_cstring(&b, host);
-	if (!err)
-		err = buf_put_u32(&b, port);
+	err = buf_put_cstring(&b, to);
+	if (!err && port)
+		err = buf_put_u32(&b, *port);
 
 	if (!err)
 		err = buf_put_cstring(&b, orig);
@@ -308,11 +310,27 @@ int channel_open_direct_tcpip(struct channels *t, const char *host,
 		err = buf_put_u32(&b, orig_port);
 
 	if (!err)
-		err = channel_open(t, CHANNEL_DIRECT_TCPIP, b.data, b.len, ch);
+		err = channel_open(t, kind, b.data, b.len, ch);
 
 	buf_free(&b);
 
 	return err;
+}
+
+int channel_open_direct_tcpip(struct channels *t, const char *host,
+			      uint32_t port, const char *orig,
+			      uint32_t orig_port, struct channel **ch)
+{
+	return open_direct(t, CHANNEL_DIRECT_TCPIP, host, &port, orig,
+			   orig_port, ch);
+}
+
+int channel_open_direct_unix(struct channels *t, const char *path,
+			     const char *orig, uint32_t orig_port,
+			     struct channel **ch)
+{
+	return open_direct(t, CHANNEL_DIRECT_UNIX, path, NULL, orig,
+			   orig_port, ch);
 }
 
 static bool usable(const struct channel *ch)

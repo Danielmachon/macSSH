@@ -19,10 +19,12 @@
 #include "client/config.h"
 #include "client/conn.h"
 #include "client/explain.h"
+#include "client/fwdspec.h"
 #include "client/knownhosts.h"
 #include "client/login.h"
 #include "client/prompt.h"
 #include "client/session.h"
+#include "client/stdiofwd.h"
 #include "crypto/crypto.h"
 #include "util/log.h"
 
@@ -36,7 +38,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:hl:o:p:qtTvV"
+#define SHORT_OPTS	"+:F:hl:o:p:qtTvVW:"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -76,6 +78,8 @@ struct args {
 	char *host;
 	char **command;		/* NULL-terminated, maybe empty */
 	enum config_tty tty;	/* -t, -tt, -T; unset if none */
+	const char *stdio;	/* -W, NULL if not given, and what it says */
+	struct fwdspec_end stdio_to;
 	/* -o and -p, in their order, the first value of each counting. */
 	struct opt *opts;
 	size_t n_opts;
@@ -85,6 +89,8 @@ static void print_usage(FILE *f)
 {
 	fprintf(f, "usage: macssh [-qtTv] [-F file] [-l user] [-o option] "
 		"[-p port] [--probe] [user@]host [command]\n"
+		"       macssh [-qvT] [-F file] [-l user] [-o option] "
+		"[-p port] -W host:port [user@]host\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
 
@@ -202,6 +208,35 @@ static int add_port(struct args *a, const char *s)
 	return 0;
 }
 
+/* Keep -W @s: a host and port, or a Unix socket's path. */
+static int set_stdio(struct args *a, const char *s)
+{
+	struct fwdspec f;
+	int err;
+
+	if (a->stdio) {
+		log_err("-W is given twice, but there is one stdin and stdout");
+		return -EINVAL;
+	}
+
+	/* As OpenSSH: a listening end, as -D takes, is where to connect. */
+	err = fwdspec_parse(&f, s, FWDSPEC_DYNAMIC, NULL);
+	if (!err && !f.listen.path[0] && !f.listen.host[0])
+		err = -EINVAL;
+
+	if (err) {
+		log_err("bad -W '%s': %s", s, err == -EINVAL ?
+			"give host:port, [IPv6 address]:port or the path of a "
+			"Unix socket" : strerror(-err));
+		return err;
+	}
+
+	a->stdio = s;
+	a->stdio_to = f.listen;
+
+	return 0;
+}
+
 /* Take the options from @argv[1] on: the index of the first other. */
 static int parse_opts(int argc, char **argv, struct args *a)
 {
@@ -249,6 +284,10 @@ static int parse_opts(int argc, char **argv, struct args *a)
 			break;
 		case 'V':
 			a->version = true;
+			break;
+		case 'W':
+			if (set_stdio(a, optarg))
+				return -EINVAL;
 			break;
 		case OPT_SELFTEST:
 			a->selftest = true;
@@ -337,8 +376,14 @@ static int parse_args(int argc, char **argv, struct args *a)
 	}
 
 	a->command = argv + i + 1;
-	if (a->probe && *a->command) {
-		log_err("--probe runs no command");
+	if ((a->probe || a->stdio) && *a->command) {
+		log_err("%s runs no command", a->probe ? "--probe" : "-W");
+		return -EINVAL;
+	}
+
+	if (a->probe && a->stdio) {
+		log_err("--probe connects to the host alone, so it takes no "
+			"-W");
 		return -EINVAL;
 	}
 
@@ -506,23 +551,38 @@ static char *join(char **words)
 	return s;
 }
 
-/* Log in and run the session: the exit status. */
-static int session(struct conn *c, const struct args *a)
+static int log_in(struct conn *c)
 {
-	enum config_tty mode = a->tty ? a->tty : c->cfg->request_tty;
-	int err = login_run(c), ret;
-	struct session_opts o = {
-		.in = STDIN_FILENO, .out = STDOUT_FILENO, .err = STDERR_FILENO,
-	};
-	char *command;
+	int err = login_run(c);
 
 	/* Refusals are said as they come; the connection's errors not. */
 	if (err && err != -EACCES && err != -ENOKEY && err != -ENOTSUP &&
 	    err != -EINVAL)
 		conn_explain(c, err);
 
-	if (err)
-		return EXIT_ERROR;
+	return err;
+}
+
+/* -W, which has no session: the exit status. */
+static int forward(struct conn *c, const struct args *a)
+{
+	const struct stdiofwd_opts o = {
+		.to = &a->stdio_to,
+		.in = STDIN_FILENO, .out = STDOUT_FILENO, .err = STDERR_FILENO,
+	};
+
+	return stdiofwd_run(c, &o);
+}
+
+/* The session: the exit status. */
+static int session(struct conn *c, const struct args *a)
+{
+	enum config_tty mode = a->tty ? a->tty : c->cfg->request_tty;
+	struct session_opts o = {
+		.in = STDIN_FILENO, .out = STDOUT_FILENO, .err = STDERR_FILENO,
+	};
+	char *command;
+	int ret;
 
 	command = join(a->command);
 	if (*a->command && !command) {
@@ -578,10 +638,12 @@ static int run(const struct args *a)
 	} else {
 		conn_verdict(&c);
 
-		if (!a->probe)
-			ret = session(&c, a);
-		else if (!print_line(&c))
-			ret = EXIT_REACHED;
+		if (a->probe)
+			ret = print_line(&c) ? EXIT_ERROR : EXIT_REACHED;
+		else if (log_in(&c))
+			ret = EXIT_ERROR;
+		else
+			ret = a->stdio ? forward(&c, a) : session(&c, a);
 	}
 
 	conn_close(&c);

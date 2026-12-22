@@ -48,8 +48,6 @@ struct run {
 	/* The host key update, after login. */
 	struct hostkeys hk;
 	bool start_due, started;
-	/* Closed by both sides; and the loop let go once all is written. */
-	bool closed, released;
 	enum request requests[REQUESTS_MAX];
 	size_t n_requests, n_replies;
 };
@@ -173,17 +171,6 @@ static int reply(struct run *r)
 	return 0;
 }
 
-/* The server's list of its host keys. */
-static int host_keys(struct loop *l, void *arg, struct rd *rd)
-{
-	struct run *r = arg;
-	int err;
-
-	err = hostkeys_offered(&r->hk, r->c, rd);
-
-	return err ? err : 1;
-}
-
 /* The session channel's events; its data is the pump's. */
 static int event(struct loop *l, void *arg, struct channel *ch, int ev)
 {
@@ -197,9 +184,6 @@ static int event(struct loop *l, void *arg, struct channel *ch, int ev)
 		return conn_no_more_sessions(r->c);
 	case CHANNEL_REPLY:
 		return reply(r);
-	case CHANNEL_CLOSED:
-		r->closed = true;
-		return pump_event(&r->pump, ev);
 	default:
 		return pump_event(&r->pump, ev);
 	}
@@ -220,16 +204,9 @@ static int window_changed(struct run *r)
 	return channel_window_change(r->ch, &ws);
 }
 
-/* Closed by both sides, and all its output written. */
-static bool may_end(const struct run *r)
-{
-	return r->closed && !r->released && pump_drained(&r->pump);
-}
-
 /*
  * The requests once the channel is open, unless the server has closed
- * it meanwhile, as it may during a key exchange; and the loop let go
- * once the channel is closed and all its output written.
+ * it meanwhile, as it may during a key exchange.
  */
 static int session_work(struct loop *l, void *arg)
 {
@@ -240,25 +217,13 @@ static int session_work(struct loop *l, void *arg)
 	if (ch->state != CHANNEL_OPEN || ch->close_sent)
 		r->start_due = false;
 
-	if (r->start_due && !kex_busy(&r->c->k))
-		return start(r);
-
-	if (may_end(r)) {
-		r->released = true;
-		loop_release(l);
-	}
-
-	return 0;
+	return r->start_due && !kex_busy(&r->c->k) ? start(r) : 0;
 }
 
 static void session_pollfds(struct loop *l, void *arg, struct pollfd *fds,
 			    size_t n, int *timeout_ms)
 {
 	fds[0] = (struct pollfd){ tty_winch_fd(), POLLIN, 0 };
-
-	/* The pump may have written the last after our turn to work. */
-	if (may_end(arg))
-		*timeout_ms = 0;
 }
 
 static int session_process(struct loop *l, void *arg,
@@ -302,6 +267,7 @@ static int run_loop(struct run *r)
 		.out_name = "stdout", .err_name = "stderr",
 		/* Its output can go nowhere: the command is ended. */
 		.close_if_gone = true,
+		.hold = true,
 	};
 	int err;
 
@@ -320,14 +286,9 @@ static int run_loop(struct run *r)
 	}
 
 	if (!err)
-		err = loop_on_request(&r->l, HOSTKEYS_ADVERT, host_keys, r);
+		err = hostkeys_watch(&r->hk, &r->l);
 
-	if (err)
-		return err;
-
-	loop_hold(&r->l);
-
-	return loop_run(&r->l);
+	return err ? err : loop_run(&r->l);
 }
 
 int session_run(struct conn *c, const struct session_opts *o)

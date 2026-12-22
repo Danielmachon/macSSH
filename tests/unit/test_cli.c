@@ -250,6 +250,48 @@ TEST(usage)
 	has(r.out, "macssh " MACSSH_VERSION "\n");
 }
 
+/* What to give -W, and nothing of the forwards that are read like it. */
+#define BAD_STDIO	"give host:port, [IPv6 address]:port or the path " \
+			"of a Unix socket\n"
+
+/* What -W may be given, and with what. */
+TEST(stdio_forward)
+{
+	static const char *const taken[] = {
+		"t:22", "t:http", "*:22", "[::1]:22", "/run/s",
+	};
+	static const struct {
+		const char *args[6], *says;
+	} bad[] = {
+		{ { "-W", "", "h" }, "bad -W '': " BAD_STDIO },
+		{ { "-W", "t", "h" }, "bad -W 't': " BAD_STDIO },
+		{ { "-W", "t:0", "h" }, "bad -W 't:0': " BAD_STDIO },
+		{ { "-W", "t:65536", "h" }, "bad -W 't:65536': " BAD_STDIO },
+		{ { "-W", ":22", "h" }, "bad -W ':22': " BAD_STDIO },
+		{ { "-W", "a:1:b:2", "h" }, "bad -W 'a:1:b:2': " BAD_STDIO },
+		{ { "-W", "a:1", "-W", "b:2", "h" }, "-W is given twice" },
+		{ { "-W", "a:1", "h", "ls" }, "-W runs no command" },
+		{ { "-W", "a:1", "--probe", "h" }, "so it takes no -W" },
+		{ { "h", "-W" }, "option -W needs an argument" },
+	};
+	struct result r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(taken); i++) {
+		MACSSH(&r, "-F", "none", "-o", "ProxyCommand false", "-W",
+		       taken[i], "h");
+		CHECK_EQ(r.status, 255);
+		has(r.err, "macssh: error: h");
+		CHECK(!strstr(r.err, "-W"));
+	}
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		run(&r, bad[i].args);
+		CHECK_EQ(r.status, 255);
+		has(r.err, bad[i].says);
+		CHECK(!r.out[0]);
+	}
+}
+
 TEST(config_errors)
 {
 	char path[2 * PATH_SIZE], text[3 * PATH_SIZE];
@@ -629,6 +671,7 @@ int main(int argc, char **argv)
 
 	RUN(usage);
 	RUN(config_errors);
+	RUN(stdio_forward);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(utf8);

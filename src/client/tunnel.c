@@ -10,12 +10,6 @@
 #include "util/log.h"
 
 /*
- * The client's end, which is no address: what OpenSSH sends for -W
- * (channels.c, port_open_helper), as some servers check the form.
- */
-#define TUNNEL_ORIGIN		"127.0.0.1"
-#define TUNNEL_ORIGIN_PORT	65535
-/*
  * What came and is read is moved out only once it is more than what is
  * left, so the buffer may need twice the window.
  */
@@ -102,8 +96,8 @@ static int tunnel_connect(struct transport *t)
 	int err;
 
 	err = channel_open_direct_tcpip(&u->l->c->chans, u->host, u->port,
-					TUNNEL_ORIGIN, TUNNEL_ORIGIN_PORT,
-					&u->ch);
+					CHANNEL_NO_ORIGIN,
+					CHANNEL_NO_ORIGIN_PORT, &u->ch);
 	if (err)
 		return err;
 

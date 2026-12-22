@@ -39,10 +39,17 @@ struct pump_opts {
 	const char *out_name, *err_name;
 	/* A socket out is shut down once the server's EOF came, all written. */
 	bool shut_out;
+	/*
+	 * The server's EOF ends the input too: what was read by then goes,
+	 * and our EOF after it.
+	 */
+	bool end_together;
 	/* CLOSE once both ways have ended and all is written. */
 	bool close_at_end;
 	/* CLOSE once out can no longer be written. */
 	bool close_if_gone;
+	/* The loop runs until the channel is over and all is written. */
+	bool hold;
 };
 
 struct pump {
@@ -62,6 +69,7 @@ struct pump {
 	bool out_shut;
 	bool out_socket, err_socket;
 	bool in_tty, out_tty, err_tty;
+	bool holding;		/* the loop, for opts.hold */
 };
 
 /* Bind @ch to the descriptors @o names, as a part of @l. */
