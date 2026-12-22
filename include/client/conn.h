@@ -133,6 +133,15 @@ int conn_global_request(struct conn *c, const uint8_t *msg, size_t len,
 			enum conn_reply kind);
 
 /*
+ * Tell the server that no more sessions will be opened, so that no one
+ * else can have one opened: no-more-sessions@openssh.com. A server that
+ * does not know this extension passes over it. Only once the server has
+ * answered the open of the last session, as an open that came after this
+ * would end the connection.
+ */
+int conn_no_more_sessions(struct conn *c);
+
+/*
  * Keepalives, as OpenSSH sends them for ServerAliveInterval: once an
  * interval has gone with nothing from the server, a keepalive@openssh.com
  * global request that wants a reply. Any whole message from the server

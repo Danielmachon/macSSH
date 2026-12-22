@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * A session whose keys are due for what it has received: they are
- * renewed once, also if the server's NEWKEYS comes long after our own.
+ * renewed once, also if the server's NEWKEYS comes long after our own,
+ * and what goes to the server around that goes in the right order.
  */
 
 #include <fcntl.h>
@@ -27,6 +28,9 @@
 			"packet 60 00000000\npacket 61 00000000\n" \
 			"expect 97\n"
 #define STATUS		3
+/* no-more-sessions@openssh.com, wanting no reply. */
+#define NO_MORE		"expect 80 0000001c 6e6f2d6d6f72652d73657373696f6e73" \
+			"406f70656e7373682e636f6d 00\n"
 
 static char peer_path[4096], dir[TEST_DIR_MAX];
 
@@ -100,6 +104,26 @@ TEST(in_pieces)
 	CHECK_EQ(done, 2);
 }
 
+/*
+ * The server is told that no more sessions will come, once it has opened
+ * ours and before the command, whether the keys have been renewed by then
+ * or not.
+ */
+TEST(no_more_sessions)
+{
+	static const char *const scripts[] = {
+		OPENED "kex\n" CONFIRMED NO_MORE RUN_AND_ENDED,
+		OPENED CONFIRMED "kex\n" NO_MORE RUN_AND_ENDED,
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(scripts); i++) {
+		unsigned int done;
+
+		CHECK_EQ(session(scripts[i], &done), STATUS);
+		CHECK_EQ(done, 2);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	char *path = realpath(argv[0], NULL), *slash;
@@ -116,6 +140,7 @@ int main(int argc, char **argv)
 
 	RUN(asked_for);
 	RUN(in_pieces);
+	RUN(no_more_sessions);
 	crypto_exit();
 
 	return test_result();

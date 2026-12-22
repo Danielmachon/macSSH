@@ -262,7 +262,7 @@ static int take(struct run *r, const uint8_t *pl, size_t len)
 	switch (ev) {
 	case CHANNEL_OPENED:
 		r->start_due = true;
-		return 0;
+		return conn_no_more_sessions(r->c);
 	case CHANNEL_DATA:
 		return keep(r, &r->out, r->out_gone);
 	case CHANNEL_STDERR:

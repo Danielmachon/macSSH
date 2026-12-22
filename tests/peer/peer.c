@@ -26,6 +26,8 @@
  *			may come for MS milliseconds
  *	expect N [HEX]	read a packet; its message number must be N,
  *			and what follows it must start with HEX
+ *			(no-more-sessions@openssh.com is passed over, as by
+ *			a server that does not know it, unless HEX is that)
  *	hostkey HEX	use the host key with these 64 bytes of seeds
  *			(ML-DSA then Ed25519), not a fresh one
  *	kex [FAULT]	run a key exchange as the server, with a fresh
@@ -71,6 +73,7 @@
 
 #define PEER_LIFETIME	20
 #define SCRIPT_MAX	(64 * 1024)
+#define NO_MORE_SESSIONS	"no-more-sessions@openssh.com"
 
 struct peer {
 	struct version v;
@@ -316,29 +319,45 @@ static void expect_quiet(struct peer *pr, long ms)
 		die(1, pr, "something came within %ld ms", ms);
 }
 
+/* Whether the message at @pl is the one that says no more sessions come. */
+static bool no_more_sessions(const uint8_t *pl, size_t len)
+{
+	const size_t at = 1 + BUF_U32_LEN, n = strlen(NO_MORE_SESSIONS);
+
+	return pl[0] == SSH_MSG_GLOBAL_REQUEST && len >= at + n &&
+	       !memcmp(pl + at, NO_MORE_SESSIONS, n);
+}
+
 static void expect_packet(struct peer *pr, long type, const char *rest)
 {
 	const uint8_t *payload;
 	struct buf want;
+	bool goes_on;
 	size_t len;
 	int err;
 
 	if (!pr->v.done)
 		die(2, pr, "expect before expect-version");
 
-	while ((err = packet_next(&pr->p, &payload, &len)) == -EAGAIN)
-		peer_read(pr);
+	buf_init(&want, PACKET_PAYLOAD_MAX);
+	parse_hex(pr, rest, &want);
 
-	if (err)
-		die(1, pr, "bad packet: %s", strerror(-err));
+	do {
+		while ((err = packet_next(&pr->p, &payload, &len)) == -EAGAIN)
+			peer_read(pr);
+
+		if (err)
+			die(1, pr, "bad packet: %s", strerror(-err));
+
+		goes_on = want.len && want.len < len &&
+			  !memcmp(payload + 1, want.data, want.len);
+	} while (no_more_sessions(payload, len) &&
+		 (payload[0] != type || !goes_on));
 
 	if (payload[0] != type)
 		die(1, pr, "got message %u, not %ld", payload[0], type);
 
-	buf_init(&want, PACKET_PAYLOAD_MAX);
-	parse_hex(pr, rest, &want);
-	if (want.len &&
-	    (want.len > len - 1 || memcmp(payload + 1, want.data, want.len)))
+	if (want.len && !goes_on)
 		die(1, pr, "message %ld does not go on as expected", type);
 
 	buf_free(&want);

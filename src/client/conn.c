@@ -20,8 +20,9 @@
 #define NS_PER_MS	1000000
 /* What a keepalive asks for, as OpenSSH's do. */
 #define CONN_KEEPALIVE	"keepalive@openssh.com"
-#define CONN_KEEPALIVE_MAX \
-	(1 + BUF_U32_LEN + sizeof(CONN_KEEPALIVE) + 1)
+#define CONN_NO_MORE_SESSIONS	"no-more-sessions@openssh.com"
+/* A message number, a name of at most that many bytes and a boolean. */
+#define CONN_BARE_REQUEST_MAX	(1 + BUF_U32_LEN + SSH_NAME_MAX + 1)
 /* Bytes taken from the transport at a time. */
 #define CONN_READ_MAX	16384
 /* Our DISCONNECT: message number, reason and two empty strings. */
@@ -691,30 +692,43 @@ int conn_global_request(struct conn *c, const uint8_t *msg, size_t len,
 	return 0;
 }
 
-static int keepalive(struct conn *c)
+/* A global request with no fields of its own; its reply only counts. */
+static int bare_request(struct conn *c, const char *name, bool want_reply)
 {
 	struct buf b;
 	int err;
 
-	/* No more owed than are kept: this one counts as missed. */
-	if (c->n_replies == CONN_REPLIES_MAX)
-		return 0;
-
-	buf_init(&b, CONN_KEEPALIVE_MAX);
+	buf_init(&b, CONN_BARE_REQUEST_MAX);
 	err = buf_put_u8(&b, SSH_MSG_GLOBAL_REQUEST);
 	if (!err)
-		err = buf_put_cstring(&b, CONN_KEEPALIVE);
+		err = buf_put_cstring(&b, name);
 
 	if (!err)
-		err = buf_put_bool(&b, true);
+		err = buf_put_bool(&b, want_reply);
 
-	if (!err)
+	if (!err && want_reply)
 		err = conn_global_request(c, b.data, b.len,
 					  CONN_REPLY_KEEPALIVE);
+	else if (!err)
+		err = packet_send(&c->p, b.data, b.len);
 
 	buf_free(&b);
 
 	return err;
+}
+
+static int keepalive(struct conn *c)
+{
+	/* No more owed than are kept: this one counts as missed. */
+	if (c->n_replies == CONN_REPLIES_MAX)
+		return 0;
+
+	return bare_request(c, CONN_KEEPALIVE, true);
+}
+
+int conn_no_more_sessions(struct conn *c)
+{
+	return bare_request(c, CONN_NO_MORE_SESSIONS, false);
 }
 
 int conn_alive(struct conn *c, int *timeout_ms)
