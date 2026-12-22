@@ -201,6 +201,7 @@ TEST(host_block)
 		"  IdentityFile /keys/one\n"
 		"  IdentityFile /keys/two\n"
 		"  ProxyCommand nc relay 22\n"
+		"  VersionAddendum for %r # \"q\"\n"
 		"  RemoteCommand cd /srv/%h && exec \"$SHELL\" # %r %p %n %%\n"
 		COMMON;
 

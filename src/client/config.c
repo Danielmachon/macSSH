@@ -243,6 +243,7 @@ static const struct keyword keywords[] = {
 	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
 	SPECIAL("User", S_USER),
 	SPECIAL("UserKnownHostsFile", S_USER_KNOWN_HOSTS),
+	COMMAND("VersionAddendum", version_addendum),
 };
 
 /*
@@ -738,7 +739,7 @@ static int take_command(struct config *c, const struct keyword *k,
 
 	/* Not by the words: what a # begins is part of the command. */
 	if (!*rest(l->raw))
-		return fail(c, l->w, "%s needs a command", k->name);
+		return fail(c, l->w, "%s needs an argument", k->name);
 
 	if (!*l->active)
 		return 0;
@@ -1342,6 +1343,9 @@ int config_finish(struct config *c, const char *host, const char *user,
 
 	if (!err && c->remote_command)
 		err = expand(c, "RemoteCommand", &c->remote_command, &t);
+
+	if (!err && c->version_addendum)
+		err = expand(c, "VersionAddendum", &c->version_addendum, &t);
 
 	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
 	if (c->update_host_keys < 0)

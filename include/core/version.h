@@ -37,6 +37,14 @@ struct version {
 /* Set up our identification line. */
 void version_init(struct version *v);
 
+/*
+ * Put @comments after a space at the end of our line, as RFC 4253
+ * section 4.2 has them, before it is sent; an empty one adds nothing.
+ * -EINVAL for a byte that is not printable US-ASCII, -EMSGSIZE if the
+ * line would be longer than 255 bytes with its CR LF.
+ */
+int version_set_comments(struct version *v, const char *comments);
+
 /* Append our identification line, with CR LF, to @out. */
 int version_put(const struct version *v, struct buf *out);
 
