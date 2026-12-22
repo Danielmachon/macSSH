@@ -28,6 +28,8 @@
 /* Most words on a line, with the keyword. */
 #define CONFIG_ARGS_MAX		64
 #define CONFIG_ERR_MAX		256
+/* How deep Include may go, as with OpenSSH. */
+#define CONFIG_DEPTH_MAX	16
 #define CONFIG_DEFAULT_PORT	22
 #define CONFIG_PORT_MAX		65535
 /* Room for a port number and a NUL. */
@@ -147,14 +149,18 @@ int config_target(struct config *c, const char *host, const char *user,
 /* One option, as given to -o. Host lines are not taken here. */
 int config_option(struct config *c, const char *opt);
 
-/* Take the @len bytes of @text, named @file in messages. */
+/*
+ * Take the @len bytes of @text, named @file in messages. An Include in it
+ * takes relative names from the current directory.
+ */
 int config_parse(struct config *c, const char *text, size_t len,
 		 const char *file);
 
 /*
  * Read @path. A missing file is no error unless @required. The file must
  * be ours or root's and writable by no one else, since it can name a
- * command to run.
+ * command to run; so must those it includes. These are taken from the
+ * directory of @path if their names are relative.
  */
 int config_read(struct config *c, const char *path, bool required);
 

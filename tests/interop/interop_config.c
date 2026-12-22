@@ -9,6 +9,7 @@
  */
 
 #include <fcntl.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,10 +111,10 @@ static bool is_fixed(const char *line)
 	return false;
 }
 
-/* Write @text as the configuration file. */
-static void put_cfg(const char *text)
+/* Write @text as the file @path. */
+static void put(const char *path, const char *text)
 {
-	FILE *f = fopen(cfg, "w");
+	FILE *f = fopen(path, "w");
 
 	CHECK(f);
 
@@ -122,7 +123,7 @@ static void put_cfg(const char *text)
 
 	fputs(text, f);
 	fclose(f);
-	CHECK_EQ(chmod(cfg, CFG_MODE), 0);
+	CHECK_EQ(chmod(path, CFG_MODE), 0);
 }
 
 /*
@@ -137,7 +138,7 @@ static void compare(const char *text, const char *const *args,
 	size_t n_mine, n_ssh, at = 0;
 	bool seen = false;
 
-	put_cfg(text);
+	put(cfg, text);
 	CHECK_EQ(run_g(macssh_path, args, ours), 0);
 	CHECK_EQ(run_g(ssh_path, args, theirs), 0);
 	n_mine = lines(ours, mine);
@@ -247,6 +248,47 @@ TEST(tokens)
 	compare(text, (const char *const[]){ "-p23", "a", NULL }, "port 23");
 }
 
+/* Include, by names that do not depend on where OpenSSH has its files. */
+TEST(include)
+{
+	char text[5 * PATH_MAX], d[PATH_MAX + 8], *slash;
+	char name[sizeof(d) + 32];
+	static const struct {
+		const char *name, *text;
+	} files[] = {
+		{ "1", "Port 11\nHost b\nUser bee\n" },
+		{ "2", "Port 12\nHost a\nUser ay\n" },
+		{ "a-23-x", "ConnectTimeout 5\n" },
+		{ "c.example.org-22-x", "ConnectTimeout 6\n" },
+	};
+
+	CHECK(realpath(cfg, d));
+	slash = strrchr(d, '/');
+	strcpy(slash, "/inc");
+	mkdir(d, 0700);
+
+	for (size_t i = 0; i < ARRAY_SIZE(files); i++) {
+		snprintf(name, sizeof(name), "%s/%s", d, files[i].name);
+		put(name, files[i].text);
+	}
+
+	snprintf(text, sizeof(text),
+		 "Host c\n  HostName %%h.example.org\n  Port 22\n"
+		 "Host x\n  Port 99\n  Include %s/2\n"
+		 "Host *\n  Include %s/none/* %s/%%k-%%p-x %s/[0-9]\n"
+		 "  User last\n" COMMON, d, d, d, d);
+	compare(text, (const char *const[]){ "a", NULL }, "port 11");
+	compare(text, (const char *const[]){ "a", NULL }, "user ay");
+	compare(text, (const char *const[]){ "b", NULL }, "user bee");
+	compare(text, (const char *const[]){ "x", NULL }, "port 99");
+	compare(text, (const char *const[]){ "x", NULL }, "user last");
+	compare(text, (const char *const[]){ "-p23", "a", NULL },
+		"connecttimeout 5");
+	compare(text, (const char *const[]){ "-p23", "c", NULL },
+		"connecttimeout none");
+	compare(text, (const char *const[]){ "c", NULL }, "connecttimeout 6");
+}
+
 TEST(command_line)
 {
 	static const char text[] =
@@ -343,6 +385,7 @@ int main(int argc, char **argv)
 	snprintf(cfg, sizeof(cfg), "%s/run/config.cfg", argv[1]);
 	RUN(host_block);
 	RUN(tokens);
+	RUN(include);
 	RUN(command_line);
 	RUN(values);
 

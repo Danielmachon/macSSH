@@ -156,6 +156,27 @@ names it.
 .BI Host " pattern ..."
 The lines that follow apply to hosts that match.
 .TP
+.BI Include " file ..."
+Read the lines of these files here, as if they were in this one.
+A name may be a pattern as for
+.BR glob (7),
+whose files are taken in the order of their names; that there is no such
+file is no error.
+Takes tokens, and a leading
+.BR ~/ .
+A relative name is taken from the directory of the configuration,
+.IR ~/.config/macssh ,
+or that of
+.BR \-F 's
+file, where OpenSSH takes it from
+.IR ~/.ssh .
+In a
+.B Host
+block the files only count for its hosts; a
+.B Host
+line in a file ends with that file.
+Included files may include others, 16 deep at most.
+.TP
 .BI HostName " name"
 The real host name;
 .B %h
@@ -250,7 +271,6 @@ Unknown keywords that match one of the patterns, such as OpenSSH's
 that macssh lacks, are passed over, in the lines after this one.
 A keyword macssh has is never passed over, so the algorithm keywords
 are refused whatever it says, and so are
-.BR Include ,
 .B Match
 and
 .BR ProxyJump ,
@@ -397,7 +417,9 @@ All of these but
 and the two commands also take
 .BR ${ \fIVARIABLE\fP } ,
 the value of a variable of the environment.
-It is an error if the variable is not set.
+It is an error if the variable is not set, but not for an
+.B Include
+in a block that does not apply.
 .SH PROTOCOL
 macssh offers these algorithms and extensions, and no others:
 .TP

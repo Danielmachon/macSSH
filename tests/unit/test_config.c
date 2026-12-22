@@ -1068,7 +1068,6 @@ TEST(not_yet)
 	static const struct {
 		const char *text, *msg;
 	} bad[] = {
-		{ "Include other\n", "cfg:1: Include: not in macSSH yet" },
 		{ "IgnoreUnknown *\nMatch host x\n", "cfg:2: Match: not in" },
 		{ "IgnoreUnknown *\nProxyJump j\n",
 		  "cfg:2: ProxyJump: not in macSSH yet" },
@@ -1343,6 +1342,160 @@ TEST(session)
 	config_free(&c);
 }
 
+/* The Port and the error of @text, a file in our directory, for host h. */
+static int include(struct config *c, const char *text)
+{
+	const char *f = put("config", text, SHARED_MODE);
+
+	config_init(c);
+	CHECK_EQ(config_target(c, "h", NULL, dir, "u"), 0);
+
+	return config_read(c, f, true);
+}
+
+TEST(include)
+{
+	char text[PATH_SIZE + 128], path[PATH_SIZE], odd[PATH_SIZE];
+	static const struct {
+		const char *text, *err;
+	} bad[] = {
+		{ "Include\n", "config:1: Include needs a file" },
+		{ "Include a ''\n", "config:1: Include: an empty name" },
+		{ "\nInclude %x\n", "config:2: Include: unknown token %x" },
+		{ "Include ${NO_SUCH}\n", "config:1: Include: the variable" },
+		{ "Include ~other/x\n", "config:1: ~other/x: ~user is not" },
+		{ "Include inc.d/bad\n", "/inc.d/bad:2: unknown keyword Foo" },
+		{ "Host x\nInclude inc.d/bad\n", "/inc.d/bad:2: unknown" },
+		{ "Host x\nInclude %x\n", "config:2: Include: unknown" },
+		{ "Include open\n", "/open: bad owner or permissions" },
+		{ "Include fifo\n", "/fifo: bad owner or permissions" },
+		{ "Include config\n", "/config:1: Include: more than 16" },
+	};
+	struct config c;
+
+	snprintf(path, sizeof(path), "%s/inc.d", dir);
+	CHECK_EQ(mkdir(path, 0700), 0);
+	snprintf(path, sizeof(path), "%s/inc.d/sub", dir);
+	CHECK_EQ(mkdir(path, 0700), 0);
+	snprintf(path, sizeof(path), "%s/fifo", dir);
+	CHECK_EQ(mkfifo(path, 0600), 0);
+	put("inc.d/1", "User one\nInclude inc.d/deeper\nHost none\n", 0600);
+	put("inc.d/2", "User two\nPort 2\nHost none\n", 0600);
+	put("inc.d/deeper", "ConnectTimeout 3\n", 0600);
+	put("inc.d/bad", "\nFoo\n", 0600);
+	put("inc.d/hosts", "Host h\nPort 7\nHost *\nUser all\n", 0600);
+	put("inc.d/h-22", "Port 5\n", 0600);
+	put("inc.d/real-9-me", "ConnectTimeout 9\n", 0600);
+	put("open", "Port 5\n", 0622);
+
+	/*
+	 * In order, the first value counting; a name from the directory of
+	 * the first file wherever it is; a Host only counts in its file.
+	 */
+	CHECK_EQ(include(&c, "Include inc.d/[0-9]\nPort 3\n"
+			     "ServerAliveCountMax 4\n"), 0);
+	CHECK(!strcmp(c.user, "one"));
+	CHECK_EQ(c.port, 2);
+	CHECK_EQ(c.connect_timeout, 3);
+	CHECK_EQ(c.alive_count_max, 4);
+	config_free(&c);
+	CHECK_EQ(include(&c, "Include inc.d/2 inc.d/1\n"), 0);
+	CHECK(!strcmp(c.user, "two"));
+	config_free(&c);
+
+	/* In a block that does not apply, no Host of the file does either. */
+	CHECK_EQ(include(&c, "Host x\nInclude inc.d/hosts\nPort 8\n"
+			     "Host h\nInclude inc.d/hosts\n"), 0);
+	CHECK_EQ(c.port, 7);
+	config_free(&c);
+	CHECK_EQ(include(&c, "Host x\nInclude inc.d/hosts inc.d/2\n"), 0);
+	CHECK(!c.port && !c.user);
+	config_free(&c);
+
+	/* None, or a directory, is no error. */
+	CHECK_EQ(include(&c, "Include none none/* inc.d/s*b\nPort 8\n"), 0);
+	CHECK_EQ(c.port, 8);
+	config_free(&c);
+
+	/* Nor is a link to a file that is gone. */
+	snprintf(path, sizeof(path), "%s/inc.d/link1", dir);
+	CHECK_EQ(symlink("gone", path), 0);
+	put("inc.d/link2", "Port 3\n", 0600);
+	CHECK_EQ(include(&c, "Include inc.d/link*\n"), 0);
+	CHECK_EQ(c.port, 3);
+	config_free(&c);
+
+	/* Nor is a variable that is not set, where it is not needed. */
+	CHECK_EQ(include(&c, "Host x\nInclude ${NO_SUCH}/a inc.d/2\n"
+			     "Host h\nPort 8\n"), 0);
+	CHECK_EQ(c.port, 8);
+	CHECK(!c.user && !c.err[0]);
+	config_free(&c);
+
+	/* What is known so far, for the tokens. */
+	CHECK_EQ(include(&c, "Include ~/inc.d/%h-%p\n"), 0);
+	CHECK_EQ(c.port, 5);
+	config_free(&c);
+	CHECK_EQ(setenv("SUB", "~/inc.d", 1), 0);
+	CHECK_EQ(include(&c, "HostName real\nPort 9\nUser me\n"
+			     "Include \"${SUB}/%k-%p-%r\"\n"), 0);
+	CHECK_EQ(c.connect_timeout, 9);
+	config_free(&c);
+
+	/* An absolute name, and a directory that looks like a pattern. */
+	snprintf(text, sizeof(text), "Include %s/inc.d/2\n", dir);
+	CHECK_EQ(include(&c, text), 0);
+	CHECK_EQ(c.port, 2);
+	config_free(&c);
+	snprintf(odd, sizeof(odd), "%s/[a]*\\", dir);
+	CHECK_EQ(mkdir(odd, 0700), 0);
+	put("[a]*\\/x", "Port 6\n", 0600);
+	snprintf(path, sizeof(path), "%s",
+		 put("[a]*\\/config", "Include x\nInclude ~/y\n", 0600));
+	put("[a]*\\/y", "User y\n", 0600);
+
+	/* One that such a pattern would find as well. */
+	snprintf(text, sizeof(text), "%s/[a]b\\", dir);
+	CHECK_EQ(mkdir(text, 0700), 0);
+	put("[a]b\\/x", "ConnectTimeout 4\n", 0600);
+	config_init(&c);
+	CHECK_EQ(config_target(&c, "h", NULL, odd, "u"), 0);
+	CHECK_EQ(config_read(&c, path, true), 0);
+	CHECK_EQ(c.port, 6);
+	CHECK(c.user && !strcmp(c.user, "y"));
+	CHECK_EQ(c.connect_timeout, CONFIG_UNSET);
+	config_free(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		CHECK_EQ(include(&c, bad[i].text), -EINVAL);
+		if (!strstr(c.err, bad[i].err))
+			fprintf(stderr, "%s: %s\n", bad[i].text, c.err);
+
+		CHECK(strstr(c.err, bad[i].err));
+		config_free(&c);
+	}
+
+	/* 16 deep, as OpenSSH; and not from -o. */
+	for (int i = 0; i <= CONFIG_DEPTH_MAX; i++) {
+		char name[16];
+
+		snprintf(name, sizeof(name), "deep%d", i);
+		snprintf(text, sizeof(text), "Include deep%d\nPort %d\n",
+			 i + 1, i + 1);
+		put(name, text, 0600);
+	}
+
+	CHECK_EQ(include(&c, "Include deep1\n"), 0);
+	CHECK_EQ(c.port, CONFIG_DEPTH_MAX + 1);
+	config_free(&c);
+	CHECK_EQ(include(&c, "Include deep0\n"), -EINVAL);
+	CHECK(strstr(c.err, "/deep15:1: Include: more than 16 deep"));
+	config_free(&c);
+	config_init(&c);
+	option(&c, "Include x", -EINVAL, "Include is not an option");
+	config_free(&c);
+}
+
 int main(void)
 {
 	test_tmpdir(dir, sizeof(dir), "test_config");
@@ -1366,6 +1519,7 @@ int main(void)
 	RUN(many_args);
 	RUN(not_options);
 	RUN(read);
+	RUN(include);
 	RUN(session);
 	RUN(dump);
 	RUN(log_levels);
