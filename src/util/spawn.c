@@ -4,10 +4,14 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "util/mem.h"
 #include "util/spawn.h"
+
+#define DEFAULT_SHELL	"/bin/sh"
 
 extern char **environ;
 
@@ -16,8 +20,16 @@ static const int default_signals[] = {
 	SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD,
 };
 
-int spawn_shell(const char *shell, const char *command, int fd, pid_t *pid)
+const char *user_shell(void)
 {
+	const char *shell = getenv("SHELL");
+
+	return shell && *shell ? shell : DEFAULT_SHELL;
+}
+
+int spawn_shell(const char *command, int in, int out, pid_t *pid)
+{
+	const char *shell = user_shell();
 	posix_spawn_file_actions_t fa;
 	sigset_t none, defaults;
 	posix_spawnattr_t attr;
@@ -46,9 +58,9 @@ int spawn_shell(const char *shell, const char *command, int fd, pid_t *pid)
 		return -err;
 	}
 
-	err = posix_spawn_file_actions_adddup2(&fa, fd, STDIN_FILENO);
+	err = posix_spawn_file_actions_adddup2(&fa, in, STDIN_FILENO);
 	if (!err)
-		err = posix_spawn_file_actions_adddup2(&fa, fd, STDOUT_FILENO);
+		err = posix_spawn_file_actions_adddup2(&fa, out, STDOUT_FILENO);
 
 	if (!err)
 		err = posix_spawnattr_setsigmask(&attr, &none);
@@ -67,4 +79,21 @@ int spawn_shell(const char *shell, const char *command, int fd, pid_t *pid)
 	posix_spawn_file_actions_destroy(&fa);
 
 	return -err;
+}
+
+int run_user_shell(const char *command, int in, int out, int *status)
+{
+	pid_t pid;
+	int err;
+
+	err = spawn_shell(command, in, out, &pid);
+	if (err)
+		return err;
+
+	while (waitpid(pid, status, 0) < 0) {
+		if (errno != EINTR)
+			return -errno;
+	}
+
+	return 0;
 }

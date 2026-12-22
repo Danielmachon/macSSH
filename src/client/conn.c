@@ -302,8 +302,11 @@ static int start_transport(struct conn *c)
 					cfg->connect_timeout * MS_PER_SEC);
 	}
 
-	if (!err)
-		err = transport_connect(c->t);
+	if (err)
+		return err;
+
+	err = transport_connect(c->t);
+	c->no_shell = err && cfg->proxy_command;
 
 	return err;
 }

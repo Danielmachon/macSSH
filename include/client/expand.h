@@ -18,6 +18,7 @@
 #define TOKENS_PROXY	"hknpr"
 #define TOKENS_USER	"dhijkLlnpu"
 #define TOKENS_ALL	TOKENS_USER "Cr"
+#define TOKENS_LOCAL	TOKENS_ALL "T"
 /* As in ${HOME}. */
 #define VARIABLE_START	"${"
 /* A byte in hex. */

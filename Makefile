@@ -23,6 +23,9 @@ CT_MARKS ?= 0
 O_SAN	:= $(if $(filter 1,$(SAN)),build-san,build)
 O	?= $(if $(filter 1,$(CT_MARKS)),build-ct,$(O_SAN))
 
+# The tests' ProxyCommands are for /bin/sh, not for the user's $SHELL.
+export SHELL
+
 FUZZ_CC		?= clang
 FUZZ_TIME	?= 60
 CHECKPATCH	?= checkpatch.pl

@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "client/config.h"
@@ -25,6 +26,7 @@
 #include "client/session.h"
 #include "crypto/crypto.h"
 #include "util/log.h"
+#include "util/spawn.h"
 
 /* As OpenSSH, 255 for macssh's own failures; 1 is a refusal. */
 #define EXIT_REACHED	0
@@ -574,6 +576,61 @@ static int join(struct args *a)
 	return 0;
 }
 
+/*
+ * PreConnectCommand: without its success there is no connection. stdout
+ * is the session's, so what it prints goes to stderr.
+ */
+static int pre_connect(const struct config *cfg)
+{
+	const char *cmd = cfg->pre_connect_command;
+	int err, in, status;
+
+	if (!cmd)
+		return 0;
+
+	log_debug("PreConnectCommand: running %s", cmd);
+
+	in = open(DEV_NULL, O_RDONLY | O_CLOEXEC);
+	if (in < 0) {
+		err = -errno;
+		log_err("%s: %s", DEV_NULL, strerror(-err));
+		return err;
+	}
+
+	err = run_user_shell(cmd, in, STDERR_FILENO, &status);
+	close(in);
+
+	if (err) {
+		log_err("PreConnectCommand: cannot run %s: %s", user_shell(),
+			strerror(-err));
+		return err;
+	}
+
+	if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+		log_err("not connecting, as PreConnectCommand failed: %s", cmd);
+		return -ECANCELED;
+	}
+
+	return 0;
+}
+
+/* LocalCommand, as OpenSSH runs it: however it ends, the session follows. */
+static void local_command(const struct config *cfg)
+{
+	int err, status;
+
+	if (!cfg->local_command || !cfg->permit_local_command)
+		return;
+
+	log_debug("LocalCommand: running %s", cfg->local_command);
+
+	err = run_user_shell(cfg->local_command, STDIN_FILENO, STDOUT_FILENO,
+			     &status);
+	if (err)
+		log_err("LocalCommand: cannot run %s: %s", user_shell(),
+			strerror(-err));
+}
+
 /* Log in and run the session: the exit status. */
 static int session(struct conn *c, const struct args *a)
 {
@@ -592,6 +649,7 @@ static int session(struct conn *c, const struct args *a)
 	if (err)
 		return EXIT_ERROR;
 
+	local_command(c->cfg);
 	o.command = a->line ? a->line : c->cfg->remote_command;
 	o.tty = want_tty(mode, o.command);
 
@@ -626,6 +684,9 @@ static int run(const struct args *a)
 
 	if (a->level < 0)
 		log_set_level(config_log_level(cfg.log_level));
+
+	if (pre_connect(&cfg))
+		goto out;
 
 	err = conn_open(&c, &cfg, &o);
 	if (!err)

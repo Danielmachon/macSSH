@@ -794,7 +794,7 @@ TEST(ignore_unknown)
 TEST(off_values)
 {
 	static const char *const off[] = {
-		"ForwardX11 no", "PermitLocalCommand no",
+		"ForwardX11 no",
 		"ClearAllForwardings yes", "ControlMaster no",
 		"ForwardAgent no", "forwardagent=false", "ControlMaster=false",
 		"Compression no",
@@ -806,7 +806,6 @@ TEST(off_values)
 		  "not in macSSH yet: ForwardAgent takes no" },
 		{ "ForwardAgent /tmp/agent", "ForwardAgent takes no, not" },
 		{ "ForwardX11 true", "not in macSSH yet: ForwardX11 takes no" },
-		{ "PermitLocalCommand yes", "PermitLocalCommand takes no" },
 		{ "ControlMaster auto",
 		  "macSSH does not share connections yet" },
 		{ "ControlMaster yes", "ControlMaster takes no" },
@@ -824,7 +823,6 @@ TEST(off_values)
 
 	CHECK_EQ(finish(&c, "h"), 0);
 	CHECK_EQ(c.forward_x11, 0);
-	CHECK_EQ(c.permit_local_command, 0);
 	CHECK_EQ(c.clear_forwardings, 1);
 	CHECK_EQ(c.control_master, 0);
 	CHECK_EQ(c.forward_agent, 0);
@@ -847,6 +845,28 @@ TEST(off_values)
 		option(&c, refused[i].opt, -EINVAL, refused[i].msg);
 		config_free(&c);
 	}
+}
+
+/* LocalCommand: the same, and only by permission. */
+TEST(local_command)
+{
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "LocalCommand echo \"%h\"  %r%T # %%\n"
+		  "LocalCommand second\nPermitLocalCommand yes\n"
+		  "PermitLocalCommand no\n", "Alias", 0, NULL);
+	CHECK_EQ(finish(&c, "Alias"), 0);
+	CHECK(c.local_command &&
+	      !strcmp(c.local_command, "echo \"alias\"  uNONE # %"));
+	CHECK_EQ(c.permit_local_command, 1);
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "LocalCommand none\nLocalCommand ls\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK(!c.local_command);
+	config_free(&c);
 }
 
 /* RemoteCommand: the rest of the line, expanded; none is none. */
@@ -877,6 +897,7 @@ TEST(remote_command)
 	parse(&c, "RemoteCommand none of it\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), 0);
 	CHECK(!strcmp(c.remote_command, "none of it"));
+	CHECK(!c.local_command && !c.permit_local_command);
 	config_free(&c);
 
 	config_init(&c);
@@ -952,6 +973,9 @@ TEST(tokens)
 		{ "ProxyCommand nc %u", "ProxyCommand" },
 		{ "ProxyCommand nc %C", "ProxyCommand" },
 		{ "RemoteCommand %f", "RemoteCommand" },
+		{ "RemoteCommand %T", "RemoteCommand" },
+		{ "LocalCommand %f", "LocalCommand" },
+		{ "PreConnectCommand %T", "PreConnectCommand" },
 		{ "RemoteCommand %", "RemoteCommand" },
 		{ "IdentityFile ~/%x", "IdentityFile" },
 		{ "IdentityAgent /%x", "IdentityAgent" },
@@ -1122,6 +1146,7 @@ TEST(dump)
 		"hostkeyalgorithms ssh-mldsa44-ed25519\n"
 		"identityagent none\n"
 		"kexalgorithms mlkem768x25519-sha256\n"
+		"localcommand echo real\n"
 		"remotecommand echo someone\n"
 		"loglevel DEBUG3\n"
 		"pubkeyacceptedalgorithms ssh-mldsa44-ed25519\n"
@@ -1133,7 +1158,8 @@ TEST(dump)
 		"sendenv LC_*\n"
 		"forwardagent no\n"
 		"connecttimeout 10\n"
-		"proxycommand nc real 2222\n";
+		"proxycommand nc real 2222\n"
+		"preconnectcommand knock real\n";
 	struct config c;
 	char out[2048];
 	size_t n;
@@ -1148,7 +1174,8 @@ TEST(dump)
 		  "IdentityFile /k/a\nIdentityFile ~/b\n"
 		  "GlobalKnownHostsFile none\nUserKnownHostsFile /kh/1 /kh/2\n"
 		  "SendEnv LANG LC_*\nConnectTimeout 10\n"
-		  "ProxyCommand nc %h %p\nRemoteCommand echo %r\n", "h", 0,
+		  "ProxyCommand nc %h %p\nRemoteCommand echo %r\n"
+		  "LocalCommand echo %h\nPreConnectCommand knock %h\n", "h", 0,
 		  NULL);
 	CHECK_EQ(finish(&c, "h"), 0);
 	f = tmpfile();
@@ -1526,6 +1553,7 @@ int main(void)
 	RUN(not_yet);
 	RUN(off_values);
 	RUN(remote_command);
+	RUN(local_command);
 	RUN(machine_name);
 	RUN(tokens);
 	RUN(variables);

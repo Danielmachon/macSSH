@@ -27,6 +27,9 @@ int tokens_init(struct tokens *t, const struct config *c)
 	t->value['n'] = c->host;
 	t->value['u'] = c->login;
 
+	/* The interface of a tunnel, which macSSH does not make. */
+	t->value['T'] = "NONE";
+
 	/* Until there are HostKeyAlias and ProxyJump. */
 	t->value['k'] = c->host;
 	t->value['j'] = "";

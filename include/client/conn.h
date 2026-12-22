@@ -71,6 +71,7 @@ struct conn {
 	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
 	uint64_t deadline;		/* in ms, 0 for none */
 	bool late;			/* ConnectTimeout ran out */
+	bool no_shell;			/* none to run the ProxyCommand */
 	/* ServerAliveInterval: when the next keepalive is due, in ms. */
 	uint64_t alive_at;
 	int alive_missed;

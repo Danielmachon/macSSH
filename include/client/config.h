@@ -115,13 +115,16 @@ struct config {
 	int update_host_keys;
 	char *ignore_unknown;		/* IgnoreUnknown's patterns */
 	char *remote_command;		/* NULL for none */
+	char *pre_connect_command;	/* the same, for macSSH's own */
+	char *local_command;		/* the same; if it is permitted */
+	int permit_local_command;
 	int batch_mode;			/* never ask anything */
 	/*
 	 * What tools such as scp turn off, which macSSH does not do yet:
 	 * 0, as the only value taken but for ClearAllForwardings.
 	 */
 	int clear_forwardings, compression, control_master, forward_agent;
-	int forward_x11, permit_local_command;
+	int forward_x11;
 	/* What is wrong, and where, after -EINVAL. */
 	char err[CONFIG_ERR_MAX];
 };
