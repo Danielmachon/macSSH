@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#define _GNU_SOURCE	/* unshare */
+
 #include <errno.h>
+#include <limits.h>
+#include <sched.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "test.h"
@@ -26,6 +31,9 @@
 #define DIR_SIZE	TEST_DIR_MAX
 #define PATH_SIZE	(DIR_SIZE + 64)
 #define UNSET		CONFIG_UNSET
+/* Exit code of a test's child that may not have a namespace. */
+#define NO_NAMESPACE	77
+#define A16		"aaaaaaaaaaaaaaaa"
 
 /* Parse @text for @host, expecting @want; on error, err must have @msg. */
 static void parse(struct config *c, const char *text, const char *host,
@@ -875,10 +883,122 @@ TEST(remote_command)
 	      "RemoteCommand needs a command");
 	parse(&c, "RemoteCommand = =\n", "h", -EINVAL,
 	      "RemoteCommand needs a command");
-	parse(&c, "RemoteCommand echo %u\n", "h", 0, NULL);
+	parse(&c, "RemoteCommand echo %H\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), -EINVAL);
-	CHECK(strstr(c.err, "RemoteCommand: unknown token %u"));
+	CHECK(strstr(c.err, "RemoteCommand: unknown token %H"));
 	config_free(&c);
+}
+
+/* %l, %L and %C on a machine that is called @name. */
+static void on_machine(const char *name, const char *want)
+{
+	struct config c;
+	int status;
+	pid_t pid;
+
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+
+	if (!pid) {
+		/* In a namespace of our own, not to rename the machine. */
+		if (unshare(CLONE_NEWUSER | CLONE_NEWUTS) ||
+		    sethostname(name, strlen(name)))
+			_exit(NO_NAMESPACE);
+
+		config_init(&c);
+		parse(&c, "RemoteCommand %l %L %C\n", "h", 0, NULL);
+		CHECK_EQ(finish(&c, "h"), 0);
+		CHECK(c.remote_command && !strcmp(c.remote_command, want));
+		config_free(&c);
+		_exit(test_result());
+	}
+
+	CHECK_EQ(waitpid(pid, &status, 0), pid);
+
+	if (WIFEXITED(status) && WEXITSTATUS(status) == NO_NAMESPACE)
+		fprintf(stderr, "no namespaces here: %s is not tested\n", name);
+	else
+		CHECK_EQ(status, 0);
+}
+
+/* The hashes are sha1sum's, of the name with h22u after it. */
+TEST(machine_name)
+{
+	on_machine("box.example.org", "box.example.org box "
+		   "60bacb6b940734712417aa4aed5ea9d3248453da");
+
+	/* The longest that Linux allows. */
+	on_machine(A16 A16 A16 A16, A16 A16 A16 A16 " " A16 A16 A16 A16 " "
+		   "7235a2479763b047a98e8484bfb54198982c044f");
+}
+
+/* Every token, in every keyword that takes them, each its own set. */
+TEST(tokens)
+{
+	char want[1024], local[HOST_NAME_MAX + 1] = "";
+	static const struct {
+		const char *line, *keyword;
+	} bad[] = {
+		{ "HostName %n", "HostName" },
+		{ "User %r", "User" },
+		{ "User %C", "User" },
+		{ "ProxyCommand nc %u", "ProxyCommand" },
+		{ "ProxyCommand nc %C", "ProxyCommand" },
+		{ "RemoteCommand %f", "RemoteCommand" },
+		{ "RemoteCommand %", "RemoteCommand" },
+		{ "IdentityFile ~/%x", "IdentityFile" },
+		{ "IdentityAgent /%x", "IdentityAgent" },
+		{ "UserKnownHostsFile /a /%x", "UserKnownHostsFile" },
+	};
+	struct config c;
+	int name_len;
+
+	CHECK_EQ(gethostname(local, sizeof(local)), 0);
+	name_len = strcspn(local, ".");
+
+	config_init(&c);
+	parse(&c, "HostName Real\nUser %u-%k\nPort 23\n"
+		  "RemoteCommand %d %h %i %j %k %L %l %n %p %r %u %%u\n"
+		  "ProxyCommand nc %k %h %n %p %r %%\n"
+		  "IdentityFile ~/%r@%h\nIdentityAgent %d/%n.sock\n"
+		  "UserKnownHostsFile ~/%k /%p\n", "Alias", 0, NULL);
+	CHECK_EQ(finish(&c, "Alias"), 0);
+	CHECK(!strcmp(c.user, "u-Alias"));
+	snprintf(want, sizeof(want), "/home/u real %lu  Alias %.*s %s Alias "
+		 "23 u-Alias u %%u", (unsigned long)getuid(), name_len, local,
+		 local);
+	CHECK(!strcmp(c.remote_command, want));
+	CHECK(!strcmp(c.proxy_command, "nc Alias real Alias 23 u-Alias %"));
+	CHECK(!strcmp(c.identities.item[0], "/home/u/u-Alias@real"));
+	CHECK(!strcmp(c.identity_agent, "/home/u/Alias.sock"));
+	CHECK(!strcmp(c.user_known_hosts.path[0], "/home/u/Alias"));
+	CHECK(!strcmp(c.user_known_hosts.path[1], "/23"));
+	config_free(&c);
+
+	/* The user of the command line is no pattern. */
+	config_init(&c);
+	parse(&c, "User %r\n", "h", 0, NULL);
+	CHECK_EQ(config_finish(&c, "h", "a%u", "/home/u", "u"), 0);
+	CHECK(!strcmp(c.user, "a%u"));
+	config_free(&c);
+
+	/* One that tokens made is checked as that of the command line. */
+	config_init(&c);
+	parse(&c, "User a;%u\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), -EINVAL);
+	CHECK(strstr(c.err, "a;u: not a user name"));
+	config_free(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		snprintf(want, sizeof(want), "%s: unknown token %%",
+			 bad[i].keyword);
+		config_init(&c);
+		CHECK_EQ(config_option(&c, bad[i].line), 0);
+		CHECK_EQ(finish(&c, "h"), -EINVAL);
+		CHECK(strstr(c.err, want));
+		config_free(&c);
+	}
 }
 
 /*
@@ -1195,6 +1315,8 @@ int main(void)
 	RUN(not_yet);
 	RUN(off_values);
 	RUN(remote_command);
+	RUN(machine_name);
+	RUN(tokens);
 
 	return test_result();
 }

@@ -121,6 +121,10 @@ struct config {
 void config_init(struct config *c);
 void config_free(struct config *c);
 
+/* Say in @c->err what is wrong with a value: -EINVAL. */
+int config_error(struct config *c, const char *fmt, ...)
+	__attribute__((format(printf, 2, 3)));
+
 /* What log.c shows at LogLevel @level, an enum config_log. */
 enum log_level config_log_level(int level);
 

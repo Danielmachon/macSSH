@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "client/config.h"
+#include "client/expand.h"
 #include "core/kex.h"
 #include "util/log.h"
 #include "util/match.h"
@@ -21,8 +22,6 @@
 
 #define DECIMAL		10
 #define ASCII_DEL	0x7f
-/* How much an expansion's room grows when it runs out. */
-#define EXPAND_GROWTH	2
 /* Who besides us may write to the file. */
 #define WRITABLE_BY_OTHERS	0022
 /* The most names a keyword takes; a NULL name ends a shorter list. */
@@ -320,6 +319,17 @@ struct line {
 	char **arg;
 	int argc;
 };
+
+int config_error(struct config *c, const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(c->err, sizeof(c->err), fmt, ap);
+	va_end(ap);
+
+	return -EINVAL;
+}
 
 static int fail(struct config *c, const struct where *w, const char *fmt,
 		...)
@@ -1089,104 +1099,6 @@ out:
 	return err;
 }
 
-/* What the % tokens of a string stand for. */
-struct tokens {
-	const char *h, *n, *p, *r;
-	const char *allowed;
-};
-
-static const char *token(const struct tokens *t, char k)
-{
-	if (!strchr(t->allowed, k))
-		return NULL;
-
-	switch (k) {
-	case 'h':
-		return t->h;
-	case 'n':
-		return t->n;
-	case 'p':
-		return t->p;
-	case 'r':
-		return t->r;
-	}
-
-	return NULL;
-}
-
-/* Replace *@s by its expansion, or fail naming @what. */
-static int expand(struct config *c, const char *what, char **s,
-		  const struct tokens *t)
-{
-	size_t len = 0, cap = strlen(*s) + 1;
-	char *out = malloc(cap);
-
-	if (!out)
-		return -ENOMEM;
-
-	for (const char *p = *s; *p; p++) {
-		const char *add = p;
-		size_t n = 1;
-
-		if (*p == '%') {
-			add = p[1] == '%' ? "%" : token(t, p[1]);
-			if (!add) {
-				free(out);
-				return fail(c, &(struct where){ 0 },
-					    "%s: unknown token %%%.1s", what,
-					    p + 1);
-			}
-
-			n = strlen(add);
-			p++;
-		}
-
-		if (len + n + 1 > cap) {
-			char *more;
-
-			cap = EXPAND_GROWTH * (len + n + 1);
-			more = realloc(out, cap);
-
-			if (!more) {
-				free(out);
-				return -ENOMEM;
-			}
-
-			out = more;
-		}
-
-		memcpy(out + len, add, n);
-		len += n;
-	}
-
-	out[len] = '\0';
-	free(*s);
-	*s = out;
-
-	return 0;
-}
-
-/* A leading ~/ becomes @home; ~user is not taken. */
-static int tilde(struct config *c, char **path, const char *home)
-{
-	char *p = *path, *out;
-
-	if (p[0] != '~')
-		return 0;
-
-	if (p[1] && p[1] != '/')
-		return fail(c, &(struct where){ 0 }, "%s: ~user is not taken",
-			    p);
-
-	if (asprintf(&out, "%s%s", home, p + 1) < 0)
-		return -ENOMEM;
-
-	free(p);
-	*path = out;
-
-	return 0;
-}
-
 static int default_files(struct config_files *f, const char *const *paths,
 			 size_t n)
 {
@@ -1280,12 +1192,27 @@ static int one_spelling(char **name)
 	return 0;
 }
 
+/* The User of the configuration, checked if tokens or -o made it. */
+static int expand_user(struct config *c, struct tokens *t)
+{
+	bool check = c->user_from_option || strchr(c->user, '%');
+	int err = expand(c, "User", &c->user, t, TOKENS_USER);
+
+	if (err)
+		return err;
+
+	if (check && !shell_safe(c->user, ""))
+		return fail(c, &(struct where){ 0 },
+			    "%s: not a user name macSSH takes", c->user);
+
+	return 0;
+}
+
 int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login)
 {
-	struct tokens t = { .h = host, .n = host, .allowed = "h" };
-	char port[CONFIG_PORT_SIZE];
 	struct where w = { 0 };
+	struct tokens t;
 	int err;
 
 	if (!shell_safe(host, ","))
@@ -1294,8 +1221,9 @@ int config_finish(struct config *c, const char *host, const char *user,
 	if (user && !shell_safe(user, ""))
 		return fail(c, &w, "%s: not a user name macSSH takes", user);
 
-	if (!user && c->user_from_option && !shell_safe(c->user, ""))
-		return fail(c, &w, "%s: not a user name macSSH takes", c->user);
+	err = tokens_init(&t, host, home, login);
+	if (err)
+		return err;
 
 	if (user) {
 		free(c->user);
@@ -1309,15 +1237,25 @@ int config_finish(struct config *c, const char *host, const char *user,
 
 	/* Only a HostName given is expanded: a host may hold a %. */
 	if (c->host_name)
-		err = expand(c, "HostName", &c->host_name, &t);
+		err = expand(c, "HostName", &c->host_name, &t,
+			     TOKENS_HOST);
 	else
 		err = set_string(&c->host_name, host);
 
 	if (!err)
 		err = one_spelling(&c->host_name);
 
+	snprintf(t.port, sizeof(t.port), "%u", c->port);
+	t.value['h'] = c->host_name;
+	t.value['p'] = t.port;
+
+	if (!err && !user && c->user)
+		err = expand_user(c, &t);
+
 	if (!err)
 		err = set_string(&c->user, login);
+
+	t.value['r'] = c->user;
 
 	/* As OpenSSH's CLEAR_ON_NONE: a command of none is none. */
 	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
@@ -1333,15 +1271,13 @@ int config_finish(struct config *c, const char *host, const char *user,
 		}
 	}
 
-	snprintf(port, sizeof(port), "%u", c->port);
-	t = (struct tokens){ .h = c->host_name, .n = host, .p = port,
-			     .r = c->user, .allowed = "hnpr" };
-
 	if (!err && c->proxy_command)
-		err = expand(c, "ProxyCommand", &c->proxy_command, &t);
+		err = expand(c, "ProxyCommand", &c->proxy_command, &t,
+			     TOKENS_PROXY);
 
 	if (!err && c->remote_command)
-		err = expand(c, "RemoteCommand", &c->remote_command, &t);
+		err = expand(c, "RemoteCommand", &c->remote_command, &t,
+			     TOKENS_ALL);
 
 	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
 	if (c->update_host_keys < 0)
@@ -1359,17 +1295,19 @@ int config_finish(struct config *c, const char *host, const char *user,
 				    ARRAY_SIZE(global_files));
 
 	for (size_t i = 0; !err && i < c->user_known_hosts.n; i++)
-		err = tilde(c, &c->user_known_hosts.path[i], home);
+		err = expand_path(c, "UserKnownHostsFile",
+				  &c->user_known_hosts.path[i], &t);
 
 	for (size_t i = 0; !err && i < c->global_known_hosts.n; i++)
-		err = tilde(c, &c->global_known_hosts.path[i], home);
+		err = expand_home(c, &c->global_known_hosts.path[i], home);
 
 	if (!err && !c->identities.n)
 		err = add_item(c, &w, &c->identities, "IdentityFile",
 			       CONFIG_DEFAULT_IDENTITY);
 
 	for (size_t i = 0; !err && i < c->identities.n; i++)
-		err = tilde(c, &c->identities.item[i], home);
+		err = expand_path(c, "IdentityFile", &c->identities.item[i],
+				  &t);
 
 	if (!err && !c->identity_agent_set) {
 		c->identity_agent_set = true;
@@ -1377,7 +1315,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 	}
 
 	if (!err && c->identity_agent)
-		err = tilde(c, &c->identity_agent, home);
+		err = expand_path(c, "IdentityAgent", &c->identity_agent, &t);
 
 	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
 		const struct keyword *k = &keywords[i];

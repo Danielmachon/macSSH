@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "client/expand.h"
+
+int tokens_init(struct tokens *t, const char *host, const char *home,
+		const char *login)
+{
+	memset(t, 0, sizeof(*t));
+
+	if (gethostname(t->host, sizeof(t->host)))
+		return -errno;
+
+	memcpy(t->short_host, t->host, strcspn(t->host, "."));
+	snprintf(t->uid, sizeof(t->uid), "%lu", (unsigned long)getuid());
+
+	t->value['d'] = home;
+	t->value['i'] = t->uid;
+	t->value['L'] = t->short_host;
+	t->value['l'] = t->host;
+	t->value['n'] = host;
+	t->value['u'] = login;
+
+	/* Until there are HostKeyAlias and ProxyJump. */
+	t->value['k'] = host;
+	t->value['j'] = "";
+
+	/* HostName's own %h. */
+	t->value['h'] = host;
+
+	return 0;
+}
+
+/* %C, a name for the connection: OpenSSH's, so that both have the same. */
+static int hash_token(struct tokens *t)
+{
+	uint8_t hash[CRYPTO_SHA1_LEN];
+	char *s;
+	int err;
+
+	if (asprintf(&s, "%s%s%s%s%s", t->value['l'], t->value['h'],
+		     t->value['p'], t->value['r'], t->value['j']) < 0)
+		return -ENOMEM;
+
+	err = crypto_sha1(s, strlen(s), hash);
+	free(s);
+
+	if (err)
+		return err;
+
+	for (size_t i = 0; i < sizeof(hash); i++)
+		snprintf(t->hash + HEX_DIGITS * i, HEX_DIGITS + 1, "%02x",
+			 hash[i]);
+
+	t->value['C'] = t->hash;
+
+	return 0;
+}
+
+/* Write what the token %@k of @what stands for, if it is @allowed one. */
+static int put_token(struct config *c, const char *what, FILE *f,
+		     struct tokens *t, const char *allowed, char k)
+{
+	const char *value = NULL;
+	int err;
+
+	if (k == '%') {
+		fputc(k, f);
+		return 0;
+	}
+
+	if (strchr(allowed, k)) {
+		if (k == 'C' && !t->value['C']) {
+			err = hash_token(t);
+			if (err)
+				return err;
+		}
+
+		value = t->value[(unsigned char)k];
+	}
+
+	if (!value)
+		return config_error(c, "%s: unknown token %%%.1s", what, &k);
+
+	fputs(value, f);
+
+	return 0;
+}
+
+int expand(struct config *c, const char *what, char **s, struct tokens *t,
+	   const char *allowed)
+{
+	char *out = NULL;
+	int err = 0;
+	size_t len;
+	FILE *f;
+
+	f = open_memstream(&out, &len);
+	if (!f)
+		return -ENOMEM;
+
+	for (const char *p = *s; !err && *p; p++) {
+		if (*p == '%')
+			err = put_token(c, what, f, t, allowed, *++p);
+		else
+			fputc(*p, f);
+	}
+
+	if (ferror(f) && !err)
+		err = -ENOMEM;
+
+	if (fclose(f) && !err)
+		err = -ENOMEM;
+
+	if (err) {
+		free(out);
+		return err;
+	}
+
+	free(*s);
+	*s = out;
+
+	return 0;
+}
+
+int expand_home(struct config *c, char **path, const char *home)
+{
+	char *p = *path, *out;
+
+	if (p[0] != '~')
+		return 0;
+
+	if (p[1] && p[1] != '/')
+		return config_error(c, "%s: ~user is not taken", p);
+
+	if (asprintf(&out, "%s%s", home, p + 1) < 0)
+		return -ENOMEM;
+
+	free(p);
+	*path = out;
+
+	return 0;
+}
+
+int expand_path(struct config *c, const char *what, char **path,
+		struct tokens *t)
+{
+	int err = expand_home(c, path, t->value['d']);
+
+	return err ? err : expand(c, what, path, t, TOKENS_ALL);
+}
