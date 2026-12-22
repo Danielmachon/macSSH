@@ -49,6 +49,7 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 - ProxyCommand
 - A configuration file in `ssh_config` syntax, with Host blocks
 - `-G` prints the configuration for a host, as `ssh -G` does
+- `ssh://` addresses
 - One line on stderr for each connection says what protected it
 - Refusals say what the server offers instead, and what that means
 
@@ -63,7 +64,6 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 - Connection sharing
 - sftp and scp
 - Rekeying after a time
-- `ssh://` addresses
 - Compression
 - Classical algorithms of any kind (curve25519, Ed25519, ECDSA, RSA,
   sntrup761)
