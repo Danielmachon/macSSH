@@ -8,89 +8,67 @@ identity with a post-quantum host key (ssh-mldsa44-ed25519). Servers
 that cannot do both are refused, with a message saying what they lack.
 In practice that means OpenSSH 10.6 or newer with an ML-DSA host key.
 
-macSSH 0.1 is the first release. Its supported features are below.
+macSSH 0.1 is the first release. Its supported features are below; the
+manual page, `man doc/macssh.1`, has every option and keyword.
 
 ## Supported features
 
 ### Protocol and cryptography
 
-- Key exchange: mlkem768x25519-sha256 (RFC 10042), and nothing else.
-- Host keys and login keys: ssh-mldsa44-ed25519
-  (draft-ietf-sshm-composite-sigs), and nothing else.
-- Ciphers: aes256-gcm@openssh.com and chacha20-poly1305@openssh.com,
-  both authenticated encryption, so no separate MAC; no compression.
+- Key exchange with mlkem768x25519-sha256 (RFC 10042), and nothing else
+- Host keys and login keys of type ssh-mldsa44-ed25519, and no other
+- Ciphers aes256-gcm@openssh.com and chacha20-poly1305@openssh.com
 - Strict key exchange, required, against the Terrapin attack
-  (CVE-2023-48795): kex-strict-c-v00@openssh.com and kex-strict-c.
-- Extension negotiation (RFC 8308): ext-info-c and server-sig-algs.
-- Rekeying both ways: macSSH starts one after 1 GiB or 2^31 packets
-  in either direction, and takes one from the server at any time.
-- After the first key exchange, messages the client does not know are
-  answered with UNIMPLEMENTED, as RFC 4253 asks; during it, strict key
-  exchange makes them fatal. The server's DISCONNECT reason is shown.
-- The cryptography is OpenSSL 3.5's, behind macSSH's own interface.
-  Known-answer and pairwise self-tests run at every start, and macSSH
-  refuses to run if one fails; `macssh --selftest` shows them.
+- Rekeying, started by either side
+- Cryptography from OpenSSL 3.5, self-tested at every start
 
 ### Host keys
 
-- `~/.ssh/known_hosts`, shared with OpenSSH: plain and hashed names,
-  `[host]:port`, patterns with `*`, `?` and `!`, `@revoked` lines, and
-  the system-wide files in `/etc/ssh`.
-- A new host is asked about on the terminal: answer yes, or paste the
-  fingerprint you got by other means. StrictHostKeyChecking `ask`,
-  `yes` or `accept-new`; HashKnownHosts for hashed names.
-- A changed key is always refused, naming both fingerprints and the
-  line to remove; a revoked one, naming its @revoked line. A host
-  known only by older key types is never taken without asking, since
-  it may be an attack.
-- Host key rotation (hostkeys-00@openssh.com): after login, keys the
-  server proves it holds are added, and ML-DSA keys it no longer lists
-  are removed (UpdateHostKeys, on by default).
-- `--probe` connects, checks the host key and prints its known_hosts
-  line, asking and writing nothing.
+- `~/.ssh/known_hosts` and the system-wide files, shared with OpenSSH
+- New hosts are asked about; changed and revoked keys are refused
+- Host key rotation: a known server's new keys are learnt after login
+- `--probe` prints a host's known_hosts line, writing nothing
 
 ### Login
 
-- Public key only, with ssh-mldsa44-ed25519 keys: from ssh-agent
-  first, then from unencrypted OpenSSH key files (`IdentityFile`).
-  A key with a passphrase is used through ssh-agent (`ssh-add`).
-- The server's banner is shown, with control characters escaped. In
-  a UTF-8 locale its UTF-8 text is shown as it is, but for characters
-  that could reorder or break the line.
+- Public keys from ssh-agent
+- Public keys from files without a passphrase
+- The server's banner, with control characters escaped
 
 ### Sessions
 
-- A remote command, or an interactive shell on a pseudo-terminal with
-  the local terminal's modes and size, which follows resizes.
-  `-t`, `-tt`, `-T` and RequestTTY as in OpenSSH.
-- stdin, stdout and stderr are passed through, with EOF; the exit
-  status is the remote command's, and a signal that ended it is named.
-- SendEnv, for example git's GIT_PROTOCOL.
-- Keepalives: ServerAliveInterval and ServerAliveCountMax
-  (keepalive@openssh.com).
-- git over macSSH: clone, fetch and push, protocol version 2 (see Use).
+- Remote commands, with their exit status
+- Interactive shells on a pseudo-terminal
+- Variables sent to the server, with SendEnv
+- Keepalives, with ServerAliveInterval
+- git over macSSH: clone, fetch and push
 
 ### Connections and configuration
 
-- TCP to each address of a host in turn, IPv4 and IPv6, with
-  ConnectTimeout; or a ProxyCommand.
-- A configuration file in `ssh_config` syntax, with Host blocks; see
-  Use for its keywords. Keywords that would choose algorithms, and
-  StrictHostKeyChecking `no`, are refused.
-- One line on stderr for each connection says what protected it.
-  Refusals say what the server offers instead, and what that means,
-  such as an OpenSSH release too old for ML-KEM.
-- Exit status 1 for a server refused by policy, 255 for other errors.
+- TCP to each address of a host in turn, IPv4 and IPv6
+- ProxyCommand
+- A configuration file in `ssh_config` syntax, with Host blocks
+- `-G` prints the configuration for a host, as `ssh -G` does
+- One line on stderr for each connection says what protected it
+- Refusals say what the server offers instead, and what that means
 
-### Not in 0.1
+### Not yet
 
-Classical algorithms of any kind (curve25519, Ed25519, ECDSA, RSA,
-sntrup761); password and keyboard-interactive login; port, agent and
-X11 forwarding; jump hosts (`-J`); escape sequences (`~.`); connection
-sharing; sftp and scp; OpenSSH certificates; compression; rekeying
-after a time; `-G`; `ssh://` addresses; reading key files with a
-passphrase. Most of these are planned after 0.1, each within the
-post-quantum rule.
+- Password and keyboard-interactive login
+- Key files with a passphrase
+- OpenSSH certificates
+- Port, agent and X11 forwarding
+- Jump hosts (`-J`)
+- Escape sequences (`~.`)
+- Connection sharing
+- sftp and scp
+- Rekeying after a time
+- `ssh://` addresses
+- Compression
+- Classical algorithms of any kind (curve25519, Ed25519, ECDSA, RSA,
+  sntrup761)
+
+Most of these are planned after 0.1, each within the post-quantum rule.
 
 ## Servers
 
@@ -120,15 +98,12 @@ contributions.
 
 ## Use
 
-    macssh [-qtTv] [-F file] [-l user] [-o option] [-p port] [--probe]
-           [user@]host [command]
+    macssh [options] [user@]host [command]
 
 As with `ssh`: a command is run, or a shell on a pseudo-terminal;
 stdin, stdout, stderr and the exit status are the command's. git works
-over it with `GIT_SSH_COMMAND=macssh` and `GIT_SSH_VARIANT=ssh` (or
-`git config ssh.variant ssh`), so that git passes ports and protocol
-version 2 as it does to OpenSSH: macssh has no `-G` for git to probe
-with yet.
+over it with `GIT_SSH_COMMAND=macssh`: git probes it with `macssh -G`,
+and then passes ports and protocol version 2 as it does to OpenSSH.
 
 You log in with an `ssh-mldsa44-ed25519` key, made by OpenSSH 10.6's
 `ssh-keygen -t mldsa44-ed25519`: from ssh-agent, or from
@@ -141,12 +116,7 @@ host's key line without asking or writing anything. Each connection
 says on stderr what protected it, in one line (`-q` hides it).
 
 The configuration is `~/.config/macssh/config` (or `-F file`), in
-`ssh_config` syntax, with Host blocks. It takes HostName, Port, User,
-ProxyCommand, ConnectTimeout, UserKnownHostsFile, GlobalKnownHostsFile,
-StrictHostKeyChecking (ask, yes, accept-new), HashKnownHosts,
-UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent, SendEnv,
-RequestTTY, ServerAliveInterval and ServerAliveCountMax. Keywords that
-choose algorithms are refused.
+`ssh_config` syntax. Keywords that choose algorithms are refused.
 
 The exit status is the remote command's; otherwise 1 when a server is
 refused before login, by what it offers or by its host key, and 255

@@ -4,7 +4,7 @@
 macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
-.RB [ \-qtTv ]
+.RB [ \-GqtTvx ]
 .RB [ \-F
 .IR file ]
 .RB [ \-l
@@ -61,17 +61,12 @@ always beats
 .BR "\-o User" .
 .PP
 For git, set
-.B GIT_SSH_COMMAND=macssh
-and
-.B GIT_SSH_VARIANT=ssh
-(or
-.BR "git config ssh.variant ssh" ):
-git then passes ports and
+.BR GIT_SSH_COMMAND=macssh :
+git runs
+.B macssh \-G
+to learn that it takes OpenSSH's options, and then passes ports and
 .B "\-o SendEnv=GIT_PROTOCOL"
 as it does to OpenSSH.
-macssh has no
-.B \-G
-for git to tell it apart by.
 .SH OPTIONS
 .TP
 .BI \-F " file"
@@ -80,6 +75,15 @@ Read the configuration from
 only;
 .B none
 reads none.
+.TP
+.B \-G
+Print the configuration for
+.I host
+and stop, connecting nowhere: one line for each keyword, in lower case,
+with its value, as
+.B "ssh \-G"
+prints it and in its order, with what the command line sets.
+The algorithms are printed as macssh uses them.
 .TP
 .B \-h
 Print a short usage message.
@@ -102,6 +106,8 @@ Say only errors: no connection line, no warnings.
 .B \-t
 Ask for a pseudo-terminal even with a command, if stdin is a terminal.
 Twice, ask for one even if it is not.
+It gets the modes and the size of the local terminal, and follows when
+that is resized.
 .TP
 .B \-T
 Never ask for a pseudo-terminal.
@@ -112,6 +118,10 @@ Say more: debug messages; twice, more still.
 .B \-V
 Print the version.
 .TP
+.B \-x
+The same as
+.BR "\-o 'ForwardX11 no'" .
+.TP
 .B \-\-probe
 Connect, check the host key and stop, asking nothing and writing
 nothing.
@@ -121,7 +131,8 @@ so that it can be checked by other means and added.
 .B \-\-selftest
 Run the built-in self-tests of the cryptography and print each with
 its result and time.
-They also run at every start, and macssh refuses to run if one fails.
+They also run whenever macssh connects, and it refuses to run if one
+fails.
 .SH CONFIGURATION
 The configuration is read from
 .BR \-F 's
@@ -138,7 +149,9 @@ The syntax is that of
 blocks with patterns and
 .BR ! ,
 one keyword and its values a line, the first value counting.
-An unknown keyword is an error, with its file and line.
+An unknown keyword is an error, with its file and line, unless
+.B IgnoreUnknown
+names it.
 .TP
 .BI Host " pattern ..."
 The lines that follow apply to hosts that match.
@@ -149,6 +162,8 @@ The real host name;
 is the name given and
 .B %%
 a percent sign.
+As OpenSSH does, a name is taken in lower case, and an address in its
+usual form, 0:0:0:0:0:0:0:1 as ::1.
 .TP
 .BI Port " port"
 Default 22.
@@ -171,9 +186,17 @@ sign.
 .B none
 for TCP.
 .TP
+.BR BatchMode " yes | no"
+Never ask anything: a host key that is not known is then refused, as
+if there were no terminal to ask on. Default no.
+.TP
 .BI ConnectTimeout " seconds"
-How long to wait for the connection and its key exchange; 0, the
-default, for no limit.
+How long to wait for the connection and its key exchange;
+.BR none ,
+the default, or 0 for no limit.
+As in OpenSSH,
+.B none
+leaves the value to a later line.
 .TP
 .BI UserKnownHostsFile " file ..."
 Default
@@ -189,9 +212,10 @@ Default
 .BR StrictHostKeyChecking " ask | yes | accept-new"
 What to do with a host whose key is not known:
 .B ask
-on the terminal (the default),
+on the terminal (the default), to which the answer is yes, no, or the
+fingerprint that you have from elsewhere, taken only if it is the key's;
 .B yes
-to refuse it, or
+to refuse it; or
 .B accept-new
 to add it.
 A changed or revoked key is always refused.
@@ -225,6 +249,19 @@ Default
 Files of other key types are passed over; a file with a passphrase is
 used through ssh-agent.
 .TP
+.BI IgnoreUnknown " pattern" , ...
+Unknown keywords that match one of the patterns, such as OpenSSH's
+that macssh lacks, are passed over, in the lines after this one.
+A keyword macssh has is never passed over, so the algorithm keywords
+are refused whatever it says, and so are
+.BR Include ,
+.B Match
+and
+.BR ProxyJump ,
+which macssh does not have yet: passing over them would change which
+lines apply or where macssh connects.
+Other OpenSSH keywords that macssh does not have yet are passed over.
+.TP
 .BI IdentityAgent " socket"
 The agent's socket:
 .B SSH_AUTH_SOCK
@@ -238,6 +275,28 @@ The server must accept them, as sshd's
 .B AcceptEnv
 does for git's
 .BR GIT_PROTOCOL .
+.TP
+.BI RefuseConnection " message"
+Where it applies, refuse to connect, saying
+.IR message ,
+with exit status 255, as OpenSSH does.
+.TP
+.BI RemoteCommand " command"
+The command to run when none is given on the command line, the rest of
+the line as it is, with
+.BR %h ,
+.BR %n ,
+.BR %p ,
+.B %r
+and
+.B %%
+as for
+.BR ProxyCommand .
+.B none
+for none.
+Giving both a command and
+.B RemoteCommand
+is an error.
 .TP
 .BR RequestTTY " auto | yes | no | force"
 As
@@ -256,14 +315,72 @@ that wants a reply. Default 0, none.
 How many keepalives may go unanswered before the connection is taken
 as lost. Default 3.
 .PP
+For what macssh does not do yet, the values that turn it off, as
+OpenSSH's
+.BR scp (1)
+and
+.BR sftp (1)
+pass them, are taken, and any other is refused:
+.BR "ForwardAgent no" ,
+.BR "ForwardX11 no" ,
+.B "PermitLocalCommand no"
+and
+.BR "ControlMaster no" ;
+and
+.BR "Compression no" ,
+which is what macssh does.
+.B ClearAllForwardings
+takes yes or no, as there are no forwardings.
+.PP
 Keywords that choose algorithms, such as
 .BR Ciphers ,
 .BR KexAlgorithms ,
-.BR HostKeyAlgorithms ,
-.B MACs
+.B HostKeyAlgorithms
 or
-.BR Compression ,
+.BR MACs ,
 are refused: macssh's algorithms are fixed.
+.B Compression
+takes only no.
+.SH PROTOCOL
+macssh offers these algorithms and extensions, and no others:
+.TP
+Key exchange
+mlkem768x25519-sha256 (RFC 10042), with strict key exchange
+(kex-strict-c-v00@openssh.com and kex-strict-c) against the Terrapin
+attack, CVE-2023-48795.
+.TP
+Host keys and login keys
+ssh-mldsa44-ed25519 (draft-ietf-sshm-composite-sigs).
+The login method is publickey.
+.TP
+Ciphers
+aes256-gcm@openssh.com and chacha20-poly1305@openssh.com.
+Both authenticate what they encrypt, so there is no separate MAC: the
+two that macssh names, hmac-sha2-256-etm@openssh.com and hmac-sha2-256,
+are never used.
+There is no compression.
+.TP
+Extensions
+ext-info-c and server-sig-algs (RFC 8308), hostkeys-00@openssh.com and
+hostkeys-prove-00@openssh.com for
+.BR UpdateHostKeys ,
+and keepalive@openssh.com for
+.BR ServerAliveInterval .
+.PP
+macssh starts a new key exchange after 1 GiB or 2^31 packets in either
+direction, and takes one from the server at any time.
+Messages that it does not know are answered with UNIMPLEMENTED, but end
+the connection during the first key exchange.
+.PP
+The server's banner and its reason for a disconnect are shown with
+control characters escaped.
+In a UTF-8 locale, their UTF-8 text is shown as it is, but for
+characters that could reorder or break the line.
+.PP
+Known-answer and pairwise tests of the cryptography run before every
+connection, and macssh refuses to make one if a test fails;
+.B \-\-selftest
+shows them.
 .SH EXIT STATUS
 The remote command's exit status, or:
 .TP
@@ -287,6 +404,9 @@ The configuration.
 .TP
 .I ~/.ssh/known_hosts
 Host keys, shared with OpenSSH, which reads macssh's lines from 10.6.
+Names may be plain, hashed,
+.RI [ host ]: port
+or patterns with *, ? and !, and lines may be marked @revoked.
 .TP
 .I ~/.ssh/id_mldsa44_ed25519
 The default private key.

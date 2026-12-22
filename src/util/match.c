@@ -38,3 +38,32 @@ bool match_pattern(const char *p, size_t plen, const char *s, bool fold)
 
 	return pi == plen;
 }
+
+enum match_list match_list(const char *list, const char *s, bool fold)
+{
+	enum match_list found = MATCH_NONE;
+
+	/* As OpenSSH's: nothing after the last comma is no pattern. */
+	while (*list) {
+		bool negated = *list == '!';
+		size_t n;
+
+		list += negated;
+		n = strcspn(list, ",");
+		if (n > MATCH_PATTERN_MAX)
+			return MATCH_NONE;
+
+		if (match_pattern(list, n, s, fold)) {
+			if (negated)
+				return MATCH_NEGATED;
+
+			found = MATCH_FOUND;
+		}
+
+		list += n;
+		if (*list == ',')
+			list++;
+	}
+
+	return found;
+}

@@ -318,7 +318,8 @@ TEST(errors)
 		bool version_done;
 		const char *msg;
 	} cases[] = {
-		{ -ETIMEDOUT, true, "no answer within 5 s (ConnectTimeout)" },
+		/* The kernel's timeout, not ConnectTimeout, which is set. */
+		{ -ETIMEDOUT, true, "example.org: Connection timed out\n" },
 		{ -EPROTONOSUPPORT, false, "does not speak SSH 2.0" },
 		{ -EBADMSG, false, "did not send a valid SSH identification" },
 		{ -EMSGSIZE, false, "did not send a valid SSH identification" },
@@ -337,6 +338,18 @@ TEST(errors)
 		s.c.v.done = cases[i].version_done;
 		explain(&s.c, cases[i].err);
 		has(cases[i].msg);
+		teardown(&s);
+	}
+
+	/* ConnectTimeout, when it is what ran out. */
+	{
+		struct state s;
+
+		setup(&s, NULL);
+		s.cfg.connect_timeout = TIMEOUT;
+		s.c.late = true;
+		explain(&s.c, -ETIMEDOUT);
+		has("example.org: no answer within 5 s (ConnectTimeout)\n");
 		teardown(&s);
 	}
 

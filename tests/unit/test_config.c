@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -24,6 +25,7 @@
 #define DIR_MODE	0700
 #define DIR_SIZE	TEST_DIR_MAX
 #define PATH_SIZE	(DIR_SIZE + 64)
+#define UNSET		CONFIG_UNSET
 
 /* Parse @text for @host, expecting @want; on error, err must have @msg. */
 static void parse(struct config *c, const char *text, const char *host,
@@ -89,6 +91,22 @@ TEST(forms)
 	}
 }
 
+/* Sorted, so that keywords are added in their place; and each once. */
+TEST(keywords_sorted)
+{
+	const char *prev = config_keyword(0), *name;
+
+	CHECK(prev);
+
+	for (size_t i = 1; (name = config_keyword(i)); i++) {
+		if (strcasecmp(prev, name) >= 0)
+			fprintf(stderr, "%s before %s\n", prev, name);
+
+		CHECK(strcasecmp(prev, name) < 0);
+		prev = name;
+	}
+}
+
 TEST(first_wins)
 {
 	struct config c;
@@ -129,7 +147,14 @@ TEST(numbers)
 	CHECK_EQ(c.connect_timeout, CONFIG_TIMEOUT_MAX);
 	config_free(&c);
 	config_init(&c);
+
+	/* As OpenSSH: none leaves it to a later line; 0 is a value. */
 	option(&c, "ConnectTimeout none", 0, NULL);
+	option(&c, "ConnectTimeout 5", 0, NULL);
+	CHECK_EQ(c.connect_timeout, 5);
+	config_free(&c);
+	config_init(&c);
+	option(&c, "ConnectTimeout 0", 0, NULL);
 	option(&c, "ConnectTimeout 5", 0, NULL);
 	CHECK_EQ(c.connect_timeout, 0);
 	config_free(&c);
@@ -184,7 +209,8 @@ TEST(errors)
 		{ "User a b\n", "User takes one argument" },
 		{ "User \"a\n", "unterminated quote" },
 		{ "HashKnownHosts maybe\n", "takes yes or no" },
-		{ "LogLevel LOUD\n", "unknown LogLevel LOUD" },
+		{ "LogLevel LOUD\n", "LogLevel takes QUIET, FATAL, ERROR" },
+		{ "LogLevel LOUD\n", "DEBUG2 or DEBUG3, not LOUD" },
 		{ "ProxyCommand\n", "ProxyCommand needs a command" },
 		{ "UserKnownHostsFile\n", "needs a file" },
 		{ "UserKnownHostsFile a b c d e\n", "at most 4 files" },
@@ -199,7 +225,8 @@ TEST(errors)
 		{ "MACs hmac-sha2-256\n", "MACs: macSSH's" },
 		{ "HostKeyAlgorithms ssh-ed25519\n", "HostKeyAlgorithms:" },
 		{ "PubkeyAcceptedAlgorithms x\n", "PubkeyAcceptedAlgorithms:" },
-		{ "Compression yes\n", "Compression:" },
+		{ "Compression yes\n",
+		  "macSSH does not compress: Compression takes no" },
 		/* Also where the line does not apply. */
 		{ "Host nothing\nBogus 1\n", "cfg:2: unknown keyword" },
 		{ "Host nothing\nPort 0\n", "cfg:2: Port must be a number" },
@@ -394,6 +421,23 @@ TEST(proxy_command)
 	config_free(&c);
 
 	config_init(&c);
+	parse(&c, "ProxyCommand NONE # x\nProxyCommand nc\n", "h", 0, NULL);
+	CHECK(!c.proxy_command);
+	config_free(&c);
+
+	/* As OpenSSH, every blank and = before it is passed over. */
+	config_init(&c);
+	parse(&c, "ProxyCommand = == a = b\n", "h", 0, NULL);
+	CHECK(!strcmp(c.proxy_command, "a = b"));
+	parse(&c, "ProxyCommand ==\n", "h", -EINVAL, "needs a command");
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "ProxyCommand = #42 x\n", "h", 0, NULL);
+	CHECK(!strcmp(c.proxy_command, "#42 x"));
+	config_free(&c);
+
+	config_init(&c);
 	parse(&c, "ProxyCommand nc %x\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), -EINVAL);
 	CHECK(strstr(c.err, "ProxyCommand: unknown token %x"));
@@ -423,6 +467,47 @@ TEST(host_name)
 	parse(&c, "HostName %n\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), -EINVAL);
 	config_free(&c);
+
+	/* One spelling, as OpenSSH: names in lower case, addresses short. */
+	static const struct {
+		const char *host, *name, *want;
+	} cases[] = {
+		{ "Example.COM", NULL, "example.com" },
+		{ "h", "MiXeD.%h.Example.org", "mixed.h.example.org" },
+		{ "Alias", "%h", "alias" },
+		{ "FE80::1%ETH0", NULL, "FE80::1%ETH0" },
+		{ "Host%X", NULL, "Host%X" },
+		{ "h", "FE80::A", "FE80::A" },
+		{ "h", "A:B", "A:B" },
+		{ "10.0.0.1", NULL, "10.0.0.1" },
+		{ "0X7F.1", NULL, "127.0.0.1" },
+		{ "010.0.0.1", NULL, "8.0.0.1" },
+		{ "FE80::0001", NULL, "fe80::1" },
+		{ "h", "0:0:0:0:0:0:0:1", "::1" },
+		{ "1.2.3.4.5", NULL, "1.2.3.4.5" },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		char opt[PATH_SIZE];
+
+		config_init(&c);
+
+		if (cases[i].name) {
+			snprintf(opt, sizeof(opt), "HostName %s",
+				 cases[i].name);
+			option(&c, opt, 0, NULL);
+		}
+
+		parse(&c, "ProxyCommand nc %h\n", "h", 0, NULL);
+		CHECK_EQ(finish(&c, cases[i].host), 0);
+		if (strcmp(c.host_name, cases[i].want))
+			fprintf(stderr, "%s: %s\n", cases[i].host, c.host_name);
+
+		CHECK(!strcmp(c.host_name, cases[i].want));
+		CHECK(!strncmp(c.proxy_command, "nc ", strlen("nc ")) &&
+		      !strcmp(c.proxy_command + strlen("nc "), cases[i].want));
+		config_free(&c);
+	}
 
 	/* An expansion that just fills what the template had. */
 	config_init(&c);
@@ -471,10 +556,11 @@ TEST(defaults)
 	CHECK_EQ(c.port, CONFIG_DEFAULT_PORT);
 	CHECK(!strcmp(c.user, "u"));
 	CHECK(!c.proxy_command);
-	CHECK_EQ(c.connect_timeout, 0);
+	CHECK_EQ(c.connect_timeout, CONFIG_UNSET);
 	CHECK_EQ(c.strict, CONFIG_STRICT_ASK);
 	CHECK_EQ(c.hash_known_hosts, 0);
-	CHECK_EQ(c.log_level, LOG_INFO);
+	CHECK_EQ(c.log_level, CONFIG_LOG_INFO);
+	CHECK_EQ(config_log_level(c.log_level), LOG_INFO);
 	check_files(&c.user_known_hosts, user, ARRAY_SIZE(user));
 	check_files(&c.global_known_hosts, global, ARRAY_SIZE(global));
 	config_free(&c);
@@ -484,23 +570,26 @@ TEST(values)
 {
 	static const struct {
 		const char *opt;
-		enum config_strict strict;
-		int hash, level;
+		int strict, hash, level;
 	} cases[] = {
-		{ "StrictHostKeyChecking ask", CONFIG_STRICT_ASK, -1, -1 },
-		{ "StrictHostKeyChecking yes", CONFIG_STRICT_YES, -1, -1 },
-		{ "StrictHostKeyChecking True", CONFIG_STRICT_YES, -1, -1 },
+		{ "StrictHostKeyChecking ask", CONFIG_STRICT_ASK, UNSET,
+		  UNSET },
+		{ "StrictHostKeyChecking yes", CONFIG_STRICT_YES, UNSET,
+		  UNSET },
+		{ "StrictHostKeyChecking True", CONFIG_STRICT_YES, UNSET,
+		  UNSET },
 		{ "StrictHostKeyChecking accept-new",
-		  CONFIG_STRICT_ACCEPT_NEW, -1, -1 },
-		{ "HashKnownHosts yes", 0, 1, -1 },
-		{ "HashKnownHosts false", 0, 0, -1 },
-		{ "HashKnownHosts true", 0, 1, -1 },
-		{ "HashKnownHosts NO", 0, 0, -1 },
-		{ "LogLevel quiet", 0, -1, LOG_ERR },
-		{ "LogLevel ERROR", 0, -1, LOG_ERR },
-		{ "LogLevel INFO", 0, -1, LOG_INFO },
-		{ "LogLevel VERBOSE", 0, -1, LOG_DEBUG },
-		{ "LogLevel DEBUG3", 0, -1, LOG_TRACE },
+		  CONFIG_STRICT_ACCEPT_NEW, UNSET, UNSET },
+		{ "HashKnownHosts yes", UNSET, 1, UNSET },
+		{ "HashKnownHosts false", UNSET, 0, UNSET },
+		{ "HashKnownHosts true", UNSET, 1, UNSET },
+		{ "HashKnownHosts NO", UNSET, 0, UNSET },
+		{ "LogLevel quiet", UNSET, UNSET, CONFIG_LOG_QUIET },
+		{ "LogLevel ERROR", UNSET, UNSET, CONFIG_LOG_ERROR },
+		{ "LogLevel INFO", UNSET, UNSET, CONFIG_LOG_INFO },
+		{ "LogLevel VERBOSE", UNSET, UNSET, CONFIG_LOG_VERBOSE },
+		{ "LogLevel DEBUG", UNSET, UNSET, CONFIG_LOG_DEBUG1 },
+		{ "LogLevel DEBUG3", UNSET, UNSET, CONFIG_LOG_DEBUG3 },
 	};
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
@@ -545,8 +634,27 @@ TEST(first_and_active)
 	CHECK(!strcmp(c.proxy_command, "first"));
 	CHECK_EQ(c.strict, CONFIG_STRICT_ACCEPT_NEW);
 	CHECK_EQ(c.hash_known_hosts, 1);
-	CHECK_EQ(c.log_level, LOG_ERR);
+	CHECK_EQ(c.log_level, CONFIG_LOG_ERROR);
 	config_free(&c);
+}
+
+/*
+ * @keyword with twice the words another line may have, expecting @want:
+ * for an error, the last word opens a quote.
+ */
+static void command_of_words(struct config *c, const char *keyword, int want)
+{
+	char text[CONFIG_LINE_MAX];
+
+	strcpy(text, keyword);
+
+	for (int i = 0; i < 2 * CONFIG_ARGS_MAX; i++)
+		strcat(text, " a");
+
+	if (want)
+		strcat(text, " 'b");
+
+	parse(c, text, "h", want, want ? "unterminated quote" : NULL);
 }
 
 TEST(many_args)
@@ -572,6 +680,20 @@ TEST(many_args)
 	config_init(&c);
 	parse(&c, text, "h", -EINVAL, "too many arguments");
 	config_free(&c);
+
+	/* A command may have any number, but its quotes must end. */
+	config_init(&c);
+	command_of_words(&c, "ProxyCommand", 0);
+	CHECK(!strncmp(c.proxy_command, "a a ", strlen("a a ")));
+	CHECK_EQ(strlen(c.proxy_command), 4 * CONFIG_ARGS_MAX - 1);
+	config_free(&c);
+	config_init(&c);
+	command_of_words(&c, "ProxyCommand", -EINVAL);
+	config_free(&c);
+	config_init(&c);
+	command_of_words(&c, "RemoteCommand", 0);
+	CHECK_EQ(strlen(c.remote_command), 4 * CONFIG_ARGS_MAX - 1);
+	config_free(&c);
 }
 
 TEST(not_options)
@@ -582,6 +704,304 @@ TEST(not_options)
 	option(&c, "Host x", -EINVAL, "Host is not an option");
 	option(&c, "", 0, NULL);
 	option(&c, "# x", 0, NULL);
+	config_free(&c);
+}
+
+/* What each LogLevel shows: macSSH has fewer levels than OpenSSH. */
+TEST(log_levels)
+{
+	static const enum log_level want[] = {
+		[CONFIG_LOG_QUIET] = LOG_ERR,
+		[CONFIG_LOG_FATAL] = LOG_ERR,
+		[CONFIG_LOG_ERROR] = LOG_ERR,
+		[CONFIG_LOG_INFO] = LOG_INFO,
+		[CONFIG_LOG_VERBOSE] = LOG_DEBUG,
+		[CONFIG_LOG_DEBUG1] = LOG_DEBUG,
+		[CONFIG_LOG_DEBUG2] = LOG_TRACE,
+		[CONFIG_LOG_DEBUG3] = LOG_TRACE,
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(want); i++)
+		CHECK_EQ(config_log_level(i), want[i]);
+}
+
+/* IgnoreUnknown passes over the unknown keywords it names after it. */
+TEST(ignore_unknown)
+{
+	static const struct {
+		const char *text, *msg;
+	} bad[] = {
+		/* Only what comes after it. */
+		{ "UseKeychain yes\nIgnoreUnknown UseKeychain\n",
+		  "cfg:1: unknown keyword UseKeychain" },
+		/* Never a keyword macSSH has, such as the algorithms. */
+		{ "IgnoreUnknown *\nCiphers aes128-ctr\n",
+		  "cfg:2: Ciphers: macSSH's algorithms are fixed" },
+		{ "IgnoreUnknown *\nPort x\n", "cfg:2: Port must be" },
+		{ "IgnoreUnknown *,!Bogus\nBogus 1\n",
+		  "cfg:2: unknown keyword Bogus" },
+		/* The first one counts, and only where it applies. */
+		{ "IgnoreUnknown A\nIgnoreUnknown B\nB 1\n",
+		  "cfg:3: unknown keyword B" },
+		{ "Host other\nIgnoreUnknown X\nHost *\nX 1\n",
+		  "cfg:4: unknown keyword X" },
+		{ "IgnoreUnknown\n", "IgnoreUnknown needs an argument" },
+	};
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "IgnoreUnknown UseKeychain,GSSAPI*\n"
+		  "UseKeychain yes\ngssapiauthentication no\n"
+		  "GSSAPIDelegateCredentials no extra words\n"
+		  "Host other\nUseKeychain\nHost *\n"
+		  "Port " XSTR(TEST_PORT) "\n", "h", 0, NULL);
+	CHECK_EQ(c.port, TEST_PORT);
+	CHECK(!strcmp(c.ignore_unknown, "UseKeychain,GSSAPI*"));
+	config_free(&c);
+
+	/* From -o, for the files after. */
+	config_init(&c);
+	option(&c, "IgnoreUnknown=usekeychain", 0, NULL);
+	option(&c, "UseKeyChain yes", 0, NULL);
+	parse(&c, "USEKEYCHAIN no\n", "h", 0, NULL);
+	config_free(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		config_init(&c);
+		parse(&c, bad[i].text, "h", -EINVAL, bad[i].msg);
+		config_free(&c);
+	}
+}
+
+/*
+ * The values that OpenSSH's scp and sftp pass to turn off what macSSH
+ * does not do yet are taken; any other is refused, saying so.
+ */
+TEST(off_values)
+{
+	static const char *const off[] = {
+		"ForwardX11 no", "PermitLocalCommand no",
+		"ClearAllForwardings yes", "ControlMaster no",
+		"ForwardAgent no", "forwardagent=false", "ControlMaster=false",
+		"Compression no",
+	};
+	static const struct {
+		const char *opt, *msg;
+	} refused[] = {
+		{ "ForwardAgent yes",
+		  "not in macSSH yet: ForwardAgent takes no" },
+		{ "ForwardAgent /tmp/agent", "ForwardAgent takes no, not" },
+		{ "ForwardX11 true", "not in macSSH yet: ForwardX11 takes no" },
+		{ "PermitLocalCommand yes", "PermitLocalCommand takes no" },
+		{ "ControlMaster auto",
+		  "macSSH does not share connections yet" },
+		{ "ControlMaster yes", "ControlMaster takes no" },
+		{ "ControlMaster true", "ControlMaster takes no" },
+		{ "ControlMaster ask", "ControlMaster takes no" },
+		{ "ControlMaster autoask", "ControlMaster takes no" },
+		{ "ClearAllForwardings maybe", "takes yes or no" },
+	};
+	struct config c;
+
+	config_init(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(off); i++)
+		option(&c, off[i], 0, NULL);
+
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.forward_x11, 0);
+	CHECK_EQ(c.permit_local_command, 0);
+	CHECK_EQ(c.clear_forwardings, 1);
+	CHECK_EQ(c.control_master, 0);
+	CHECK_EQ(c.forward_agent, 0);
+	config_free(&c);
+	config_init(&c);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.clear_forwardings, 0);
+	CHECK_EQ(c.batch_mode, 0);
+	config_free(&c);
+
+	/* As scp -B and sftp -b pass it. */
+	config_init(&c);
+	option(&c, "Batchmode=yes", 0, NULL);
+	option(&c, "batchmode no", 0, NULL);
+	CHECK_EQ(c.batch_mode, 1);
+	config_free(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(refused); i++) {
+		config_init(&c);
+		option(&c, refused[i].opt, -EINVAL, refused[i].msg);
+		config_free(&c);
+	}
+}
+
+/* RemoteCommand: the rest of the line, expanded; none is none. */
+TEST(remote_command)
+{
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "Host other\nRemoteCommand no\nHost *\n"
+		  "RemoteCommand = cd '%h' && exec \"$SHELL\" -l "
+		  "# %r %p %n %%\nRemoteCommand second\n", "Alias", 0, NULL);
+	option(&c, "HostName real", 0, NULL);
+	CHECK_EQ(finish(&c, "Alias"), 0);
+	CHECK(!strcmp(c.remote_command,
+		      "cd 'real' && exec \"$SHELL\" -l # u 22 Alias %"));
+	config_free(&c);
+
+	/* none, in any case, from -o first, as scp gives it. */
+	config_init(&c);
+	option(&c, "RemoteCommand=None", 0, NULL);
+	parse(&c, "RemoteCommand ls\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK(!c.remote_command);
+	config_free(&c);
+
+	/* Only as the one word. */
+	config_init(&c);
+	parse(&c, "RemoteCommand none of it\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK(!strcmp(c.remote_command, "none of it"));
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "RemoteCommand #42\n", "h", 0, NULL);
+	CHECK(!strcmp(c.remote_command, "#42"));
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "RemoteCommand\n", "h", -EINVAL,
+	      "RemoteCommand needs a command");
+	parse(&c, "RemoteCommand = =\n", "h", -EINVAL,
+	      "RemoteCommand needs a command");
+	parse(&c, "RemoteCommand echo %u\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), -EINVAL);
+	CHECK(strstr(c.err, "RemoteCommand: unknown token %u"));
+	config_free(&c);
+}
+
+/*
+ * What OpenSSH has and macSSH not yet, where passing over a line would
+ * change which lines apply or where macssh connects, is refused even
+ * under IgnoreUnknown; RefuseConnection refuses where it applies.
+ */
+TEST(not_yet)
+{
+	static const struct {
+		const char *text, *msg;
+	} bad[] = {
+		{ "Include other\n", "cfg:1: Include: not in macSSH yet" },
+		{ "IgnoreUnknown *\nMatch host x\n", "cfg:2: Match: not in" },
+		{ "IgnoreUnknown *\nProxyJump j\n",
+		  "cfg:2: ProxyJump: not in macSSH yet" },
+		{ "Host h\nRefuseConnection \"use the VPN\"\n",
+		  "cfg:2: RefuseConnection: use the VPN" },
+		{ "Host other\nRefuseConnection\n",
+		  "RefuseConnection needs an argument" },
+	};
+	struct config c;
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		config_init(&c);
+		parse(&c, bad[i].text, "h", -EINVAL, bad[i].msg);
+		config_free(&c);
+	}
+
+	/* Only where it applies, as OpenSSH. */
+	config_init(&c);
+	parse(&c, "Host other\nRefuseConnection no\nHost *\nPort 2\n", "h", 0,
+	      NULL);
+	CHECK_EQ(c.port, 2);
+	config_free(&c);
+	config_init(&c);
+	option(&c, "RefuseConnection=down for now", -EINVAL,
+	       "RefuseConnection takes one argument");
+	option(&c, "RefuseConnection='down for now'", -EINVAL,
+	       "RefuseConnection: down for now");
+	config_free(&c);
+}
+
+/* -G's lines, in OpenSSH's order and words, for a finished config. */
+TEST(dump)
+{
+	static const char want[] =
+		"host h\n"
+		"user someone\n"
+		"hostname real\n"
+		"port 2222\n"
+		"batchmode no\n"
+		"compression no\n"
+		"controlmaster false\n"
+		"clearallforwardings no\n"
+		"fingerprinthash SHA256\n"
+		"forwardx11 no\n"
+		"hashknownhosts yes\n"
+		"permitlocalcommand no\n"
+		"requesttty false\n"
+		"stricthostkeychecking true\n"
+		"updatehostkeys false\n"
+		"serveralivecountmax 5\n"
+		"serveraliveinterval 30\n"
+		"ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com\n"
+		"hostkeyalgorithms ssh-mldsa44-ed25519\n"
+		"identityagent none\n"
+		"kexalgorithms mlkem768x25519-sha256\n"
+		"remotecommand echo someone\n"
+		"loglevel DEBUG3\n"
+		"pubkeyacceptedalgorithms ssh-mldsa44-ed25519\n"
+		"identityfile /k/a\n"
+		"identityfile /home/u/b\n"
+		"globalknownhostsfile none\n"
+		"userknownhostsfile /kh/1 /kh/2\n"
+		"sendenv LANG\n"
+		"sendenv LC_*\n"
+		"forwardagent no\n"
+		"connecttimeout 10\n"
+		"proxycommand nc real 2222\n";
+	struct config c;
+	char out[2048];
+	size_t n;
+	FILE *f;
+
+	config_init(&c);
+	parse(&c, "HostName real\nPort 2222\nUser someone\n"
+		  "HashKnownHosts yes\nRequestTTY no\n"
+		  "StrictHostKeyChecking yes\nUpdateHostKeys no\n"
+		  "ServerAliveCountMax 5\nServerAliveInterval 30\n"
+		  "IdentityAgent none\nLogLevel DEBUG3\n"
+		  "IdentityFile /k/a\nIdentityFile ~/b\n"
+		  "GlobalKnownHostsFile none\nUserKnownHostsFile /kh/1 /kh/2\n"
+		  "SendEnv LANG LC_*\nConnectTimeout 10\n"
+		  "ProxyCommand nc %h %p\nRemoteCommand echo %r\n", "h", 0,
+		  NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	f = tmpfile();
+	CHECK(f);
+
+	if (!f)
+		return;
+
+	CHECK_EQ(config_dump(&c, "h", f), 0);
+	rewind(f);
+	n = fread(out, 1, sizeof(out) - 1, f);
+	out[n] = '\0';
+	fclose(f);
+
+	if (strcmp(out, want))
+		fprintf(stderr, "-G printed:\n%s", out);
+
+	CHECK(!strcmp(out, want));
+
+	/* A stream that cannot be written. */
+	f = fopen("/dev/full", "w");
+	CHECK(f);
+
+	if (f) {
+		CHECK_EQ(config_dump(&c, "h", f), -EIO);
+		fclose(f);
+	}
+
 	config_free(&c);
 }
 
@@ -748,6 +1168,7 @@ TEST(session)
 int main(void)
 {
 	test_tmpdir(dir, sizeof(dir), "test_config");
+	RUN(keywords_sorted);
 	RUN(forms);
 	RUN(first_wins);
 	RUN(numbers);
@@ -768,6 +1189,12 @@ int main(void)
 	RUN(not_options);
 	RUN(read);
 	RUN(session);
+	RUN(dump);
+	RUN(log_levels);
+	RUN(ignore_unknown);
+	RUN(not_yet);
+	RUN(off_values);
+	RUN(remote_command);
 
 	return test_result();
 }

@@ -303,6 +303,7 @@ TEST(port)
 TEST(refused)
 {
 	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
+	static const char *const batch[] = { "BatchMode yes", NULL };
 	static const char *const accept_new[] = {
 		"StrictHostKeyChecking accept-new", NULL,
 	};
@@ -365,6 +366,11 @@ TEST(refused)
 	run(&r, KEXED, yes, false);
 	CHECK_EQ(r.err, -EPERM);
 	check_said("known with a ssh-ed25519 key in");
+	done(&r);
+	run(&r, KEXED, batch, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("known with a ssh-ed25519 key in");
+	check_said("BatchMode asks nothing");
 	done(&r);
 }
 
@@ -751,9 +757,42 @@ TEST(timeout)
 	run(&r, "sleep 5000\n", opts, false);
 	clock_gettime(CLOCK_MONOTONIC, &b);
 	CHECK_EQ(r.err, -ETIMEDOUT);
+	CHECK(r.c.late);
 	ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
 	CHECK(ms >= 900 && ms < 3000);
 	done(&r);
+}
+
+static ssize_t read_times_out(struct transport *t, void *buf, size_t len)
+{
+	return -ETIMEDOUT;
+}
+
+/* The system's own timeout is not ConnectTimeout, set or not. */
+TEST(timeout_not_ours)
+{
+	static const char *const opts[] = { NULL, "ConnectTimeout 100" };
+
+	for (size_t i = 0; i < ARRAY_SIZE(opts); i++) {
+		struct conn_opts o = { .ssh_dir = ssh_dir };
+		struct transport_ops ops;
+		struct run r;
+
+		config_init(&r.cfg);
+		CHECK_EQ(config_option(&r.cfg, "ProxyCommand sleep 5"), 0);
+
+		if (opts[i])
+			CHECK_EQ(config_option(&r.cfg, opts[i]), 0);
+
+		CHECK_EQ(config_finish(&r.cfg, "testhost", NULL, dir, "u"), 0);
+		CHECK_EQ(conn_open(&r.c, &r.cfg, &o), 0);
+		ops = *r.c.t->ops;
+		ops.read = read_times_out;
+		r.c.t->ops = &ops;
+		CHECK_EQ(conn_keyed(&r.c), -ETIMEDOUT);
+		CHECK(!r.c.late);
+		done(&r);
+	}
 }
 
 TEST(bad_name)
@@ -1108,6 +1147,7 @@ int main(int argc, char **argv)
 	RUN(comments);
 	RUN(early_message);
 	RUN(timeout);
+	RUN(timeout_not_ours);
 	RUN(bad_name);
 	RUN(bad_server);
 	RUN(prompt);

@@ -5,7 +5,8 @@
  * the input, which is also given as an -o option first.
  *
  * Nothing may crash or leak; a mistake must say where it is; what is
- * filled in must be complete and within its limits.
+ * filled in must be complete and within its limits, and -G prints it
+ * starting with the host.
  */
 
 #include <assert.h>
@@ -27,7 +28,7 @@ static void check_filled(const struct config *c)
 {
 	assert(c->host_name && c->user);
 	assert(c->port >= 1 && c->port <= CONFIG_PORT_MAX);
-	assert(c->connect_timeout >= 0 &&
+	assert(c->connect_timeout >= CONFIG_UNSET &&
 	       c->connect_timeout <= CONFIG_TIMEOUT_MAX);
 	assert(c->strict == CONFIG_STRICT_ASK ||
 	       c->strict == CONFIG_STRICT_YES ||
@@ -47,8 +48,29 @@ static void check_filled(const struct config *c)
 	assert(c->identities.n >= 1 && c->identities.n <= CONFIG_LIST_MAX);
 	assert(c->send_env.n <= CONFIG_LIST_MAX);
 	assert(c->identity_agent_set);
-	assert(c->request_tty != CONFIG_TTY_UNSET);
+	assert(c->request_tty >= CONFIG_TTY_AUTO &&
+	       c->request_tty <= CONFIG_TTY_FORCE);
 	assert(c->alive_interval >= 0 && c->alive_count_max >= 0);
+}
+
+/* -G's output, which must begin with the host. */
+static void check_dumped(const struct config *c, const char *host)
+{
+	size_t n = strlen("host ");
+	static char out[1 << 16];
+	FILE *f;
+
+	f = fmemopen(out, sizeof(out), "w");
+
+	check_filled(c);
+	assert(f);
+
+	/* A full buffer is a failed write. */
+	if (!config_dump(c, host, f))
+		assert(!strncmp(out, "host ", n) &&
+		       !strncmp(out + n, host, strlen(host)));
+
+	fclose(f);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
@@ -90,7 +112,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	if (err == -EINVAL)
 		assert(c.err[0]);
 	else if (!err)
-		check_filled(&c);
+		check_dumped(&c, host);
 	else
 		assert(err == -ENOMEM);
 

@@ -211,6 +211,18 @@ static int new_host(struct conn *c, const char *fp)
 	if (c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW)
 		return add_key(c, fp);
 
+	/* As OpenSSH's confirm(): BatchMode's answer is no. */
+	if (c->cfg->batch_mode) {
+		if (c->kh.other)
+			say_other_type(c);
+
+		log_err("%s: the host key %s is not known, and BatchMode asks "
+			"nothing; macssh --probe %s shows the line to add to "
+			"known_hosts once the key is checked", c->name, fp,
+			c->cfg->host_name);
+		return refuse(c);
+	}
+
 	answer = ask(c, fp);
 	if (answer == PROMPT_YES)
 		return add_key(c, fp);
@@ -458,7 +470,7 @@ static int take(struct conn *c, const uint8_t *pl, size_t len)
 	return err == KEX_PASS ? -EPROTO : err;
 }
 
-int conn_keyed(struct conn *c)
+static int run_keyed(struct conn *c)
 {
 	const uint8_t *pl, *data;
 	size_t len, out_len;
@@ -505,6 +517,19 @@ int conn_keyed(struct conn *c)
 		if (err)
 			return err;
 	}
+}
+
+int conn_keyed(struct conn *c)
+{
+	int err;
+
+	err = run_keyed(c);
+
+	/* The transport's timeout is ConnectTimeout too; the kernel's not. */
+	if (err == -ETIMEDOUT && c->deadline && now_ms() >= c->deadline)
+		c->late = true;
+
+	return err;
 }
 
 int conn_take(struct conn *c, const uint8_t **pl, size_t *len)

@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * macssh -G against OpenSSH's ssh -G, for the same configuration file
+ * and command line: every line macssh prints, ssh prints too, and in
+ * the same order. Only the algorithm lists differ, since macSSH's are
+ * fixed.
+ *
+ * usage: interop_config DIR, the directory tests/ext/openssh.sh built in.
+ */
+
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "../unit/test.h"
+#include "util/mem.h"
+
+#define OPENSSH		"openssh-10.6p2"
+#define PATH_SIZE	4352
+#define OUT_MAX		65536
+#define ARGS_MAX	32
+#define LINES_MAX	512
+#define CFG_MODE	0600
+
+static char macssh_path[PATH_SIZE], ssh_path[PATH_SIZE], cfg[PATH_SIZE];
+
+/* What macSSH has no choice in, so prints its own way. */
+static const char *const fixed[] = {
+	"ciphers", "hostkeyalgorithms", "kexalgorithms",
+	"pubkeyacceptedalgorithms",
+};
+
+/* Run @prog -G -F cfg @args with stdout at @out; its exit status. */
+static int run_g(const char *prog, const char *const *args, char *out)
+{
+	char *argv[ARGS_MAX];
+	FILE *f = tmpfile();
+	int n = 0, status;
+	size_t len;
+	pid_t pid;
+
+	CHECK(f);
+
+	if (!f)
+		return -1;
+
+	argv[n++] = (char *)prog;
+	argv[n++] = "-G";
+	argv[n++] = "-F";
+	argv[n++] = cfg;
+
+	for (; *args && n + 1 < ARGS_MAX; args++)
+		argv[n++] = (char *)*args;
+
+	argv[n] = NULL;
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+
+	if (!pid) {
+		int null = open("/dev/null", O_RDWR);
+
+		dup2(null, STDIN_FILENO);
+		dup2(fileno(f), STDOUT_FILENO);
+		dup2(null, STDERR_FILENO);
+		execv(prog, argv);
+		_exit(EXIT_FAILURE);
+	}
+
+	status = -1;
+	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+		status = -1;
+	else
+		status = WEXITSTATUS(status);
+
+	rewind(f);
+	len = fread(out, 1, OUT_MAX - 1, f);
+	out[len] = '\0';
+	fclose(f);
+
+	return status;
+}
+
+/* Split @text into its lines, in place. */
+static size_t lines(char *text, char **line)
+{
+	size_t n = 0;
+
+	for (char *s = strtok(text, "\n"); s && n < LINES_MAX;
+	     s = strtok(NULL, "\n"))
+		line[n++] = s;
+
+	return n;
+}
+
+static bool is_fixed(const char *line)
+{
+	size_t n = strcspn(line, " ");
+
+	for (size_t i = 0; i < ARRAY_SIZE(fixed); i++) {
+		if (strlen(fixed[i]) == n && !strncmp(line, fixed[i], n))
+			return true;
+	}
+
+	return false;
+}
+
+/* Write @text as the configuration file. */
+static void put_cfg(const char *text)
+{
+	FILE *f = fopen(cfg, "w");
+
+	CHECK(f);
+
+	if (!f)
+		exit(EXIT_FAILURE);
+
+	fputs(text, f);
+	fclose(f);
+	CHECK_EQ(chmod(cfg, CFG_MODE), 0);
+}
+
+/*
+ * Every line of macssh -G is a line of ssh -G, after the one before it;
+ * @want is a line macssh must print.
+ */
+static void compare(const char *text, const char *const *args,
+		    const char *want)
+{
+	static char ours[OUT_MAX], theirs[OUT_MAX];
+	char *mine[LINES_MAX], *ssh[LINES_MAX];
+	size_t n_mine, n_ssh, at = 0;
+	bool seen = false;
+
+	put_cfg(text);
+	CHECK_EQ(run_g(macssh_path, args, ours), 0);
+	CHECK_EQ(run_g(ssh_path, args, theirs), 0);
+	n_mine = lines(ours, mine);
+	n_ssh = lines(theirs, ssh);
+	CHECK(n_mine > 0 && n_ssh > 0);
+
+	for (size_t i = 0; i < n_mine; i++) {
+		size_t j = at;
+
+		seen |= !strcmp(mine[i], want);
+
+		if (is_fixed(mine[i]))
+			continue;
+
+		while (j < n_ssh && strcmp(mine[i], ssh[j]))
+			j++;
+
+		if (j == n_ssh) {
+			fprintf(stderr, "%s: macssh -G says \"%s\", ssh -G "
+				"not, or not here\n", want, mine[i]);
+			test_failures++;
+			continue;
+		}
+
+		at = j + 1;
+	}
+
+	if (!seen)
+		fprintf(stderr, "macssh -G does not say \"%s\"\n", want);
+
+	CHECK(seen);
+}
+
+/* What both take; ssh's defaults for these differ from ours. */
+#define COMMON \
+	"Host *\n" \
+	"  UserKnownHostsFile /kh/user /kh/user2\n" \
+	"  GlobalKnownHostsFile /kh/global\n" \
+	"  IdentityAgent /agent.sock\n" \
+	"  IdentityFile /keys/default\n"
+
+TEST(host_block)
+{
+	static const char text[] =
+		"IgnoreUnknown UseKeychain,Gssapi*\n"
+		"UseKeychain yes\n"
+		"Host a\n"
+		"  HostName %h.example.org\n"
+		"  Port 2222\n"
+		"  User someone\n"
+		"  HashKnownHosts yes\n"
+		"  StrictHostKeyChecking accept-new\n"
+		"  LogLevel DEBUG1\n"
+		"  RequestTTY force\n"
+		"  ServerAliveInterval 30\n"
+		"  ServerAliveCountMax 5\n"
+		"  ConnectTimeout 10\n"
+		"  UpdateHostKeys no\n"
+		"  SendEnv LANG LC_*\n"
+		"  SendEnv GIT_PROTOCOL\n"
+		"  IdentityFile /keys/one\n"
+		"  IdentityFile /keys/two\n"
+		"  ProxyCommand nc relay 22\n"
+		"  RemoteCommand cd /srv/%h && exec \"$SHELL\" # %r %p %n %%\n"
+		COMMON;
+
+	compare(text, (const char *const[]){ "a", NULL },
+		"hostname a.example.org");
+	compare(text, (const char *const[]){ "a", NULL },
+		"ignoreunknown UseKeychain,Gssapi*");
+	compare(text, (const char *const[]){ "a", NULL },
+		"remotecommand cd /srv/a.example.org && exec \"$SHELL\" "
+		"# someone 2222 a %");
+	compare(text, (const char *const[]){ "b", NULL }, "host b");
+	compare(text, (const char *const[]){ "x@a", NULL }, "user x");
+
+	/* One spelling: names in lower case, addresses in their usual form. */
+	compare(text, (const char *const[]){ "Example.COM", NULL },
+		"hostname example.com");
+	compare(text, (const char *const[]){ "FE80::1%ETH0", NULL },
+		"hostname FE80::1%ETH0");
+	compare(text, (const char *const[]){ "FE80::0001", NULL },
+		"hostname fe80::1");
+	compare(text, (const char *const[]){ "2001:DB8::A", NULL },
+		"hostname 2001:DB8::A");
+	compare(text, (const char *const[]){ "0X7F.1", NULL },
+		"hostname 127.0.0.1");
+	compare(text, (const char *const[]){ "::FFFF:1.2.3.4", NULL },
+		"hostname ::FFFF:1.2.3.4");
+}
+
+TEST(command_line)
+{
+	static const char text[] =
+		"Host a\n"
+		"  Port 2222\n"
+		"  RequestTTY yes\n"
+		"  StrictHostKeyChecking ask\n"
+		COMMON;
+
+	compare(text, (const char *const[]){
+		"-p", "2200", "-o", "StrictHostKeyChecking yes",
+		"-o", "ConnectTimeout=none", "-l", "cmd", "a", NULL },
+		"port 2200");
+	compare(text, (const char *const[]){ "-o", "ConnectTimeout=0", "a",
+		NULL }, "connecttimeout 0");
+	compare(text, (const char *const[]){ "-o", "ConnectTimeout none",
+		"-o", "ConnectTimeout 7", "a", NULL }, "connecttimeout 7");
+	compare(text, (const char *const[]){ "-T", "a", NULL },
+		"requesttty false");
+	compare(text, (const char *const[]){ "-t", "b", NULL },
+		"requesttty true");
+	compare(text, (const char *const[]){ "-tt", "b", NULL },
+		"requesttty force");
+	compare(text, (const char *const[]){ "-v", "b", NULL },
+		"loglevel DEBUG");
+	compare(text, (const char *const[]){ "-vv", "b", NULL },
+		"loglevel DEBUG2");
+	compare(text, (const char *const[]){ "-vvvv", "b", NULL },
+		"loglevel DEBUG3");
+	compare(text, (const char *const[]){ "-q", "-v", "b", NULL },
+		"loglevel DEBUG");
+	compare(text, (const char *const[]){ "-q", "b", NULL },
+		"loglevel QUIET");
+	compare(text, (const char *const[]){ "b", NULL },
+		"stricthostkeychecking ask");
+
+	/* What OpenSSH's scp and sftp pass. */
+	compare(text, (const char *const[]){
+		"-x", "-oPermitLocalCommand=no", "-oClearAllForwardings=yes",
+		"-oRequestTTY=no", "-oControlMaster=no", "-oForwardAgent=no",
+		"b", NULL }, "clearallforwardings yes");
+	compare(text, (const char *const[]){
+		"-oForwardX11 no", "-oPermitLocalCommand no",
+		"-oClearAllForwardings yes", "-oControlMaster no",
+		"-oForwardAgent no", "-oCompression no", "-obatchmode yes", "b",
+		NULL },
+		"forwardx11 no");
+}
+
+TEST(values)
+{
+	compare("UserKnownHostsFile none\n"
+		"GlobalKnownHostsFile none\n"
+		"IdentityAgent none\n"
+		"IdentityFile /keys/k\n"
+		"StrictHostKeyChecking yes\n"
+		"UpdateHostKeys yes\n"
+		"LogLevel FATAL\n",
+		(const char *const[]){ "h", NULL }, "userknownhostsfile none");
+	compare("UserKnownHostsFile /kh/one\n"
+		"GlobalKnownHostsFile /kh/g1 /kh/g2\n"
+		"IdentityAgent SSH_AUTH_SOCK\n"
+		"IdentityFile /keys/k\n"
+		"HashKnownHosts no\n"
+		"RequestTTY auto\n"
+		"LogLevel VERBOSE\n",
+		(const char *const[]){ "h", NULL }, "loglevel VERBOSE");
+	compare("UserKnownHostsFile /kh/one\n"
+		"GlobalKnownHostsFile none\n"
+		"IdentityAgent /a\n"
+		"IdentityFile /keys/k\n"
+		"LogLevel error\n",
+		(const char *const[]){ "h", NULL }, "loglevel ERROR");
+}
+
+int main(int argc, char **argv)
+{
+	char *slash = strrchr(argv[0], '/');
+
+	if (argc != 2) {
+		fputs("usage: interop_config DIR\n", stderr);
+		return EXIT_FAILURE;
+	}
+
+	if (slash)
+		snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh",
+			 (int)(slash - argv[0] + 1), argv[0]);
+	else
+		strcpy(macssh_path, "../macssh");
+
+	snprintf(ssh_path, sizeof(ssh_path), "%s/" OPENSSH "/ssh", argv[1]);
+	snprintf(cfg, sizeof(cfg), "%s/run", argv[1]);
+	mkdir(cfg, 0700);
+	snprintf(cfg, sizeof(cfg), "%s/run/config.cfg", argv[1]);
+	RUN(host_block);
+	RUN(command_line);
+	RUN(values);
+
+	return test_result();
+}

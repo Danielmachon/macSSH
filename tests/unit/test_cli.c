@@ -183,7 +183,7 @@ static const char *line_for(const char *name)
 TEST(usage)
 {
 	static const char *const bad[][4] = {
-		{ "-x", "h" },
+		{ "-j", "h" },
 		{ "@h" },
 		{ "u@" },
 		{ "-l" },
@@ -194,14 +194,14 @@ TEST(usage)
 		{ "-p", "+22", "h" },
 		{ "-p", "", "h" },
 		{ "--probe", "h", "ls" },
-		{ "h", "-x" },
+		{ "h", "-j" },
 		{ "ssh://h" },
 	};
 	struct result r;
 
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
-	has(r.err, "usage: macssh [-qtTv]");
+	has(r.err, "usage: macssh [-GqtTvx]");
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
@@ -216,16 +216,16 @@ TEST(usage)
 	has(r.err, "--probe runs no command");
 
 	/* getopt's messages, with our prefix. */
-	MACSSH(&r, "-qx", "h");
-	has(r.err, "macssh: error: unknown option -x\n");
+	MACSSH(&r, "-qj", "h");
+	has(r.err, "macssh: error: unknown option -j\n");
 	CHECK(!strstr(r.err, "invalid option"));
 	MACSSH(&r, "--nope", "h");
 	has(r.err, "macssh: error: unknown option --nope\n");
 	CHECK(!strstr(r.err, "unrecognized option"));
 
 	/* Not the last of its group, and after a long one. */
-	MACSSH(&r, "--probe", "-xq", "h");
-	has(r.err, "macssh: error: unknown option -x\n");
+	MACSSH(&r, "--probe", "-jq", "h");
+	has(r.err, "macssh: error: unknown option -j\n");
 
 	/* A byte that is not ASCII, named as log messages escape it. */
 	MACSSH(&r, "-q", "-\xc3\xa9", "h");
@@ -248,6 +248,81 @@ TEST(usage)
 	MACSSH(&r, "-V");
 	CHECK_EQ(r.status, 0);
 	has(r.out, "macssh " MACSSH_VERSION "\n");
+}
+
+/* -G prints the configuration as OpenSSH's does, and connects nowhere. */
+TEST(dump)
+{
+	char path[2 * PATH_SIZE];
+	struct result r;
+
+	/* As git's variant probe runs it: ssh -G [-p port] [-o ...] host. */
+	MACSSH(&r, "-F", "none", "-G", "-p", "2200", "-o",
+	       "SendEnv=GIT_PROTOCOL", "-o", "ProxyCommand=false", "u@h");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strncmp(r.out, "host h\nuser u\nhostname h\nport 2200\n",
+		       strlen("host h\nuser u\nhostname h\nport 2200\n")));
+	has(r.out, "\nsendenv GIT_PROTOCOL\n");
+	has(r.out, "\nproxycommand false\n");
+	has(r.out, "\nkexalgorithms mlkem768x25519-sha256\n");
+	CHECK(!r.err[0]);
+
+	/* Options after the host, -t and -v, as the command line set them. */
+	MACSSH(&r, "-F", "none", "h", "-G", "-tt", "-v");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nrequesttty force\n");
+	has(r.out, "\nloglevel DEBUG\n");
+
+	/* What OpenSSH's scp passes, -x many times in one argument too. */
+	MACSSH(&r, "-F", "none", "-G", "-xxxxxxxxxxxxxxxx",
+	       "-oPermitLocalCommand=no", "-oClearAllForwardings=yes",
+	       "-oRequestTTY=no", "-oControlMaster=no", "-oForwardAgent=no",
+	       "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\ncontrolmaster false\n");
+	has(r.out, "\nclearallforwardings yes\n");
+	has(r.out, "\nforwardx11 no\n");
+	has(r.out, "\npermitlocalcommand no\n");
+	has(r.out, "\nrequesttty false\n");
+	has(r.out, "\nforwardagent no\n");
+
+	/* RefuseConnection ends it, as OpenSSH's does, -G or not. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "RefuseConnection=closed", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "RefuseConnection: closed");
+	CHECK(!r.out[0]);
+
+	/* RemoteCommand, or a command, not both. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=echo %h", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nremotecommand echo h\n");
+	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=ls", "h", "pwd");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "there is a command, and RemoteCommand ls: only one");
+	MACSSH(&r, "-F", "none", "-G", "-oForwardAgent=yes", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "not in macSSH yet: ForwardAgent takes no");
+
+	/* The file, and its mistakes. */
+	snprintf(path, sizeof(path), "%s/dump.cfg", dir);
+	put_file(path, "Host h\nHostName real.%h\n");
+	MACSSH(&r, "-F", path, "-G", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nhostname real.h\n");
+	put_file(path, "Bogus 1\n");
+	MACSSH(&r, "-F", path, "-G", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "unknown keyword Bogus");
+	CHECK(!r.out[0]);
+	MACSSH(&r, "-G");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "usage: macssh");
+	full_stdout = true;
+	MACSSH(&r, "-F", "none", "-G", "h");
+	full_stdout = false;
+	CHECK_EQ(r.status, 255);
+	has(r.err, "cannot print the configuration");
+	unlink(path);
 }
 
 TEST(config_errors)
@@ -377,6 +452,10 @@ TEST(outcomes)
 	MACSSH(&r, "-F", "none", "-o", proxy, "testhost");
 	CHECK_EQ(r.status, 1);
 	has(r.err, "no terminal to ask on");
+	MACSSH(&r, "-F", "none", "-o", proxy, "-o", "BatchMode yes",
+	       "testhost");
+	CHECK_EQ(r.status, 1);
+	has(r.err, "BatchMode asks nothing");
 	MACSSH(&r, "-F", "none", "-o", proxy, "-o",
 	       "StrictHostKeyChecking yes", "--probe", "testhost");
 	CHECK_EQ(r.status, 0);
@@ -629,6 +708,7 @@ int main(int argc, char **argv)
 
 	RUN(usage);
 	RUN(config_errors);
+	RUN(dump);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(utf8);
