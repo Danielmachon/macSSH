@@ -723,6 +723,34 @@ TEST(scan)
 			 &sc), -E2BIG);
 }
 
+/* The names that kh_each_name() gave, with a blank after each. */
+static void add_name(void *arg, const char *name, size_t len)
+{
+	char *all = arg;
+
+	strncat(all, name, len);
+	strcat(all, " ");
+}
+
+TEST(each_name)
+{
+	char all[256] = "";
+	const char *f;
+
+	f = put_keys("names", "# no,name\n\nexample.com,[h]:22,*.org " T KA "\n"
+		     "@revoked bad.com " T KA "\n"
+		     "@cert-authority ca.com " T KA "\n"
+		     "other.com ssh-ed25519 AAAA\nlonely\nlast " T KB);
+	CHECK_EQ(kh_each_name(f, add_name, all), 0);
+	CHECK(!strcmp(all, "example.com [h]:22 *.org other.com last "));
+
+	/* No file is no names; what is no file is an error. */
+	all[0] = '\0';
+	CHECK_EQ(kh_each_name("/nonexistent", add_name, all), 0);
+	CHECK_EQ(kh_each_name("/", add_name, all), -EIO);
+	CHECK(!all[0]);
+}
+
 /* Replace "example.com"'s ML-DSA keys in @file with the @n at @keys. */
 static bool replace(const char *file, const uint8_t *const *keys, size_t n,
 		    bool add, bool hash)
@@ -849,6 +877,7 @@ int main(void)
 	RUN(add);
 	RUN(bad_names);
 	RUN(scan);
+	RUN(each_name);
 	RUN(replace);
 	crypto_exit();
 

@@ -141,6 +141,14 @@ static void has(const char *text, const char *what)
 	CHECK(strstr(text, what));
 }
 
+static void is(const char *text, const char *want)
+{
+	if (strcmp(text, want))
+		fprintf(stderr, "wanted \"%s\", not: %s\n", want, text);
+
+	CHECK(!strcmp(text, want));
+}
+
 static void put_file(const char *path, const char *text)
 {
 	FILE *f;
@@ -199,6 +207,8 @@ TEST(usage)
 		{ "-p", "+22", "h" },
 		{ "-p", "", "h" },
 		{ "--probe", "h", "ls" },
+		{ "--hosts", "h" },
+		{ "h", "--hosts" },
 		{ "h", "-j" },
 		{ "ssh://h" },
 	};
@@ -219,6 +229,8 @@ TEST(usage)
 	has(r.err, "bad port '0'");
 	MACSSH(&r, "--probe", "h", "ls");
 	has(r.err, "--probe runs no command");
+	MACSSH(&r, "--hosts", "h");
+	has(r.err, "--hosts is for all hosts");
 
 	/* getopt's messages, with our prefix. */
 	MACSSH(&r, "-qj", "h");
@@ -339,6 +351,166 @@ TEST(dump)
 	CHECK_EQ(r.status, 255);
 	has(r.err, "cannot print the configuration");
 	unlink(path);
+}
+
+/* The configuration, as ~/.config/macssh/config, and what it includes. */
+static void put_hosts(char *config, char *more, size_t size)
+{
+	char text[KH_ENTRY_MAX + 4 * PATH_SIZE];
+
+	snprintf(config, size, "%s/.config/macssh/config", dir);
+	snprintf(more, size, "%s/.config/macssh/more", dir);
+	snprintf(text, sizeof(text),
+		 "Host web1 *.example.org !web2 mail?\nPort 23\n"
+		 "Host 'a$(id)' 'b;c' \"d e\" -oX `f` web1\n"
+		 "RefuseConnection no\nInclude more\n"
+		 "Match exec 'touch %s/ran'\nUser u\n", dir);
+	put_file(config, text);
+	put_file(more, "Host in.cluded\n");
+	snprintf(text, sizeof(text), "[]:22,%s", line_for("[kn_own]:2222"));
+	put_file(known, text);
+}
+
+/* --hosts lists the names to complete, and runs and applies nothing. */
+TEST(hosts)
+{
+	char config[PATH_SIZE], more[PATH_SIZE], ran[PATH_SIZE];
+	struct result r;
+
+	put_hosts(config, more, sizeof(config));
+	MACSSH(&r, "--hosts");
+	CHECK_EQ(r.status, 0);
+	is(r.out, "in.cluded\nkn_own\nweb1\n");
+	CHECK(!r.err[0]);
+	snprintf(ran, sizeof(ran), "%s/ran", dir);
+	CHECK(access(ran, F_OK));
+
+	/* Other files, or none. */
+	MACSSH(&r, "-F", more, "-o", "UserKnownHostsFile none", "--hosts");
+	CHECK_EQ(r.status, 0);
+	is(r.out, "in.cluded\n");
+	MACSSH(&r, "-F", "none", "-o", "UserKnownHostsFile none", "--hosts");
+	CHECK_EQ(r.status, 0);
+	CHECK(!r.out[0]);
+
+	/* More names than there is room for at first. */
+	put_file(more, "Host a b c d e f g h i j k l m n o p q r s t u v w\n"
+		 "Host A B C D E F G H I J K L M N O P Q R S T U V W X Y Z\n"
+		 "Host 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20\n"
+		 "Host zz\n");
+	MACSSH(&r, "--hosts");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strncmp(r.out, "1\n10\n11\n", strlen("1\n10\n11\n")));
+	has(r.out, "\nw\nweb1\nzz\n");
+
+	/* What is wrong is said, and nothing listed. */
+	put_file(more, "Host x\nBogus 1\n");
+	MACSSH(&r, "--hosts");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "unknown keyword Bogus");
+	CHECK(!r.out[0]);
+	MACSSH(&r, "-F", "none", "-o", "UserKnownHostsFile /", "--hosts");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "cannot read /: ");
+	CHECK(!r.out[0]);
+	full_stdout = true;
+	MACSSH(&r, "-F", "none", "--hosts");
+	full_stdout = false;
+	CHECK_EQ(r.status, 255);
+	has(r.err, "cannot list the hosts");
+
+	unlink(config);
+	unlink(more);
+	unlink(known);
+}
+
+/* Complete a line; compopt works only in readline, so it is printed. */
+static const char bash_script[] =
+	"compopt() { echo \"$*\"; }; . completion/macssh.bash; "
+	"COMP_LINE=\"$1 web1\"; COMP_POINT=${#1}; _macssh macssh \"$2\"; "
+	"echo \"${COMPREPLY[*]}\"";
+
+/* What is offered after @line, before " web1", where @word is completed. */
+static const struct completion {
+	const char *line, *word, *want;
+} completions[] = {
+	{ "macssh ", "", "every in.cluded kn_own web1\n" },
+	{ "macssh w", "w", "web1\n" },
+	{ "macssh x", "x", "\n" },
+	/* The word is what follows the @, or all of it. */
+	{ "macssh me@k", "k", "kn_own\n" },
+	{ "macssh me@k", "me@k", "me@kn_own\n" },
+	{ "macssh me@", "@", "@every @in.cluded @kn_own @web1\n" },
+	/* Options first, and their values. */
+	{ "macssh -v -p 22 -l me w", "w", "web1\n" },
+	{ "macssh -vp 22 w", "w", "web1\n" },
+	{ "macssh -p22 -- w", "w", "web1\n" },
+	{ "macssh --probe w", "w", "web1\n" },
+	{ "macssh -p ", "", "\n" },
+	{ "macssh -l w", "w", "\n" },
+	{ "macssh -vF w", "w", "-o default\n\n" },
+	{ "macssh -o Port=22 w", "w", "web1\n" },
+	{ "macssh -", "-", "\n" },
+	/* In an option, bash completes what follows the = or @. */
+	{ "macssh -oPort=w", "w", "\n" },
+	{ "macssh -lme@w", "w", "\n" },
+	/* The command. */
+	{ "macssh web1 ", "", "\n" },
+	{ "macssh -v web1 w", "w", "\n" },
+};
+
+/* Let bash complete @c, with @envp, and check what it offers. */
+static void complete(const struct completion *c, char *const *envp)
+{
+	FILE *f = tmpfile();
+	char out[OUT_MAX];
+	pid_t pid;
+
+	CHECK(f);
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+
+	if (!pid) {
+		dup2(fileno(f), STDOUT_FILENO);
+		execle("/usr/bin/env", "env", "bash", "-c", bash_script,
+		       "bash", c->line, c->word, NULL, envp);
+		_exit(EXIT_FAILURE);
+	}
+
+	CHECK_EQ(waitpid(pid, NULL, 0), pid);
+	slurp(f, out);
+	is(out, c->want);
+}
+
+TEST(bash_completion)
+{
+	char cmd[4 * PATH_SIZE + sizeof(macssh_path)], home[PATH_SIZE];
+	char config[PATH_SIZE], more[PATH_SIZE], bin[PATH_SIZE];
+	char *const envp[] = { home, cmd, NULL };
+	char global[PATH_SIZE];
+
+	/* A macssh with another system-wide file than this machine's. */
+	put_hosts(config, more, sizeof(config));
+	snprintf(global, sizeof(global), "%s/global", dir);
+	put_file(global, line_for("every"));
+	snprintf(bin, sizeof(bin), "%s/macssh", dir);
+	snprintf(cmd, sizeof(cmd), "#!/bin/sh\nexec '%s' "
+		 "-o 'GlobalKnownHostsFile %s' \"$@\"\n", macssh_path, global);
+	put_file(bin, cmd);
+	CHECK_EQ(chmod(bin, 0700), 0);
+
+	snprintf(home, sizeof(home), "HOME=%s", dir);
+	snprintf(cmd, sizeof(cmd), "PATH=%s:/usr/bin:/bin", dir);
+
+	for (size_t i = 0; i < ARRAY_SIZE(completions); i++)
+		complete(&completions[i], envp);
+
+	unlink(config);
+	unlink(more);
+	unlink(known);
+	unlink(global);
+	unlink(bin);
 }
 
 /* OpenSSL's own configuration has no say: here one that does not load. */
@@ -745,6 +917,8 @@ int main(int argc, char **argv)
 	RUN(usage);
 	RUN(config_errors);
 	RUN(dump);
+	RUN(hosts);
+	RUN(bash_completion);
 	RUN(openssl_config);
 	RUN(probe);
 	RUN(outcomes);

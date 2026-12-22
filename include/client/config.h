@@ -122,6 +122,12 @@ struct config {
 	 */
 	int clear_forwardings, compression, control_master, forward_agent;
 	int forward_x11, permit_local_command;
+	/*
+	 * If set, it is called for each name of a Host line, and the files
+	 * are only checked: nothing in them applies, and no command is run.
+	 */
+	void (*each_host)(void *arg, const char *name);
+	void *each_host_arg;
 	/* What is wrong, and where, after -EINVAL. */
 	char err[CONFIG_ERR_MAX];
 };
