@@ -13,6 +13,8 @@
 
 #include "client/explain.h"
 #include "client/hostkeys.h"
+#include "client/loop.h"
+#include "client/pump.h"
 #include "client/session.h"
 #include "client/tty.h"
 #include "client/ttymodes.h"
@@ -28,61 +30,29 @@
 #define REQUESTS_MAX	(1 + ENV_MAX + 1)
 /* Exit status 255 aside, the low byte of the remote's is ours. */
 #define EXIT_BYTE	0xff
-/*
- * Output waiting to go, up to which stdin is read: another message of
- * data, what a key exchange sends, and what it held back, always fit
- * after it.
- */
-#define OUT_LOW		CHANNEL_PACKET
-_Static_assert(OUT_LOW + 2 * CHANNEL_PACKET + KEX_OUT_ROOM +
-	       PACKET_HELD_SENT_MAX <= PACKET_OUT_MAX,
-	       "room in the packet layer's output");
+/* The session's own descriptor polled: SIGWINCH's. */
+#define SESSION_FDS	1
 
-/* Our descriptors polled: stdin, stdout, stderr and SIGWINCH's pipe. */
-enum {
-	SLOT_IN, SLOT_OUT, SLOT_ERR, STD_SLOTS,
-	SLOT_WINCH = STD_SLOTS, LOCAL_FDS,
-};
 /* What the session's requests were, so that each reply can be read. */
 enum request { REQ_PTY, REQ_ENV, REQ_COMMAND };
 
 struct run {
 	struct conn *c;
 	const struct session_opts *o;
-	struct channel ch;
+	struct loop l;
+	/* The channel's owner, and the part for SIGWINCH and the start. */
+	struct loop_owner own;
+	struct loop_part part;
+	struct channel *ch;
+	struct pump pump;
 	/* The host key update, after login. */
 	struct hostkeys hk;
-	/* What waits for stdout and stderr: our window holds both. */
-	struct buf out, err;
-	/* Written out, or dropped, but not yet told to the channel. */
-	size_t done;
-	bool start_due, started, in_eof, eof_sent;
-	/* stdin is read only once poll() says so: a terminal blocks. */
-	bool in_ready;
-	/* stdout or stderr can no longer be written: what comes is dropped. */
-	bool out_gone, err_gone;
+	bool start_due, started;
+	/* Closed by both sides; and the loop let go once all is written. */
+	bool closed, released;
 	enum request requests[REQUESTS_MAX];
 	size_t n_requests, n_replies;
 };
-
-static bool busy(const struct run *r)
-{
-	return kex_busy(&r->c->k);
-}
-
-/* Whether stdin may be read: the channel and the transport have room. */
-static bool may_read(const struct run *r)
-{
-	const uint8_t *data;
-	size_t len;
-
-	if (r->in_eof || !r->started || busy(r) || !channel_room(&r->ch))
-		return false;
-
-	packet_out(&r->c->p, &data, &len);
-
-	return len <= OUT_LOW;
-}
 
 /* The variables SendEnv's patterns name. */
 static int send_env(struct run *r)
@@ -113,7 +83,7 @@ static int send_env(struct run *r)
 		if (!want)
 			continue;
 
-		err = channel_env(&r->ch, name, eq + 1);
+		err = channel_env(r->ch, name, eq + 1);
 		r->requests[r->n_requests++] = REQ_ENV;
 	}
 
@@ -159,7 +129,7 @@ static int start(struct run *r)
 		else
 			modes[n++] = 0;
 
-		err = channel_pty(&r->ch, term ? term : "", &ws, modes, n);
+		err = channel_pty(r->ch, term ? term : "", &ws, modes, n);
 		r->requests[r->n_requests++] = REQ_PTY;
 	}
 
@@ -167,9 +137,9 @@ static int start(struct run *r)
 		err = send_env(r);
 
 	if (!err && o->command)
-		err = channel_exec(&r->ch, o->command);
+		err = channel_exec(r->ch, o->command);
 	else if (!err)
-		err = channel_shell(&r->ch);
+		err = channel_shell(r->ch);
 
 	r->requests[r->n_requests++] = REQ_COMMAND;
 
@@ -181,12 +151,13 @@ static int reply(struct run *r)
 	enum request req = r->requests[r->n_replies++];
 	const char *name = r->c->name;
 
-	if (req == REQ_COMMAND && r->ch.reply_ok) {
+	if (req == REQ_COMMAND && r->ch->reply_ok) {
 		r->started = true;
+		pump_start(&r->pump);
 		return 0;
 	}
 
-	if (r->ch.reply_ok)
+	if (r->ch->reply_ok)
 		return 0;
 
 	if (req == REQ_PTY) {
@@ -196,139 +167,45 @@ static int reply(struct run *r)
 	} else {
 		log_err("%s refused to run %s", name,
 			r->o->command ? "the command" : "a shell");
-		return channel_close(&r->ch);
+		return channel_close(r->ch);
 	}
 
 	return 0;
 }
 
-/* A global request, which wants a failure if a reply; and the rest. */
-static int other(struct run *r, const uint8_t *pl, size_t len)
+/* The server's list of its host keys. */
+static int host_keys(struct loop *l, void *arg, struct rd *rd)
 {
-	uint8_t type, reply = SSH_MSG_REQUEST_FAILURE;
-	const uint8_t *name;
-	bool want_reply;
-	struct rd rd;
-	int err = 0;
-	size_t n;
+	struct run *r = arg;
+	int err;
 
-	rd_init(&rd, pl, len);
-	if (rd_u8(&rd, &type))
-		return -EBADMSG;
+	err = hostkeys_offered(&r->hk, r->c, rd);
 
-	/* The reply to our hostkeys-prove-00; any other is out of order. */
-	if (type == SSH_MSG_REQUEST_SUCCESS || type == SSH_MSG_REQUEST_FAILURE)
-		return r->c->reply_for == CONN_REPLY_PROVE ?
-		       hostkeys_proved(&r->hk, r->c, pl, len) : -EPROTO;
-
-	if (type != SSH_MSG_GLOBAL_REQUEST)
-		return -EPROTO;
-
-	if (rd_string(&rd, &name, &n) || rd_bool(&rd, &want_reply))
-		return -EBADMSG;
-
-	if (n == strlen(HOSTKEYS_ADVERT) && !memcmp(name, HOSTKEYS_ADVERT, n)) {
-		err = hostkeys_offered(&r->hk, r->c, &rd);
-		reply = SSH_MSG_REQUEST_SUCCESS;
-	}
-
-	if (!err && want_reply)
-		err = packet_send(&r->c->p, &reply, 1);
-
-	return err;
+	return err ? err : 1;
 }
 
-/* Data for stdout or stderr: kept until written, or dropped. */
-static int keep(struct run *r, struct buf *b, bool gone)
+/* The session channel's events; its data is the pump's. */
+static int event(struct loop *l, void *arg, struct channel *ch, int ev)
 {
-	if (!gone)
-		return buf_put_bytes(b, r->ch.data, r->ch.data_len);
-
-	r->done += r->ch.data_len;
-
-	return 0;
-}
-
-static int take(struct run *r, const uint8_t *pl, size_t len)
-{
-	int ev = channel_recv(&r->ch, pl, len);
+	struct run *r = arg;
 
 	switch (ev) {
+	case CHANNEL_REFUSED:
+		return -ECONNREFUSED;
 	case CHANNEL_OPENED:
 		r->start_due = true;
 		return 0;
-	case CHANNEL_DATA:
-		return keep(r, &r->out, r->out_gone);
-	case CHANNEL_STDERR:
-		return keep(r, &r->err, r->err_gone);
 	case CHANNEL_REPLY:
 		return reply(r);
-	case CHANNEL_PASS:
-		return other(r, pl, len);
-	case CHANNEL_WAIT:
-	case CHANNEL_EOF:
-	case CHANNEL_EXIT:
 	case CHANNEL_CLOSED:
-		return 0;
+		r->closed = true;
+		return pump_event(&r->pump, ev);
+	default:
+		return pump_event(&r->pump, ev);
 	}
-
-	return ev;
 }
 
-/*
- * Write what waits for @fd; what went is counted for the window. If it
- * cannot be written, as when its reader is gone, it is @gone: what
- * comes for it is dropped from then on, as OpenSSH drops it.
- */
-static int flush(struct run *r, int fd, struct buf *b, bool *gone)
-{
-	const char *name = fd == r->o->out ? "stdout" : "stderr";
-	ssize_t n;
-
-	if (!b->len)
-		return 0;
-
-	n = write(fd, b->data, b->len);
-	if (n < 0 && (errno == EAGAIN || errno == EINTR))
-		return 0;
-
-	if (n < 0) {
-		/* A reader that went away is no news; a full disk is. */
-		if (errno == EPIPE)
-			log_debug("%s: %s", name, strerror(errno));
-		else
-			log_err("%s: %s", name, strerror(errno));
-
-		*gone = true;
-		n = b->len;
-	}
-
-	r->done += n;
-
-	return buf_consume(b, n);
-}
-
-static int read_in(struct run *r)
-{
-	size_t room = channel_room(&r->ch);
-	uint8_t data[CHANNEL_PACKET];
-	ssize_t n;
-
-	if (!r->in_ready || !may_read(r))
-		return 0;
-
-	r->in_ready = false;
-	n = read(r->o->in, data, room < sizeof(data) ? room : sizeof(data));
-	if (n < 0)
-		return errno == EAGAIN || errno == EINTR ? 0 : -errno;
-
-	if (n)
-		return channel_send(&r->ch, data, n);
-
-	r->in_eof = true;
-
-	return 0;
-}
+static const struct loop_owner_ops session_owner_ops = { .event = event };
 
 static int window_changed(struct run *r)
 {
@@ -336,126 +213,78 @@ static int window_changed(struct run *r)
 
 	tty_winch_clear();
 
-	if (!r->o->tty || !r->started || r->ch.state != CHANNEL_OPEN ||
+	if (!r->o->tty || !r->started || r->ch->state != CHANNEL_OPEN ||
 	    term_size(r->o->in, &ws))
 		return 0;
 
-	return channel_window_change(&r->ch, &ws);
+	return channel_window_change(r->ch, &ws);
 }
 
-/* Our side of the session, between messages. */
-static int local(struct run *r)
+/* Closed by both sides, and all its output written. */
+static bool may_end(const struct run *r)
 {
-	int err = flush(r, r->o->out, &r->out, &r->out_gone);
-
-	if (!err)
-		err = flush(r, r->o->err, &r->err, &r->err_gone);
-
-	if (err || busy(r))
-		return err;
-
-	if (r->start_due)
-		err = start(r);
-
-	/* Its output can go nowhere: the command is ended. */
-	if (!err && r->out_gone && r->ch.state == CHANNEL_OPEN &&
-	    !r->ch.close_sent)
-		err = channel_close(&r->ch);
-
-	if (!err && r->done && r->ch.state == CHANNEL_OPEN) {
-		err = channel_consumed(&r->ch, r->done);
-		r->done = 0;
-	}
-
-	if (!err)
-		err = read_in(r);
-
-	if (!err && r->in_eof && !r->eof_sent && r->ch.state == CHANNEL_OPEN) {
-		r->eof_sent = true;
-		err = channel_eof(&r->ch);
-	}
-
-	if (!err && kex_rekey_due(&r->c->k))
-		err = kex_rekey(&r->c->k);
-
-	return err;
+	return r->closed && !r->released && pump_drained(&r->pump);
 }
 
-static int loop(struct run *r)
+/*
+ * The requests once the channel is open, unless the server has closed
+ * it meanwhile, as it may during a key exchange; and the loop let go
+ * once the channel is closed and all its output written.
+ */
+static int session_work(struct loop *l, void *arg)
 {
-	const uint8_t *pl;
-	int err, timeout;
-	size_t len;
+	struct run *r = arg;
+	struct channel *ch;
 
-	for (;;) {
-		struct pollfd fds[LOCAL_FDS] = {
-			[SLOT_IN] = { -1, POLLIN, 0 },
-			[SLOT_OUT] = { -1, POLLOUT, 0 },
-			[SLOT_ERR] = { -1, POLLOUT, 0 },
-			[SLOT_WINCH] = { tty_winch_fd(), POLLIN, 0 },
-		};
+	ch = r->ch;
+	if (ch->state != CHANNEL_OPEN || ch->close_sent)
+		r->start_due = false;
 
-		while (!(err = conn_take(r->c, &pl, &len))) {
-			err = take(r, pl, len);
-			if (err)
-				return err;
-		}
+	if (r->start_due && !kex_busy(&r->c->k))
+		return start(r);
 
-		if (err != -EAGAIN)
-			return err;
-
-		err = local(r);
-
-		/* What may be read depends on what is still to go out. */
-		if (!err)
-			err = conn_flush(r->c);
-
-		if (err)
-			return err;
-
-		/* A CLOSE held by a key exchange goes before we end. */
-		if (r->ch.state == CHANNEL_DONE && !r->out.len &&
-		    !r->err.len && !busy(r))
-			return 0;
-
-		if (may_read(r))
-			fds[SLOT_IN].fd = r->o->in;
-
-		if (r->out.len)
-			fds[SLOT_OUT].fd = r->o->out;
-
-		if (r->err.len)
-			fds[SLOT_ERR].fd = r->o->err;
-
-		err = conn_alive(r->c, &timeout);
-		if (!err)
-			err = conn_wait(r->c, fds, ARRAY_SIZE(fds), timeout);
-
-		if (err)
-			return err;
-
-		/* An end or an error is for read() to say. */
-		if (fds[SLOT_IN].revents)
-			r->in_ready = true;
-
-		if (fds[SLOT_WINCH].revents & POLLIN) {
-			err = window_changed(r);
-			if (err)
-				return err;
-		}
+	if (may_end(r)) {
+		r->released = true;
+		loop_release(l);
 	}
+
+	return 0;
 }
+
+static void session_pollfds(struct loop *l, void *arg, struct pollfd *fds,
+			    size_t n, int *timeout_ms)
+{
+	fds[0] = (struct pollfd){ tty_winch_fd(), POLLIN, 0 };
+
+	/* The pump may have written the last after our turn to work. */
+	if (may_end(arg))
+		*timeout_ms = 0;
+}
+
+static int session_process(struct loop *l, void *arg,
+			   const struct pollfd *fds, size_t n)
+{
+	struct run *r = arg;
+
+	return fds[0].revents & POLLIN ? window_changed(r) : 0;
+}
+
+static const struct loop_part_ops session_part_ops = {
+	.work = session_work,
+	.pollfds = session_pollfds,
+	.process = session_process,
+};
 
 /* The exit status as OpenSSH gives it, and how it ended said. */
 static int status(const struct run *r)
 {
-	const struct channel *ch = &r->ch;
+	const struct channel *ch = r->ch;
 
 	if (ch->exited && !ch->exit_signal[0])
 		return ch->exit_status & EXIT_BYTE;
 
 	/* Ended for want of a reader, which is ours to know. */
-	if (ch->exited && !r->out_gone)
+	if (ch->exited && !r->pump.out_gone)
 		log_err("%s: the command was ended by signal %s%s%s%s",
 			r->c->name, ch->exit_signal,
 			ch->core_dumped ? " (core dumped)" : "",
@@ -464,14 +293,50 @@ static int status(const struct run *r)
 	return SESSION_EXIT_ERROR;
 }
 
+/* The channel, its pump and the session's part, then the loop. */
+static int run_loop(struct run *r)
+{
+	const struct session_opts *o = r->o;
+	const struct pump_opts po = {
+		.in = o->in, .out = o->out, .err = o->err,
+		.out_name = "stdout", .err_name = "stderr",
+		/* Its output can go nowhere: the command is ended. */
+		.close_if_gone = true,
+	};
+	int err;
+
+	err = channel_open_session(&r->c->chans, &r->ch);
+	if (err)
+		return err;
+
+	r->own = (struct loop_owner){ &session_owner_ops, r };
+	loop_own(r->ch, &r->own);
+	err = pump_init(&r->pump, &r->l, r->ch, &po);
+	if (!err) {
+		r->part.ops = &session_part_ops;
+		r->part.arg = r;
+		r->part.nfds = SESSION_FDS;
+		err = loop_add(&r->l, &r->part);
+	}
+
+	if (!err)
+		err = loop_on_request(&r->l, HOSTKEYS_ADVERT, host_keys, r);
+
+	if (err)
+		return err;
+
+	loop_hold(&r->l);
+
+	return loop_run(&r->l);
+}
+
 int session_run(struct conn *c, const struct session_opts *o)
 {
 	const int std[TTY_STD_FDS] = { o->in, o->out, o->err };
 	struct run r = { .c = c, .o = o };
 	int err, ret = SESSION_EXIT_ERROR;
 
-	buf_init(&r.out, CHANNEL_WINDOW);
-	buf_init(&r.err, CHANNEL_WINDOW);
+	loop_init(&r.l, c);
 	err = tty_start(std);
 	if (err) {
 		log_err("cannot set up the session: %s", strerror(-err));
@@ -481,15 +346,16 @@ int session_run(struct conn *c, const struct session_opts *o)
 	if (o->tty)
 		tty_enter_raw(o->in);
 
-	err = channel_open(&r.ch, &c->p);
-	if (!err)
-		err = loop(&r);
+	err = run_loop(&r);
+
+	/* The host key update's state goes with this frame. */
+	conn_forget(c, &r.hk);
 
 	/* The terminal back first, for what is said now. */
 	tty_restore();
 
 	if (err == -ECONNREFUSED)
-		log_err("%s would not open a session: %s", c->name, r.ch.text);
+		log_err("%s would not open a session: %s", c->name, r.ch->text);
 	else if (err)
 		conn_explain(c, err);
 	else
@@ -497,8 +363,14 @@ int session_run(struct conn *c, const struct session_opts *o)
 
 out:
 	tty_end();
-	buf_free(&r.out);
-	buf_free(&r.err);
+	pump_fini(&r.pump);
+
+	/* The connection may go on, but not with an owner in this frame. */
+	if (r.ch)
+		channel_free(r.ch);
+
+	loop_remove(&r.l, &r.part);
+	loop_free(&r.l);
 
 	return ret;
 }

@@ -59,11 +59,27 @@ A transport is a reliable, ordered, two-way byte stream behind
 `struct transport_ops`: connect, read, write, close, and pollfds,
 timeout and process for the event loop. Calls never block, and reads
 and writes may be partial. The one call that waits is
-`transport_wait()`, the event loop's poll. The one exception is name
+`transport_poll()`, the event loop's poll, over the transport and any
+number of other descriptors; `transport_wait()` is the same for a
+few. The one exception is name
 resolution, which happens once, when a TCP transport starts
 connecting; it then tries each address in turn. SSH encryption and
 host key checks stay on whatever the transport is. 0.1 has memory,
 TCP, descriptor and command transports; MPTCP and QUIC may follow.
+
+## Channels and the event loop
+
+A connection has a table of channels (`core/channel.h`): ours, opened
+with any channel type, and the server's, taken only for the kinds a
+part of the client has asked for; others are refused at once. Our
+own channel messages wait in the table while keys are renewed. Once
+logged in, one event loop (`client/loop.h`) serves the connection:
+it gives each message to the owner of its channel or the handler of
+its global request, lets each part of the client do what needs no
+wait, and polls the connection and every part's descriptors in one
+`transport_poll()`. A pump (`client/pump.h`) moves the data between a
+channel and local descriptors, such as the session's stdin, stdout
+and stderr.
 
 ## Conventions
 

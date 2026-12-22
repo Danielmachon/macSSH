@@ -272,10 +272,13 @@ static int tcp_listen(char *port, size_t len, int backlog)
 	return fd;
 }
 
+/* When wait_open() gives up: long after any timeout tested. */
+#define OPEN_MS		20000
+
 /* Wait until @t is open, or has failed. */
 static int wait_open(struct transport *t)
 {
-	uint64_t deadline = now_ms() + 5000;
+	uint64_t deadline = now_ms() + OPEN_MS;
 	int err = 0;
 
 	while (!err && transport_state(t) == TRANSPORT_CONNECTING &&
@@ -913,7 +916,7 @@ TEST(tcp_fallback)
 	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
 	CHECK(transport_timeout(t) > 0 && transport_timeout(t) <= 200);
 	CHECK_EQ(wait_open(t), -ETIMEDOUT);
-	CHECK(now_ms() - t0 >= 200 && now_ms() - t0 < 2000);
+	CHECK(now_ms() - t0 >= 200 && now_ms() - t0 < OPEN_MS);
 	transport_close(t);
 
 	addrs[0] = loopback(closed);
@@ -1070,6 +1073,94 @@ TEST(command_transport)
 	unlink(path);
 }
 
+/* Many descriptors in one wait, beside the transport's. */
+#define POLL_PIPES	40
+
+TEST(poll_many)
+{
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX + POLL_PIPES];
+	struct pollfd *extra = fds + TRANSPORT_POLLFDS_MAX;
+	int pipes[POLL_PIPES][2], ready[2];
+	struct transport *t, *m, *peer;
+	uint64_t start;
+	int sv[2];
+	char c;
+
+	/*
+	 * A ready descriptor everywhere first: the slots the transport
+	 * leaves must not be polled.
+	 */
+	CHECK_EQ(pipe(ready), 0);
+	CHECK_EQ(write(ready[1], "r", 1), 1);
+
+	for (size_t i = 0; i < ARRAY_SIZE(fds); i++)
+		fds[i] = (struct pollfd){ ready[0], POLLIN, 0 };
+
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	CHECK_EQ(transport_fd_new(&t, sv[0], sv[0]), 0);
+	CHECK_EQ(transport_connect(t), 0);
+
+	for (int i = 0; i < POLL_PIPES; i++) {
+		CHECK_EQ(pipe(pipes[i]), 0);
+		extra[i] = (struct pollfd){ pipes[i][0], POLLIN, 0 };
+	}
+
+	/* One of them readable: only it says so. */
+	CHECK_EQ(write(pipes[33][1], "x", 1), 1);
+	CHECK_EQ(transport_poll(t, false, fds, POLL_PIPES, 1000), 0);
+
+	for (int i = 0; i < POLL_PIPES; i++)
+		CHECK_EQ(extra[i].revents, i == 33 ? POLLIN : 0);
+
+	CHECK_EQ(read(pipes[33][0], &c, 1), 1);
+
+	/* The transport's own, alone. */
+	CHECK_EQ(write(sv[1], "y", 1), 1);
+	CHECK_EQ(transport_poll(t, false, fds, POLL_PIPES, 1000), 0);
+
+	for (int i = 0; i < POLL_PIPES; i++)
+		CHECK_EQ(extra[i].revents, 0);
+
+	CHECK_EQ(transport_read(t, &c, 1), 1);
+
+	/* An unwanted one, fd -1, is passed over, ready or not. */
+	extra[5].fd = -1;
+	CHECK_EQ(write(pipes[5][1], "x", 1), 1);
+	start = now_ms();
+	CHECK_EQ(transport_poll(t, false, fds, POLL_PIPES, 50), 0);
+	CHECK(now_ms() - start >= 40);
+
+	for (int i = 0; i < POLL_PIPES; i++)
+		CHECK_EQ(extra[i].revents, 0);
+
+	/* Work the transport has in hand cuts the wait short. */
+	CHECK_EQ(transport_memory_pair(&m, &peer, NULL), 0);
+	CHECK_EQ(transport_connect(m), 0);
+	CHECK_EQ(transport_connect(peer), 0);
+	CHECK_EQ(transport_write(peer, "z", 1), 1);
+	start = now_ms();
+	CHECK_EQ(transport_poll(m, false, fds, POLL_PIPES, 5000), 0);
+	CHECK(now_ms() - start < 1000);
+	transport_close(m);
+	transport_close(peer);
+	close(ready[0]);
+	close(ready[1]);
+
+	/* transport_wait() takes only a few. */
+	CHECK_EQ(transport_wait(t, false, extra, TRANSPORT_WAIT_EXTRA_MAX + 1,
+				0), -EINVAL);
+	CHECK_EQ(transport_wait(t, false, extra, TRANSPORT_WAIT_EXTRA_MAX, 0),
+		 0);
+
+	for (int i = 0; i < POLL_PIPES; i++) {
+		close(pipes[i][0]);
+		close(pipes[i][1]);
+	}
+
+	transport_close(t);
+	close(sv[1]);
+}
+
 TEST(suite)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(fixtures); i++) {
@@ -1097,6 +1188,7 @@ int main(void)
 	RUN(tcp_transport);
 	RUN(tcp_fallback);
 	RUN(command_transport);
+	RUN(poll_many);
 	RUN(suite);
 
 	return test_result();

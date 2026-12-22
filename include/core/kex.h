@@ -225,6 +225,11 @@ struct kex {
 	bool ext_sig_alg;	/* which lists ssh-mldsa44-ed25519 */
 	bool ext_ping;		/* ping@openssh.com */
 	enum kex_refusal why;
+	/*
+	 * The volume either way after which kex_rekey_due() says so:
+	 * KEX_REKEY_BYTES, unless the caller sets less.
+	 */
+	uint64_t rekey_bytes;
 	int err;
 };
 
@@ -264,7 +269,7 @@ int kex_ext_info(struct kex *k, const uint8_t *payload, size_t len);
 /* True until our first NEWKEYS, and from our KEXINIT to our NEWKEYS. */
 bool kex_busy(const struct kex *k);
 
-/* Whether the keys in use are due for renewal. */
+/* Whether the keys in use are due for renewal, by packets or volume. */
 bool kex_rekey_due(const struct kex *k);
 
 /* Start a rekey: -EBUSY while an exchange runs or before the first. */

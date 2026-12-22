@@ -28,6 +28,7 @@
 #define HOSTKEYS_LISTED_MAX	64
 
 struct hostkeys {
+	struct conn *c;
 	bool seen;		/* the server's list came */
 	/* Its ML-DSA keys, and those asked to be proved. */
 	uint8_t keys[KH_UPDATE_KEYS_MAX][CRYPTO_SIG_PUB_LEN];

@@ -22,6 +22,8 @@
 
 /* The most descriptors one transport asks to poll. */
 #define TRANSPORT_POLLFDS_MAX	2
+/* The most others transport_wait() takes beside them. */
+#define TRANSPORT_WAIT_EXTRA_MAX	8
 /* What transport_desc() can hold. */
 #define TRANSPORT_DESC_MAX	128
 
@@ -96,10 +98,19 @@ void transport_close(struct transport *t);
 /*
  * The one call that blocks: poll @t, and the @nextra descriptors at
  * @extra whose revents are set on return, for at most @timeout_ms
- * milliseconds (-1 for no limit), then run transport_process().
+ * milliseconds (-1 for no limit), then run transport_process(). At most
+ * TRANSPORT_WAIT_EXTRA_MAX descriptors besides @t's.
  */
 int transport_wait(struct transport *t, bool want_write,
 		   struct pollfd *extra, size_t nextra, int timeout_ms);
+
+/*
+ * The same for any number of descriptors, as an event loop has: @fds
+ * holds TRANSPORT_POLLFDS_MAX entries for @t's, filled here, then the
+ * @nextra of the caller, whose revents are set on return.
+ */
+int transport_poll(struct transport *t, bool want_write, struct pollfd *fds,
+		   size_t nextra, int timeout_ms);
 
 /*
  * Descriptor transport over @in and @out, which may be the same, such

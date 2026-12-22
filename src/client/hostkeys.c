@@ -127,6 +127,13 @@ static void rewrite(const struct hostkeys *h, const struct conn *c)
 	}
 }
 
+static int proved(void *arg, bool ok, const uint8_t *msg, size_t len)
+{
+	struct hostkeys *h = arg;
+
+	return hostkeys_proved(h, h->c, msg, len);
+}
+
 /* Ask the server to prove it has the keys @h marks. */
 static int ask(struct hostkeys *h, struct conn *c)
 {
@@ -147,7 +154,7 @@ static int ask(struct hostkeys *h, struct conn *c)
 	}
 
 	if (!err)
-		err = conn_global_request(c, b.data, b.len, CONN_REPLY_PROVE);
+		err = conn_global_request(c, b.data, b.len, proved, h);
 
 	buf_free(&b);
 
@@ -166,6 +173,7 @@ int hostkeys_offered(struct hostkeys *h, struct conn *c, struct rd *r)
 		return -EPROTO;
 
 	h->seen = true;
+	h->c = c;
 
 	if (!may_update(c))
 		return 0;
