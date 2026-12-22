@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Build and test every pull request into macssh-next and every push to
+# macssh-next or to a feature branch. A push to macssh-next, that is a
+# merge, runs everything: make cross for all three targets and longer
+# fuzzing. The night's run does the same; scheduled runs take the
+# workflow from the default branch.
+#
+# Every job runs in Debian trixie, which has OpenSSL 3.5 with ML-KEM
+# and ML-DSA, as the user ci: the tests must not run as root. A failing
+# step puts the end of its output into an error annotation.
+
+name: ci
+
+on:
+  push:
+    branches: [macssh-next, 'feature-*']
+  pull_request:
+    branches: [macssh-next]
+  schedule:
+    - cron: '17 2 * * *'
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Everything on a merge and at night; the short set otherwise.
+  FULL: ${{ github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/macssh-next') }}
+
+jobs:
+  check:
+    name: make check (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      # LeakSanitizer needs ptrace.
+      options: --cap-add SYS_PTRACE
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            make: ''
+          - name: gcc SAN
+            make: SAN=1
+          - name: clang SAN
+            make: CC=clang O=build-clang SAN=1
+    steps:
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
+      - uses: actions/checkout@v4
+      - name: Install the packages
+        run: scripts/ci/deps.sh
+      - name: make check
+        run: scripts/ci/run.sh "make check (${{ matrix.name }})" make -j"$(nproc)" ${{ matrix.make }} check
+
+  interop:
+    name: make interop
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      options: --cap-add SYS_PTRACE
+    steps:
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
+      - uses: actions/checkout@v4
+      - name: The servers, from the cache
+        id: ext
+        uses: actions/cache/restore@v4
+        with:
+          path: tests/ext/build
+          key: ext-trixie-${{ hashFiles('tests/ext/openssh.sh', 'tests/ext/dropbear.sh', 'tests/ext/*.asc') }}
+      - name: Install the packages
+        run: scripts/ci/deps.sh
+      - name: Build OpenSSH and Dropbear
+        run: scripts/ci/run.sh "build the servers" sh -c 'tests/ext/openssh.sh tests/ext/build && tests/ext/dropbear.sh tests/ext/build'
+      - name: The servers, into the cache
+        if: steps.ext.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tests/ext/build
+          key: ${{ steps.ext.outputs.cache-primary-key }}
+      - name: make interop
+        run: scripts/ci/run.sh "make interop" make -j"$(nproc)" interop
+
+  commits:
+    name: every commit
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      options: --cap-add SYS_PTRACE
+    steps:
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install the packages
+        run: scripts/ci/deps.sh
+      - name: Fetch checkpatch
+        run: scripts/ci/checkpatch.sh /opt/checkpatch
+      - name: The commits to check
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          REF: ${{ github.ref }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          head=$GITHUB_SHA
+          if [ "$EVENT" = pull_request ]; then
+            base=$PR_BASE
+            head=$PR_HEAD
+          elif [ "$REF" = refs/heads/macssh-next ] &&
+               git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            base=$BEFORE
+          else
+            base=$(git merge-base origin/macssh-next "$head")
+          fi
+          echo "BASE=$base" >>"$GITHUB_ENV"
+          echo "HEAD_SHA=$head" >>"$GITHUB_ENV"
+      - name: Check every commit
+        run: scripts/ci/run.sh "every commit" scripts/ci/commits.sh "$BASE" "$HEAD_SHA" /opt/checkpatch/checkpatch.pl
+
+  fuzz:
+    name: make fuzz
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      options: --cap-add SYS_PTRACE
+    steps:
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
+      - uses: actions/checkout@v4
+      - name: Install the packages
+        run: scripts/ci/deps.sh
+      - name: make fuzz
+        run: scripts/ci/run.sh "make fuzz" make -j"$(nproc)" fuzz FUZZ_TIME=${{ env.FULL == 'true' && 300 || 20 }}
+
+  ct:
+    name: make ct
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      options: --cap-add SYS_PTRACE
+    steps:
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
+      - uses: actions/checkout@v4
+      - name: The servers, from the cache
+        uses: actions/cache/restore@v4
+        with:
+          path: tests/ext/build
+          key: ext-trixie-${{ hashFiles('tests/ext/openssh.sh', 'tests/ext/dropbear.sh', 'tests/ext/*.asc') }}
+      - name: Install the packages
+        run: scripts/ci/deps.sh ct
+      - name: make ct
+        run: scripts/ci/run.sh "make ct" make -j"$(nproc)" ct
+
+  cross:
+    name: make cross (${{ matrix.triplet }})
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      options: --cap-add SYS_PTRACE
+    strategy:
+      fail-fast: false
+      matrix:
+        # Big-endian always; the ARM targets on a merge and at night.
+        triplet: ${{ fromJSON((github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/macssh-next')) && '["s390x-linux-gnu","arm-linux-gnueabihf","aarch64-linux-gnu"]' || '["s390x-linux-gnu"]') }}
+    steps:
+      - name: Install git
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
+      - uses: actions/checkout@v4
+      - name: The servers, from the cache
+        uses: actions/cache/restore@v4
+        with:
+          path: tests/ext/build
+          key: ext-trixie-${{ hashFiles('tests/ext/openssh.sh', 'tests/ext/dropbear.sh', 'tests/ext/*.asc') }}
+      - name: OpenSSL for the target, from the cache
+        id: ssl
+        uses: actions/cache/restore@v4
+        with:
+          path: tests/ext/build/openssl-3.5.10-${{ matrix.triplet }}
+          key: cross-${{ matrix.triplet }}-${{ hashFiles('tests/ext/cross.sh', 'tests/ext/openssl-release-key.asc') }}
+      - name: Install the packages
+        run: scripts/ci/deps.sh cross ${{ matrix.triplet }}
+      - name: make cross
+        run: scripts/ci/run.sh "make cross (${{ matrix.triplet }})" make cross TRIPLET=${{ matrix.triplet }}
+      - name: OpenSSL for the target, into the cache
+        if: always() && steps.ssl.outputs.cache-hit != 'true' && hashFiles(format('tests/ext/build/openssl-3.5.10-{0}/libcrypto.a', matrix.triplet)) != ''
+        uses: actions/cache/save@v4
+        with:
+          path: tests/ext/build/openssl-3.5.10-${{ matrix.triplet }}
+          key: ${{ steps.ssl.outputs.cache-primary-key }}
