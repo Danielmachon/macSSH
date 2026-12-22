@@ -11,6 +11,8 @@ macssh \- strictly post-quantum SSH client
 .IR user ]
 .RB [ \-o
 .IR option ]
+.RB [ \-P
+.IR tag ]
 .RB [ \-p
 .IR port ]
 .RB [ \-\-probe ]
@@ -96,6 +98,13 @@ Log in as
 A configuration line, as in the file, such as
 .BR "\-o 'Port 2222'" .
 .TP
+.BI \-P " tag"
+Set
+.BR Tag ,
+for
+.B "Match tagged"
+to pick lines by.
+.TP
 .BI \-p " port"
 Connect to
 .IR port .
@@ -146,7 +155,9 @@ whose keywords macssh would mostly have to refuse.
 The syntax is that of
 .BR ssh_config (5):
 .B Host
-blocks with patterns and
+and
+.B Match
+blocks, with patterns and
 .BR ! ,
 one keyword and its values a line, the first value counting.
 An unknown keyword is an error, with its file and line, unless
@@ -172,10 +183,76 @@ file, where OpenSSH takes it from
 .IR ~/.ssh .
 In a
 .B Host
-block the files only count for its hosts; a
-.B Host
-line in a file ends with that file.
+or
+.B Match
+block the files only count where it applies; such a line in a file ends
+with that file.
 Included files may include others, 16 deep at most.
+.TP
+.BI Match " criterion ..."
+The lines that follow apply if all of the criteria hold, for what the
+lines before have set.
+A criterion is a name and its value, also as
+.IR name = value ;
+.B !
+before the name turns it round.
+.RS
+.PP
+.PD 0
+.TP
+.B all
+Always; it stands alone.
+.TP
+.BI command " patterns"
+The command given to macssh; an empty value for none.
+.TP
+.BI exec " command"
+The command, run by the user's shell, ends with status 0.
+Its output is not shown, and it is not run if a criterion before it does
+not hold.
+Takes tokens, which are not quoted for the shell.
+.TP
+.BI host " patterns"
+The host's name, after
+.BR HostName .
+.TP
+.BI localnetwork " networks"
+This machine has an address in one of the networks, given as
+.IR address / length ,
+on an interface that is up.
+.TP
+.BI localuser " patterns"
+The local user.
+.TP
+.BI originalhost " patterns"
+The host as given on the command line.
+.TP
+.BI sessiontype " patterns"
+.B exec
+if a command was given, else
+.BR shell .
+.TP
+.BI tagged " patterns"
+The
+.BR Tag ,
+from a line before or
+.BR \-P ;
+an empty value for none.
+.TP
+.BI user " patterns"
+The user on the server.
+.TP
+.BI version " patterns"
+The version of macssh, as in macSSH_0.1.
+.PD
+.PP
+Patterns and networks are separated by commas.
+OpenSSH's
+.B canonical
+and
+.B final
+are not taken yet.
+.RE
 .TP
 .BI HostName " name"
 The real host name;
@@ -242,6 +319,11 @@ is refused: macssh always checks host keys.
 .TP
 .BR HashKnownHosts " yes | no"
 Hash the host names it adds to known_hosts. Default no.
+.TP
+.BI Tag " name"
+A name for
+.B "Match tagged"
+to pick lines by.
 .TP
 .BR UpdateHostKeys " yes | no"
 Take the host keys the server lists after login and proves it holds,

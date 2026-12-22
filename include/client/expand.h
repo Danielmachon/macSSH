@@ -56,6 +56,14 @@ void tokens_free(struct tokens *t);
 int expand(struct config *c, const char *what, char **s, struct tokens *t,
 	   const char *allowed, bool env);
 
+/*
+ * Whether @s, a host or user name from the command line, may go into a
+ * command that a shell runs: none of the shell's special characters, no
+ * blank, control or leading '-' (OpenSSH's ssh_valid_hostname() and
+ * ssh_valid_ruser(), CVE-2023-51385), and none of those in @also.
+ */
+bool shell_safe(const char *s, const char *also);
+
 /* A leading ~/ becomes @home; ~user is not taken. */
 int expand_home(struct config *c, char **path, const char *home);
 

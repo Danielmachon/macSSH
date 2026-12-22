@@ -291,6 +291,17 @@ TEST(dump)
 	has(r.out, "\nrequesttty false\n");
 	has(r.out, "\nforwardagent no\n");
 
+	/* The file's Match sees the command and -P's tag. */
+	snprintf(path, sizeof(path), "%s/match", dir);
+	put_file(path, "Match command 'ls -l' tagged t\nPort 23\n"
+		 "Match exec 'echo not for the output'\n");
+	MACSSH(&r, "-F", path, "-G", "-P", "t", "h", "ls", "-l");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strstr(r.out, "not for the output"));
+	has(r.out, "\nport 23\n");
+	has(r.out, "\ntag t\n");
+	unlink(path);
+
 	/* RefuseConnection ends it, as OpenSSH's does, -G or not. */
 	MACSSH(&r, "-F", "none", "-G", "-o", "RefuseConnection=closed", "h");
 	CHECK_EQ(r.status, 255);

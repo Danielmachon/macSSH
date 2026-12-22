@@ -14,14 +14,14 @@
 #define PROTO_1_99	"1.99"
 
 /* Ours must fit, without being cut short. */
-_Static_assert(sizeof(LOCAL_PREFIX "macSSH_" MACSSH_VERSION) - 1 <=
-	       VERSION_LINE_MAX, "MACSSH_VERSION is too long");
+_Static_assert(sizeof(LOCAL_PREFIX VERSION_SOFTWARE) - 1 <= VERSION_LINE_MAX,
+	       "MACSSH_VERSION is too long");
 
 void version_init(struct version *v)
 {
 	memset(v, 0, sizeof(*v));
-	snprintf(v->local, sizeof(v->local), LOCAL_PREFIX "macSSH_%s",
-		 MACSSH_VERSION);
+	snprintf(v->local, sizeof(v->local), "%s%s", LOCAL_PREFIX,
+		 VERSION_SOFTWARE);
 
 	/* The softwareversion must not hold a minus sign or a space. */
 	for (char *p = v->local + strlen(LOCAL_PREFIX); *p; p++) {

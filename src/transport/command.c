@@ -2,7 +2,6 @@
 
 #include <errno.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,9 +12,7 @@
 #include <unistd.h>
 
 #include "internal.h"
-#include "util/mem.h"
-
-extern char **environ;
+#include "util/spawn.h"
 
 /*
  * How long a closed program may take to end by itself, and to be torn
@@ -26,11 +23,7 @@ extern char **environ;
 #define CMD_POLL_MS		5
 #define MS_PER_SEC		1000
 #define NS_PER_MS		1000000
-
-/* Signals the program must get with their default action. */
-static const int default_signals[] = {
-	SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD,
-};
+#define SHELL			"/bin/sh"
 
 struct command_transport {
 	struct transport t;
@@ -44,60 +37,6 @@ static struct command_transport *to_cmd(const struct transport *t)
 	return (struct command_transport *)t;
 }
 
-/*
- * Run /bin/sh -c "exec command" with stdin and stdout on @fd, so that
- * the shell becomes the program, as with OpenSSH's ProxyCommand, and
- * the signals on close reach it. Its stderr is ours, so its messages
- * reach the user.
- */
-static int cmd_spawn(struct command_transport *ct, int fd)
-{
-	char *const argv[] = { "sh", "-c", ct->command, NULL };
-	posix_spawn_file_actions_t fa;
-	sigset_t none, defaults;
-	posix_spawnattr_t attr;
-	int err;
-
-	sigemptyset(&none);
-	sigemptyset(&defaults);
-
-	for (size_t i = 0; i < ARRAY_SIZE(default_signals); i++)
-		sigaddset(&defaults, default_signals[i]);
-
-	err = posix_spawn_file_actions_init(&fa);
-	if (err)
-		return -err;
-
-	err = posix_spawnattr_init(&attr);
-	if (err) {
-		posix_spawn_file_actions_destroy(&fa);
-		return -err;
-	}
-
-	err = posix_spawn_file_actions_adddup2(&fa, fd, STDIN_FILENO);
-	if (!err)
-		err = posix_spawn_file_actions_adddup2(&fa, fd, STDOUT_FILENO);
-
-	if (!err)
-		err = posix_spawnattr_setsigmask(&attr, &none);
-
-	if (!err)
-		err = posix_spawnattr_setsigdefault(&attr, &defaults);
-
-	if (!err)
-		err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK |
-						      POSIX_SPAWN_SETSIGDEF);
-
-	if (!err)
-		err = posix_spawn(&ct->pid, "/bin/sh", &fa, &attr, argv,
-				  environ);
-
-	posix_spawnattr_destroy(&attr);
-	posix_spawn_file_actions_destroy(&fa);
-
-	return -err;
-}
-
 static int cmd_connect(struct transport *t)
 {
 	struct command_transport *ct = to_cmd(t);
@@ -106,7 +45,12 @@ static int cmd_connect(struct transport *t)
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
 		return -errno;
 
-	err = cmd_spawn(ct, sv[1]);
+	/*
+	 * Of "exec command", so that the shell becomes the program, as with
+	 * OpenSSH's ProxyCommand, and the signals on close reach it. Its
+	 * messages reach the user, on our stderr.
+	 */
+	err = spawn_shell(SHELL, ct->command, sv[1], &ct->pid);
 	close(sv[1]);
 
 	if (!err)

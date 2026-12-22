@@ -99,16 +99,40 @@ static size_t lines(char *text, char **line)
 	return n;
 }
 
+static bool same_keyword(const char *a, const char *b)
+{
+	size_t n = strcspn(a, " ");
+
+	return n == strcspn(b, " ") && !strncmp(a, b, n);
+}
+
 static bool is_fixed(const char *line)
 {
-	size_t n = strcspn(line, " ");
-
 	for (size_t i = 0; i < ARRAY_SIZE(fixed); i++) {
-		if (strlen(fixed[i]) == n && !strncmp(line, fixed[i], n))
+		if (same_keyword(line, fixed[i]))
 			return true;
 	}
 
 	return false;
+}
+
+/* That @mine has the line @ssh, if it has the keyword at all. */
+static void check_there(const char *ssh, char *const *mine, size_t n)
+{
+	bool keyword = false;
+
+	for (size_t i = 0; i < n; i++) {
+		if (!strcmp(mine[i], ssh))
+			return;
+
+		keyword |= same_keyword(mine[i], ssh);
+	}
+
+	if (!keyword || is_fixed(ssh))
+		return;
+
+	fprintf(stderr, "ssh -G says \"%s\", macssh -G not\n", ssh);
+	test_failures++;
 }
 
 /* Write @text as the file @path. */
@@ -127,8 +151,9 @@ static void put(const char *path, const char *text)
 }
 
 /*
- * Every line of macssh -G is a line of ssh -G, after the one before it;
- * @want is a line macssh must print.
+ * Every line of macssh -G is a line of ssh -G, after the one before it,
+ * and none is missing, as of the keywords that have several; @want is a
+ * line macssh must print.
  */
 static void compare(const char *text, const char *const *args,
 		    const char *want)
@@ -165,6 +190,9 @@ static void compare(const char *text, const char *const *args,
 
 		at = j + 1;
 	}
+
+	for (size_t i = 0; i < n_ssh; i++)
+		check_there(ssh[i], mine, n_mine);
 
 	if (!seen)
 		fprintf(stderr, "macssh -G does not say \"%s\"\n", want);
@@ -289,6 +317,55 @@ TEST(include)
 	compare(text, (const char *const[]){ "c", NULL }, "connecttimeout 6");
 }
 
+/* A SendEnv line for each Match that holds; all are printed. */
+TEST(match)
+{
+	static const char text[] =
+		"Match host a\n  SendEnv M1\n"
+		"Match host b,a* user=me\n  SendEnv M2\n"
+		"Match !host a\n  SendEnv M3\n"
+		"Match host *,!a\n  SendEnv M4\n"
+		"Match originalhost A localuser *\n  SendEnv M5\n"
+		"Match user me host x\n  SendEnv M6\n"
+		"Match all\n  SendEnv M7\n"
+		"Match !all\n  SendEnv M8\n"
+		"Match user me all\n  SendEnv M9\n"
+		"Match localnetwork 127.0.0.0/8,192.0.2.0/24\n  SendEnv M10\n"
+		"Match localnetwork 127.0/16\n  SendEnv M11\n"
+		"Match localnetwork 192.0.2.0/24\n  SendEnv M12\n"
+		"Match !localnetwork 192.0.2.1\n  SendEnv M13\n"
+		"Match localnetwork fe80::/10\n  SendEnv M14\n"
+		"Match exec \"test %h%k%n%p%r = aaa22me\"\n  SendEnv M15\n"
+		"Match exec false\n  SendEnv M16\n"
+		"Match !exec 'exit 3'\n  SendEnv M17\n"
+		"Match command \"ls *\"\n  SendEnv M18\n"
+		"Match command ''\n  SendEnv M19\n"
+		"Match sessiontype exec\n  SendEnv M20\n"
+		"Match sessiontype shell,none\n  SendEnv M21\n"
+		"Host a\n  HostName real.%h\n  User you\n"
+		"Match host real.a\n  SendEnv M22\n"
+		"Match host a\n  SendEnv M23\n"
+		"Match originalhost a user you\n  SendEnv M24\n"
+		"Match exec \"test %h%k%n = real.areal.aa\"\n  SendEnv M25\n"
+		"Match tagged ''\n  SendEnv M26\n"
+		"Match tagged t*\n  SendEnv M27\n"
+		"Match user me tagged ''\n  Tag late\n"
+		"Match tagged late\n  SendEnv M28\n"
+		"Match all\n"
+		COMMON;
+
+	compare(text, (const char *const[]){ "a", NULL }, "sendenv M24");
+	compare(text, (const char *const[]){ "-Ptag", "me@a", NULL },
+		"tag tag");
+	compare(text, (const char *const[]){ "-P", "", "a", NULL }, "tag ");
+	compare(text, (const char *const[]){ "-oTag=late", "-Pt", "a", NULL },
+		"sendenv M28");
+	compare(text, (const char *const[]){ "me@a", NULL }, "sendenv M15");
+	compare(text, (const char *const[]){ "me@a", "ls", "-l", NULL },
+		"sendenv M18");
+	compare(text, (const char *const[]){ "A", NULL }, "sendenv M5");
+}
+
 TEST(command_line)
 {
 	static const char text[] =
@@ -386,6 +463,7 @@ int main(int argc, char **argv)
 	RUN(host_block);
 	RUN(tokens);
 	RUN(include);
+	RUN(match);
 	RUN(command_line);
 	RUN(values);
 

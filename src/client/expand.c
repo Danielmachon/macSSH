@@ -8,6 +8,8 @@
 
 #include "client/expand.h"
 
+#define ASCII_DEL	0x7f
+
 int tokens_init(struct tokens *t, const struct config *c)
 {
 	memset(t, 0, sizeof(*t));
@@ -199,6 +201,20 @@ int expand(struct config *c, const char *what, char **s, struct tokens *t,
 	*s = out;
 
 	return 0;
+}
+
+bool shell_safe(const char *s, const char *also)
+{
+	if (!s[0] || s[0] == '-' || strpbrk(s, "'`\"$\\;&<>|(){}") ||
+	    strpbrk(s, also))
+		return false;
+
+	for (; *s; s++) {
+		if ((unsigned char)*s <= ' ' || *s == ASCII_DEL)
+			return false;
+	}
+
+	return true;
 }
 
 int expand_home(struct config *c, char **path, const char *home)
