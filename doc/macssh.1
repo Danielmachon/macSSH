@@ -106,6 +106,8 @@ Say only errors: no connection line, no warnings.
 .B \-t
 Ask for a pseudo-terminal even with a command, if stdin is a terminal.
 Twice, ask for one even if it is not.
+It gets the modes and the size of the local terminal, and follows when
+that is resized.
 .TP
 .B \-T
 Never ask for a pseudo-terminal.
@@ -210,9 +212,10 @@ Default
 .BR StrictHostKeyChecking " ask | yes | accept-new"
 What to do with a host whose key is not known:
 .B ask
-on the terminal (the default),
+on the terminal (the default), to which the answer is yes, no, or the
+fingerprint that you have from elsewhere, taken only if it is the key's;
 .B yes
-to refuse it, or
+to refuse it; or
 .B accept-new
 to add it.
 A changed or revoked key is always refused.
@@ -339,7 +342,7 @@ are refused: macssh's algorithms are fixed.
 .B Compression
 takes only no.
 .SH PROTOCOL
-macssh takes part in these, and in nothing else that a server may offer:
+macssh offers these algorithms and extensions, and no others:
 .TP
 Key exchange
 mlkem768x25519-sha256 (RFC 10042), with strict key exchange
@@ -348,14 +351,18 @@ attack, CVE-2023-48795.
 .TP
 Host keys and login keys
 ssh-mldsa44-ed25519 (draft-ietf-sshm-composite-sigs).
+The login method is publickey.
 .TP
 Ciphers
 aes256-gcm@openssh.com and chacha20-poly1305@openssh.com.
-Both authenticate what they encrypt, so there is no separate MAC.
+Both authenticate what they encrypt, so there is no separate MAC: the
+two that macssh names, hmac-sha2-256-etm@openssh.com and hmac-sha2-256,
+are never used.
 There is no compression.
 .TP
 Extensions
-ext-info-c and server-sig-algs (RFC 8308), hostkeys-00@openssh.com for
+ext-info-c and server-sig-algs (RFC 8308), hostkeys-00@openssh.com and
+hostkeys-prove-00@openssh.com for
 .BR UpdateHostKeys ,
 and keepalive@openssh.com for
 .BR ServerAliveInterval .
@@ -367,11 +374,11 @@ the connection during the first key exchange.
 .PP
 The server's banner and its reason for a disconnect are shown with
 control characters escaped.
-In a UTF-8 locale, UTF-8 text in the banner is shown as it is, but for
+In a UTF-8 locale, their UTF-8 text is shown as it is, but for
 characters that could reorder or break the line.
 .PP
-Known-answer and pairwise tests of the cryptography run at every start,
-and macssh refuses to go on if one fails;
+Known-answer and pairwise tests of the cryptography run before every
+connection, and macssh refuses to make one if a test fails;
 .B \-\-selftest
 shows them.
 .SH EXIT STATUS
