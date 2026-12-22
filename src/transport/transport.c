@@ -29,6 +29,11 @@ const char *transport_desc(const struct transport *t)
 	return t->desc;
 }
 
+const char *transport_why(const struct transport *t)
+{
+	return t->why;
+}
+
 /* Reads and writes need an open transport; while connecting, wait. */
 static int io_check(const struct transport *t, size_t len)
 {

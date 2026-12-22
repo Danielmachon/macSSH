@@ -26,6 +26,8 @@
 #define TRANSPORT_WAIT_EXTRA_MAX	8
 /* What transport_desc() can hold. */
 #define TRANSPORT_DESC_MAX	128
+/* What transport_why() can hold. */
+#define TRANSPORT_WHY_MAX	256
 
 struct transport;
 
@@ -54,6 +56,8 @@ struct transport {
 	enum transport_state state;
 	/* What it is connected to, for messages. */
 	char desc[TRANSPORT_DESC_MAX];
+	/* What went wrong, where an errno value does not tell. */
+	char why[TRANSPORT_WHY_MAX];
 };
 
 /*
@@ -64,6 +68,12 @@ int transport_connect(struct transport *t);
 
 enum transport_state transport_state(const struct transport *t);
 const char *transport_desc(const struct transport *t);
+
+/*
+ * Why the transport failed, in words for the user, or "" if the error
+ * says it. It may hold what a proxy sent: escape it before printing.
+ */
+const char *transport_why(const struct transport *t);
 
 /* Up to @len bytes; 0 at end of stream, -EAGAIN if none are ready. */
 ssize_t transport_read(struct transport *t, void *buf, size_t len);

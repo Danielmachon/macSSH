@@ -243,6 +243,11 @@ void conn_explain(const struct conn *c, int err)
 		return;
 	}
 
+	if (c->t && transport_why(c->t)[0]) {
+		log_err("%s: %s", c->name, transport_why(c->t));
+		return;
+	}
+
 	switch (err) {
 	case -ETIMEDOUT:
 		log_err("%s: no answer within %d s (ConnectTimeout)", c->name,

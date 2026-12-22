@@ -341,6 +341,22 @@ TEST(errors)
 		teardown(&s);
 	}
 
+	/* The transport knows better, but not better than the server. */
+	{
+		struct transport t = { .why = "no such \33 host" };
+		struct state s;
+
+		setup(&s, NULL);
+		s.c.t = &t;
+		explain(&s.c, -EHOSTUNREACH);
+		has("example.org: no such \\x1b host\n");
+		s.c.alive_lost = true;
+		explain(&s.c, -ETIMEDOUT);
+		has("example.org did not answer for ");
+		s.c.t = NULL;
+		teardown(&s);
+	}
+
 	/* A key exchange message the kex code could not parse. */
 	{
 		struct state s;
