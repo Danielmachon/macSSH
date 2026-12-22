@@ -67,6 +67,12 @@ connecting; it then tries each address in turn. SSH encryption and
 host key checks stay on whatever the transport is. 0.1 has memory,
 TCP, descriptor and command transports; MPTCP and QUIC may follow.
 
+One more transport is the client's (`client/tunnel.h`), as it drives a
+channel: a connection to a host that another connection's server can
+reach runs over a direct-tcpip channel of that one. Waiting for it
+serves the outer connection. Each has its own key exchange, host key
+check and login, so each is as protected as if it were direct.
+
 ## Channels and the event loop
 
 A connection has a table of channels (`core/channel.h`): ours, opened
@@ -80,6 +86,15 @@ wait, and polls the connection and every part's descriptors in one
 `transport_poll()`. A pump (`client/pump.h`) moves the data between a
 channel and local descriptors, such as the session's stdin, stdout
 and stderr.
+
+A question to the person at the terminal (`client/prompt.h`) belongs
+to a connection and stops nothing: it is written, and its answer read,
+as the poll that waits for the connection allows. The key exchange
+stands still meanwhile, if the question is about the host key. The
+terminal is the question's until it is answered (`client/tty.h`): a
+session on it leaves raw mode and neither reads nor writes there, and
+if we are stopped (^Z) the shell gets it as it was, and the question
+is asked anew once we go on.
 
 ## Conventions
 

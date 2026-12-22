@@ -1087,11 +1087,11 @@ TEST(prompt)
 	pty_close(&t);
 
 	/* A terminal that cannot be asked on, and none. */
-	ask_tty = "/dev/full";
+	ask_tty = "/dev/null";
 	run(&r, KEXED, NULL, false);
-	CHECK_EQ(r.err, -ENOSPC);
+	CHECK_EQ(r.err, -ENOTTY);
 	CHECK_EQ(r.c.key, CONN_KEY_REFUSED);
-	check_said("testhost: cannot ask on /dev/full: ");
+	check_said("testhost: cannot ask on /dev/null: ");
 	done(&r);
 	snprintf(text, sizeof(text), "%s/no-tty", dir);
 	ask_tty = text;
@@ -1136,6 +1136,155 @@ TEST(prompt_deadline)
 	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
 	CHECK(r.c.deadline >= start + 1500 + 1000);
 	done(&r);
+	pty_close(&t);
+}
+
+/* A server that goes, or sends too much, @after its reply. */
+static const char *peer_goes(const char *after)
+{
+	static char opt[8192];
+
+	snprintf(opt, sizeof(opt), "ProxyCommand sh -c \"%s -e 'version\n"
+		 "expect-version\nhostkey " SEED_HEX "\nleave\nkex\n' "
+		 "2>/dev/null; sleep 0.3; %s\"", peer_path, after);
+
+	return opt;
+}
+
+/*
+ * What the server does while the person is asked does not end the
+ * question, nor keep us busy: the key has signed, so a yes adds it, and
+ * a server that went is told after.
+ */
+TEST(prompt_meanwhile)
+{
+	static const char *const then_yes[] = { "what\n", "yes\n", NULL };
+	static const char *const say_yes[] = { "yes\n", NULL };
+	static const char *const say_no[] = { "no\n", NULL };
+	static const struct {
+		const char *after;	/* NULL: the server waits */
+		const char *const *answers;
+		int err;
+		enum conn_key key;
+	} cases[] = {
+		{ NULL, say_yes, 0, CONN_KEY_ADDED },
+		{ "true", say_yes, -ECONNRESET, CONN_KEY_ADDED },
+		/* Asked again, though the server has gone by then. */
+		{ "true", then_yes, -ECONNRESET, CONN_KEY_ADDED },
+		{ "true", say_no, -EPERM, CONN_KEY_REFUSED },
+		/* No packets, and more than we hold: not the exchange's. */
+		{ "head -c 1000000 /dev/zero; sleep 3", say_yes, 0,
+		  CONN_KEY_ADDED },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		const char *opts[2] = { NULL };
+		struct pty t;
+		struct run r;
+		clock_t cpu;
+
+		if (cases[i].after)
+			opts[0] = peer_goes(cases[i].after);
+
+		pty_open(&t);
+		put_known("", 0600);
+		cpu = clock();
+		run_asked(&r, &t, KEXED, opts, cases[i].answers, 1000);
+		cpu = clock() - cpu;
+		CHECK_EQ(r.err, cases[i].err);
+		CHECK_EQ(r.c.key, cases[i].key);
+		CHECK_EQ(!!known_text()[0], cases[i].key == CONN_KEY_ADDED);
+
+		/* A second of waiting, not of work. */
+		CHECK(cpu < CLOCKS_PER_SEC / 2);
+
+		if (cases[i].after && !cases[i].err)
+			CHECK_EQ(take_until(&r, SSH_MSG_GLOBAL_REQUEST),
+				 -EBADMSG);
+
+		done(&r);
+		pty_close(&t);
+	}
+}
+
+/*
+ * After its NEWKEYS a server may send messages to ignore (RFC 4253
+ * section 11.2), here more than we hold while the person is asked.
+ */
+TEST(prompt_ignores)
+{
+	static const char *const say_yes[] = { "yes\n", NULL };
+	struct pty t;
+	struct run r;
+	clock_t cpu;
+
+	pty_open(&t);
+	put_known("", 0600);
+	cpu = clock();
+	run_asked(&r, &t, "version\nexpect-version\nignores 300\nkex\n"
+		  "sleep 200\n", NULL, say_yes, 1000);
+	cpu = clock() - cpu;
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
+	CHECK(cpu < CLOCKS_PER_SEC / 2);
+	done(&r);
+	pty_close(&t);
+}
+
+/* What an asker was told. */
+struct told {
+	int calls, err;
+	char text[32];
+};
+
+static int told(void *arg, int err, const char *answer, size_t len)
+{
+	struct told *d = arg;
+
+	d->calls++;
+	d->err = err;
+	snprintf(d->text, sizeof(d->text), "%s", answer ? answer : "");
+
+	return 0;
+}
+
+/*
+ * A question on a connection that is keyed: the server is heard while
+ * it is out, conn_wait() brings the answer, and closing takes it back.
+ */
+TEST(prompt_keyed)
+{
+	const struct prompt_question q = { .text = "well? ", .echo = true };
+	struct told d = { 0 };
+	const uint8_t *pl;
+	struct run r;
+	struct pty t;
+	size_t len;
+	int err;
+
+	pty_open(&t);
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"sleep 200\npacket 50 00000001 78 00\nsleep 3000\n", NULL,
+	    false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(conn_ask(&r.c, &q, told, &d), 0);
+
+	while ((err = conn_take(&r.c, &pl, &len)) == -EAGAIN)
+		CHECK_EQ(conn_wait(&r.c, NULL, 0, WAIT_MS), 0);
+
+	CHECK_EQ(err, 0);
+	CHECK_EQ(pl[0], SSH_MSG_GLOBAL_REQUEST);
+	CHECK_EQ(d.calls, 0);
+	CHECK_EQ(write(t.master, "fine\n", 5), 5);
+
+	for (int i = 0; i < 10 && !d.calls; i++)
+		CHECK_EQ(conn_wait(&r.c, NULL, 0, WAIT_MS), 0);
+
+	CHECK(d.calls == 1 && !d.err && !strcmp(d.text, "fine"));
+	CHECK_EQ(conn_ask(&r.c, &q, told, &d), 0);
+	done(&r);
+	CHECK(d.calls == 2 && d.err == -ECANCELED);
 	pty_close(&t);
 }
 
@@ -1194,6 +1343,9 @@ int main(int argc, char **argv)
 	RUN(bad_server);
 	RUN(prompt);
 	RUN(prompt_deadline);
+	RUN(prompt_meanwhile);
+	RUN(prompt_ignores);
+	RUN(prompt_keyed);
 	crypto_exit();
 
 	return test_result();

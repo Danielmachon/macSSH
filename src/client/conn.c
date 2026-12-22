@@ -136,46 +136,92 @@ static int add_key(struct conn *c, const char *fp)
 	return 0;
 }
 
+static int ask_host_key(struct conn *c, const char *fp, bool again);
+
 /*
- * Ask on the terminal: PROMPT_YES, PROMPT_NO, -ENXIO if there is none,
- * or an error.
+ * The answer about the host key, for the key exchange: any but a yes, a
+ * no or the end of input asks again.
  */
-static int ask(struct conn *c, const char *fp)
+static int host_key_answered(void *arg, int err, const char *answer,
+			     size_t len)
 {
-	int fd, err;
-
-	if (!c->opts.tty)
-		return -ENXIO;
-
-	fd = open(c->opts.tty, O_RDWR | O_NOCTTY | O_CLOEXEC);
-	if (fd < 0)
-		return -ENXIO;
-
-	err = prompt_say(fd, "The authenticity of host '%s' cannot be "
-			 "established.", c->name);
-	if (!err)
-		err = prompt_say(fd, "Its %s key fingerprint is %s.",
-				 KEX_HOST_KEY_ALG, fp);
-
-	if (!err && c->kh.other)
-		err = prompt_say(fd, OTHER_TYPE_FMT ".", c->name,
-				 c->kh.other_type, c->kh.other_at.file,
-				 c->kh.other_at.line);
-
-	if (!err)
-		err = prompt_host_key(fd, fp);
-
-	close(fd);
+	enum prompt_verdict verdict = PROMPT_AGAIN;
+	char fp[HOSTKEY_FP_SIZE];
+	struct conn *c = arg;
 
 	/* The time the person took is not the server's. */
 	set_deadline(c);
 
-	return err;
+	if (err == -ENODATA)
+		verdict = PROMPT_NO;
+
+	if (err == -ENODATA || err == -EMSGSIZE)
+		err = 0;
+	else if (!err)
+		err = hostkey_fingerprint(c->host_pub, fp);
+
+	if (!err && answer)
+		verdict = prompt_host_key(answer, fp);
+
+	if (!err && verdict == PROMPT_AGAIN) {
+		err = ask_host_key(c, fp, true);
+		if (!err)
+			return 0;
+	}
+
+	if (err) {
+		log_err("%s: cannot ask on %s: %s", c->name, c->opts.tty,
+			strerror(-err));
+		c->key = CONN_KEY_REFUSED;
+	} else if (verdict == PROMPT_YES) {
+		err = add_key(c, fp);
+	} else {
+		log_err("%s: the host key %s was not taken", c->name, fp);
+		err = refuse(c);
+	}
+
+	return kex_host_key_verdict(&c->k, err);
+}
+
+/* Ask about the new host key: 0, or -ENXIO if there is no terminal. */
+static int ask_host_key(struct conn *c, const char *fp, bool again)
+{
+	struct prompt_question q = { .echo = true };
+	char text[PROMPT_TEXT_MAX] = "";
+	int err;
+
+	if (again) {
+		q.text = PROMPT_HOST_KEY_AGAIN;
+		return conn_ask(c, &q, host_key_answered, c);
+	}
+
+	err = prompt_line(text, sizeof(text), "The authenticity of host '%s' "
+			  "cannot be established.", c->name);
+	if (!err)
+		err = prompt_line(text, sizeof(text),
+				  "Its %s key fingerprint is %s.",
+				  KEX_HOST_KEY_ALG, fp);
+
+	if (!err && c->kh.other)
+		err = prompt_line(text, sizeof(text), OTHER_TYPE_FMT ".",
+				  c->name, c->kh.other_type,
+				  c->kh.other_at.file, c->kh.other_at.line);
+
+	if (err)
+		return err;
+
+	if (strlen(text) + sizeof(PROMPT_HOST_KEY) > sizeof(text))
+		return -ENOSPC;
+
+	strcat(text, PROMPT_HOST_KEY);
+	q.text = text;
+
+	return conn_ask(c, &q, host_key_answered, c);
 }
 
 static int new_host(struct conn *c, const char *fp)
 {
-	int answer;
+	int err;
 
 	if (c->opts.probe) {
 		c->key = CONN_KEY_PROBED;
@@ -211,20 +257,15 @@ static int new_host(struct conn *c, const char *fp)
 	if (c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW)
 		return add_key(c, fp);
 
-	answer = ask(c, fp);
-	if (answer == PROMPT_YES)
-		return add_key(c, fp);
+	err = ask_host_key(c, fp, false);
+	if (!err)
+		return KEX_HOST_KEY_ASKED;
 
-	if (answer == PROMPT_NO) {
-		log_err("%s: the host key %s was not taken", c->name, fp);
-		return refuse(c);
-	}
-
-	if (answer != -ENXIO) {
+	if (err != -ENXIO) {
 		log_err("%s: cannot ask on %s: %s", c->name, c->opts.tty,
-			strerror(-answer));
+			strerror(-err));
 		c->key = CONN_KEY_REFUSED;
-		return answer;
+		return err;
 	}
 
 	if (c->kh.other)
@@ -282,7 +323,9 @@ static int start_transport(struct conn *c)
 	char port[CONFIG_PORT_SIZE];
 	int err;
 
-	if (cfg->proxy_command) {
+	if (c->t) {
+		err = 0;
+	} else if (cfg->proxy_command) {
 		err = transport_command_new(&c->t, cfg->proxy_command);
 	} else {
 		snprintf(port, sizeof(port), "%u", cfg->port);
@@ -304,10 +347,14 @@ int conn_open(struct conn *c, const struct config *cfg,
 	memset(c, 0, sizeof(*c));
 	c->cfg = cfg;
 	c->opts = *opts;
+
+	/* Closed with the connection, also if this fails. */
+	c->t = opts->transport;
 	version_init(&c->v);
 	packet_init(&c->p);
 	kex_setup(&c->k, &c->p, &c->v, check_host_key, c);
 	channels_init(&c->chans, &c->p, &c->k);
+	prompt_init(&c->prompt, opts->tty);
 	buf_init(&c->kexinit, PACKET_LEN_MAX);
 	err = kh_name(c->name, cfg->host_name, cfg->port);
 	if (err) {
@@ -459,50 +506,113 @@ static int take(struct conn *c, const uint8_t *pl, size_t len)
 	return err == KEX_PASS ? -EPROTO : err;
 }
 
+/* Take what has come, up to the exchange's end or a question. */
+static int take_keyed(struct conn *c)
+{
+	const uint8_t *pl;
+	size_t len;
+	int err;
+
+	while (!c->k.done && !kex_waiting(&c->k)) {
+		err = packet_next(&c->p, &pl, &len);
+		if (err)
+			return err == -EAGAIN ? 0 : err;
+
+		err = take(c, pl, len);
+		if (err)
+			return err;
+	}
+
+	return 0;
+}
+
+/*
+ * With a question out, what comes waits in the packet layer. Once that
+ * is full nothing more is read until the answer: after its NEWKEYS the
+ * server may send messages to ignore, as many as it likes.
+ */
+static bool full(const struct conn *c)
+{
+	return prompt_asking(&c->prompt) && !packet_room(&c->p);
+}
+
+/* Send and take bytes: 0 once some came, or -EAGAIN. */
+static int move_keyed(struct conn *c)
+{
+	int err;
+
+	err = write_out(c);
+	if (err)
+		return err;
+
+	return full(c) ? -EAGAIN : read_in(c);
+}
+
+/* Wait for the server until the deadline, and for the person. */
+static int wait_keyed(struct conn *c)
+{
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX + 1];
+	bool asking = prompt_asking(&c->prompt);
+	const uint8_t *data;
+	int wait = -1, err;
+	size_t len;
+
+	/* The time the person takes is not the server's. */
+	if (c->deadline && !asking) {
+		uint64_t now = now_ms();
+
+		if (now >= c->deadline)
+			return -ETIMEDOUT;
+
+		wait = c->deadline - now;
+	}
+
+	fds[TRANSPORT_POLLFDS_MAX] = prompt_pollfd(&c->prompt);
+	packet_out(&c->p, &data, &len);
+	err = transport_poll(c->lost || full(c) ? NULL : c->t, len, fds, 1,
+			     wait);
+	if (err && !asking)
+		return err;
+
+	if (err)
+		c->lost = err;
+
+	return prompt_process(&c->prompt, &fds[TRANSPORT_POLLFDS_MAX]);
+}
+
+/*
+ * A server that goes while the person is asked about its host key does
+ * not end the question: the key has signed, so a yes adds it all the
+ * same, and the loss is told after.
+ */
 int conn_keyed(struct conn *c)
 {
-	const uint8_t *pl, *data;
-	size_t len, out_len;
-	int err = 0, wait;
+	int err;
 
 	for (;;) {
-		while (c->v.done &&
-		       (err = packet_next(&c->p, &pl, &len)) == 0) {
-			err = take(c, pl, len);
+		if (c->v.done) {
+			err = take_keyed(c);
 			if (err)
 				return err;
 
-			if (c->k.done)
+			if (c->k.done && !c->lost)
 				return write_out(c);
 		}
 
-		if (c->v.done && err != -EAGAIN)
-			return err;
+		if (c->lost && !prompt_asking(&c->prompt))
+			return c->lost;
 
-		err = write_out(c);
-		if (err)
-			return err;
-
-		err = read_in(c);
+		err = c->lost ? -EAGAIN : move_keyed(c);
 		if (!err)
 			continue;
 
-		if (err != -EAGAIN)
+		if (err != -EAGAIN && !prompt_asking(&c->prompt))
 			return err;
 
-		wait = -1;
+		if (err != -EAGAIN)
+			c->lost = err;
 
-		if (c->deadline) {
-			uint64_t now = now_ms();
-
-			if (now >= c->deadline)
-				return -ETIMEDOUT;
-
-			wait = c->deadline - now;
-		}
-
-		packet_out(&c->p, &data, &out_len);
-		err = transport_wait(c->t, out_len, NULL, 0, wait);
+		err = wait_keyed(c);
 		if (err)
 			return err;
 	}
@@ -687,19 +797,41 @@ int conn_alive(struct conn *c, int *timeout_ms)
 	return 0;
 }
 
+int conn_ask(struct conn *c, const struct prompt_question *q,
+	     prompt_done_fn done, void *arg)
+{
+	return prompt_ask(&c->prompt, q, done, arg);
+}
+
 int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,
 	      int timeout_ms)
 {
-	int err = write_out(c);
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX + TRANSPORT_WAIT_EXTRA_MAX + 1];
+	struct pollfd *own = fds + TRANSPORT_POLLFDS_MAX;
 	const uint8_t *data;
 	size_t len;
+	int err;
 
+	if (nextra > TRANSPORT_WAIT_EXTRA_MAX)
+		return -EINVAL;
+
+	err = write_out(c);
 	if (err)
 		return err;
 
-	packet_out(&c->p, &data, &len);
+	/* The question's first, then the caller's. */
+	own[0] = prompt_pollfd(&c->prompt);
 
-	return transport_wait(c->t, len, extra, nextra, timeout_ms);
+	for (size_t i = 0; i < nextra; i++)
+		own[1 + i] = extra[i];
+
+	packet_out(&c->p, &data, &len);
+	err = transport_poll(c->t, len, fds, 1 + nextra, timeout_ms);
+
+	for (size_t i = 0; i < nextra; i++)
+		extra[i].revents = own[1 + i].revents;
+
+	return err ? err : prompt_process(&c->prompt, &own[0]);
 }
 
 /* A local -EPERM, such as a firewall's, is no refusal. */
@@ -781,6 +913,8 @@ static uint32_t failure_code(const struct conn *c)
 
 void conn_close(struct conn *c)
 {
+	prompt_cancel(&c->prompt);
+
 	/* Goodbye if keyed; if the exchange failed, say so. */
 	if (c->t && !c->disconnected && c->k.done && !c->k.err)
 		say_goodbye(c, SSH_DISCONNECT_BY_APPLICATION);

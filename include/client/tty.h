@@ -10,6 +10,7 @@
  * session's: there is one session at a time.
  */
 
+#include <stdbool.h>
 #include <termios.h>
 
 /* stdin, stdout and stderr, in this order. */
@@ -27,13 +28,15 @@ void tty_enter_raw(int fd);
 
 /*
  * The mode of the terminal @fd as it was before raw mode, which is what
- * the server's pty starts with, as OpenSSH sends it: 0, or -errno.
+ * the server's pty starts with, as OpenSSH sends it, and before the
+ * mode of a question: 0, or -errno.
  */
 int tty_modes(int fd, struct termios *t);
 
 /*
- * Put back the terminal's mode and the descriptors' flags. A signal
- * handler calls this too.
+ * Put back the terminal's mode and the descriptors' flags; the mode only
+ * once no question is out, which has its own. A signal handler calls
+ * this too.
  */
 void tty_restore(void);
 
@@ -43,5 +46,25 @@ void tty_winch_clear(void);
 
 /* tty_restore(), the signals as they were, and the descriptor closed. */
 void tty_end(void);
+
+/*
+ * Get the terminal @fd ready for a question, which is out until
+ * tty_ask_end(): out of a session's raw mode, with its echo off unless
+ * @echo, and without what was typed before. The session's stdin is taken
+ * to be the same terminal, as OpenSSH takes it. -EBUSY if a question is
+ * out already: there is one terminal.
+ *
+ * The mode is put back however we end, also by a fatal signal, which is
+ * caught meanwhile. So are the signals that stop us: the terminal is as
+ * it was while we are stopped, and once we go on in the foreground it is
+ * ready again, without what was typed so far. tty_ask_stops() counts
+ * those times, for the question to be shown again.
+ */
+int tty_ask(int fd, bool echo);
+void tty_ask_end(void);
+unsigned int tty_ask_stops(void);
+
+/* Whether a question is out: the terminal is no one else's meanwhile. */
+bool tty_asking(void);
 
 #endif

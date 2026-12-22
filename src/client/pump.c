@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "client/pump.h"
+#include "client/tty.h"
 #include "util/log.h"
 
 /* The descriptors polled: in, out and err. */
@@ -45,9 +46,6 @@ static int flush(struct pump *p, int fd, bool sock, struct buf *b,
 	const char *name = b == &p->err ? p->o.err_name : p->o.out_name;
 	ssize_t n;
 
-	if (!b->len)
-		return 0;
-
 	/* A socket's reader gone must not raise SIGPIPE. */
 	if (sock)
 		n = send(fd, b->data, b->len, MSG_NOSIGNAL);
@@ -80,7 +78,13 @@ static bool is_open(const struct channel *ch)
 static bool wants_in(const struct pump *p)
 {
 	return p->o.in >= 0 && !p->in_eof && p->in.len < PUMP_IN_MAX &&
-	       is_open(p->ch);
+	       is_open(p->ch) && !(p->in_tty && tty_asking());
+}
+
+/* Whether @b has something to write, to a terminal if @tty. */
+static bool wants_out(const struct buf *b, bool tty)
+{
+	return b->len && !(tty && tty_asking());
 }
 
 /*
@@ -93,6 +97,10 @@ static int read_in(struct pump *p)
 	size_t room = PUMP_IN_MAX - p->in.len;
 	uint8_t data[PUMP_IN_MAX];
 	ssize_t n;
+
+	/* A question drops what poll() saw: it must be asked again. */
+	if (p->in_tty && tty_asking())
+		p->in_ready = false;
 
 	if (!p->in_ready || !wants_in(p))
 		return 0;
@@ -146,11 +154,11 @@ static int pump_work(struct loop *l, void *arg)
 
 	ch = p->ch;
 
-	if (p->o.out >= 0)
+	if (p->o.out >= 0 && wants_out(&p->out, p->out_tty))
 		err = flush(p, p->o.out, p->out_socket, &p->out,
 			    &p->out_gone);
 
-	if (!err && p->o.err >= 0)
+	if (!err && p->o.err >= 0 && wants_out(&p->err, p->err_tty))
 		err = flush(p, p->o.err, p->err_socket, &p->err,
 			    &p->err_gone);
 
@@ -211,10 +219,10 @@ static void pump_pollfds(struct loop *l, void *arg, struct pollfd *fds,
 	if (may_go_on(p) || (wants_in(p) && p->in_ready))
 		*timeout_ms = 0;
 
-	if (p->out.len)
+	if (wants_out(&p->out, p->out_tty))
 		fds[SLOT_OUT] = (struct pollfd){ p->o.out, POLLOUT, 0 };
 
-	if (p->err.len)
+	if (wants_out(&p->err, p->err_tty))
 		fds[SLOT_ERR] = (struct pollfd){ p->o.err, POLLOUT, 0 };
 }
 
@@ -249,6 +257,9 @@ int pump_init(struct pump *p, struct loop *l, struct channel *ch,
 	p->o = *o;
 	p->out_socket = is_socket(o->out);
 	p->err_socket = is_socket(o->err);
+	p->in_tty = isatty(o->in);
+	p->out_tty = isatty(o->out);
+	p->err_tty = isatty(o->err);
 	buf_init(&p->in, PUMP_IN_MAX);
 
 	/* Our window holds what has come and is not yet written. */

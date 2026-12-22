@@ -189,10 +189,18 @@ int kex_new_aead(struct crypto_aead **a, enum crypto_aead_alg alg, bool c2s,
  */
 typedef int (*kex_host_key_fn)(void *arg, const uint8_t *pub, size_t len);
 
+/*
+ * Its other answer: a person is being asked, and kex_host_key_verdict()
+ * says what came of it. Until then the exchange stands still, with our
+ * NEWKEYS not sent.
+ */
+#define KEX_HOST_KEY_ASKED	1
+
 enum kex_state {
 	KEX_IDLE,	/* none running */
 	KEX_INIT,	/* our KEXINIT is sent; the peer's may come */
 	KEX_HYBRID,	/* both are in: KEX_HYBRID_INIT, then the reply */
+	KEX_VERDICT,	/* the reply is in, and a person asked about its key */
 	KEX_NEWKEYS,	/* our NEWKEYS is sent */
 };
 
@@ -211,8 +219,8 @@ struct kex {
 	struct buf i_c, i_s;	/* both KEXINIT payloads */
 	struct crypto_kem *kem;
 	uint8_t c_init[CRYPTO_KEM_INIT_LEN];
-	/* The peer's keys, set at its NEWKEYS. */
-	struct crypto_aead *recv_aead;
+	/* The peer's keys, set at its NEWKEYS; ours, at our own. */
+	struct crypto_aead *recv_aead, *send_aead;
 	uint8_t session_id[KEX_HASH_LEN];
 	uint8_t host_pub[CRYPTO_SIG_PUB_LEN];
 	/*
@@ -258,6 +266,16 @@ int kex_start(struct kex *k);
  * handles may not come while the peer is in an exchange.
  */
 int kex_recv(struct kex *k, const uint8_t *payload, size_t len);
+
+/*
+ * Whether the host key's verdict is awaited. Take no message then: what
+ * the server has sent comes after our answer, and any message given to
+ * kex_recv() ends the exchange.
+ */
+bool kex_waiting(const struct kex *k);
+
+/* The verdict: 0 takes the host key, and an error refuses it. */
+int kex_host_key_verdict(struct kex *k, int err);
 
 /*
  * A later EXT_INFO, which kex_recv() passes on: the server's before

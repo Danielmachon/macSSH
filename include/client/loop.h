@@ -124,6 +124,12 @@ void loop_free(struct loop *l);
  */
 int loop_run(struct loop *l);
 
+/*
+ * One turn of it without the wait, for one who waits for the connection
+ * in another way: what has come is taken, and what may go is sent.
+ */
+int loop_turn(struct loop *l);
+
 /* Hold the loop, or let it go. */
 void loop_hold(struct loop *l);
 void loop_release(struct loop *l);

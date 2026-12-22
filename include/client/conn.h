@@ -15,6 +15,7 @@
 
 #include "client/config.h"
 #include "client/knownhosts.h"
+#include "client/prompt.h"
 #include "core/channel.h"
 #include "core/kex.h"
 #include "core/packet.h"
@@ -58,6 +59,11 @@ struct conn_opts {
 	const char *ssh_dir;
 	/* The terminal to ask on about a new host key; NULL for none. */
 	const char *tty;
+	/*
+	 * The transport to use, new and the connection's from now on, not
+	 * one to the host itself or its ProxyCommand; NULL for none.
+	 */
+	struct transport *transport;
 };
 
 struct conn {
@@ -80,6 +86,10 @@ struct conn {
 	uint32_t disconnect_code;
 	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
 	uint64_t deadline;		/* in ms, 0 for none */
+	/* The question out about this connection, if any. */
+	struct prompt prompt;
+	/* Why the server went while the host key was asked about, or 0. */
+	int lost;
 	/* ServerAliveInterval: when the next keepalive is due, in ms. */
 	uint64_t alive_at;
 	int alive_missed;
@@ -142,8 +152,17 @@ void conn_forget(struct conn *c, void *arg);
 int conn_alive(struct conn *c, int *timeout_ms);
 
 /*
+ * Ask @q on the terminal: @done gets the answer from within conn_wait()
+ * or loop_run(), which go on serving the connection until then. As
+ * prompt_ask(), with -ENXIO if there is no terminal.
+ */
+int conn_ask(struct conn *c, const struct prompt_question *q,
+	     prompt_done_fn done, void *arg);
+
+/*
  * Send what waits, then wait at most @timeout_ms, or for ever if -1,
- * for the server or one of the @nextra descriptors at @extra.
+ * for the server, the answer to a question, or one of the @nextra
+ * descriptors at @extra, at most TRANSPORT_WAIT_EXTRA_MAX.
  */
 int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,
 	      int timeout_ms);

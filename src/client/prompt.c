@@ -1,166 +1,268 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
-#include <termios.h>
 #include <unistd.h>
 
 #include "client/prompt.h"
+#include "client/tty.h"
 #include "util/log.h"
+#include "util/mem.h"
 
 /* Longer lines are cut, as in log messages. */
 #define PROMPT_LINE_MAX		1024
-/* The longest answer taken, as OpenSSH reads at most 1023 bytes. */
-#define PROMPT_ANSWER_MAX	1024
 /* Taken off both ends of an answer. */
 #define PROMPT_SPACE		" \t\r"
-#define PROMPT_QUESTION \
-	"Are you sure you want to continue connecting (yes/no/[fingerprint])? "
-#define PROMPT_AGAIN		"Please type 'yes', 'no' or the fingerprint: "
 
-static int write_all(int fd, const char *s, size_t len)
+void prompt_init(struct prompt *p, const char *tty)
 {
-	while (len) {
-		ssize_t n = write(fd, s, len);
+	memset(p, 0, sizeof(*p));
+	p->tty = tty;
+	p->fd = -1;
+}
 
-		if (n < 0 && errno == EINTR)
-			continue;
+bool prompt_asking(const struct prompt *p)
+{
+	return p->fd >= 0;
+}
 
-		if (n < 0)
-			return -errno;
+/* -errno, or 0 for what only means later. */
+static int io_error(void)
+{
+	return errno == EAGAIN || errno == EINTR ? 0 : -errno;
+}
 
-		s += n;
-		len -= n;
-	}
+/*
+ * The question is over: the terminal as it was. The line is ended if
+ * what was typed did not end it, being hidden or the end of input.
+ */
+static int leave(struct prompt *p, bool line_open)
+{
+	int err = 0;
+
+	if (line_open && write(p->fd, "\n", 1) < 0)
+		err = io_error();
+
+	tty_ask_end();
+	close(p->fd);
+	p->fd = -1;
+
+	return err;
+}
+
+/* Give the asker what came, or @err. */
+static int finish(struct prompt *p, int err)
+{
+	bool line_open = p->hidden || err == -ENODATA;
+	char answer[PROMPT_ANSWER_MAX];
+	size_t len = p->len;
+	int ret;
+
+	memcpy(answer, p->line, len);
+	answer[len] = '\0';
+	mem_wipe(p->line, sizeof(p->line));
+	p->len = 0;
+
+	/* A line that could not be ended is the terminal's error. */
+	ret = leave(p, line_open);
+	if (ret)
+		err = ret;
+
+	if (!err && !p->whole)
+		err = -EMSGSIZE;
+
+	/* The next question may be asked from here. */
+	ret = p->done(p->arg, err, err ? NULL : answer, err ? 0 : len);
+	mem_wipe(answer, sizeof(answer));
+
+	return ret;
+}
+
+/*
+ * Show what is left of the question. What was typed before is dropped
+ * each time, as it was typed at something else.
+ */
+static int show(struct prompt *p)
+{
+	ssize_t n;
+
+	if (tcflush(p->fd, TCIFLUSH))
+		return -errno;
+
+	n = write(p->fd, p->text + p->shown, p->text_len - p->shown);
+	if (n < 0)
+		return io_error();
+
+	p->shown += n;
 
 	return 0;
 }
 
-int prompt_say(int fd, const char *fmt, ...)
+/* Nothing of the question is shown, nor of the answer read. */
+static void start_over(struct prompt *p)
 {
-	/* Each byte of text but its NUL shown, then a newline and a NUL. */
-	char text[PROMPT_LINE_MAX], line[LOG_ESC_LEN * PROMPT_LINE_MAX];
+	p->stops = tty_ask_stops();
+	p->shown = 0;
+	mem_wipe(p->line, sizeof(p->line));
+	p->len = 0;
+	p->whole = true;
+}
+
+int prompt_ask(struct prompt *p, const struct prompt_question *q,
+	       prompt_done_fn done, void *arg)
+{
+	size_t len = strlen(q->text);
+	int err;
+
+	if (prompt_asking(p))
+		return -EBUSY;
+
+	if (len >= sizeof(p->text))
+		return -EMSGSIZE;
+
+	if (!p->tty)
+		return -ENXIO;
+
+	p->fd = open(p->tty, O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
+	if (p->fd < 0)
+		return -ENXIO;
+
+	err = tty_ask(p->fd, q->echo);
+	if (err) {
+		close(p->fd);
+		p->fd = -1;
+		return err;
+	}
+
+	memcpy(p->text, q->text, len + 1);
+	p->text_len = len;
+	p->hidden = !q->echo;
+	p->done = done;
+	p->arg = arg;
+	start_over(p);
+	err = show(p);
+	if (err)
+		leave(p, false);
+
+	return err;
+}
+
+/* We were stopped since: the question is to be shown again. */
+static bool was_stopped(const struct prompt *p)
+{
+	return p->stops != tty_ask_stops();
+}
+
+struct pollfd prompt_pollfd(const struct prompt *p)
+{
+	bool show_it = p->shown < p->text_len || was_stopped(p);
+
+	return (struct pollfd){
+		.fd = p->fd,
+		.events = show_it ? POLLOUT : POLLIN,
+	};
+}
+
+int prompt_process(struct prompt *p, const struct pollfd *pfd)
+{
+	char data[PROMPT_ANSWER_MAX];
+	ssize_t n;
+	int err;
+
+	if (!prompt_asking(p))
+		return 0;
+
+	if (was_stopped(p))
+		start_over(p);
+
+	if (!pfd->revents)
+		return 0;
+
+	if (p->shown < p->text_len) {
+		err = show(p);
+		return err ? finish(p, err) : 0;
+	}
+
+	n = read(p->fd, data, sizeof(data));
+	if (n < 0) {
+		err = io_error();
+		return err ? finish(p, err) : 0;
+	}
+
+	if (!n)
+		return finish(p, -ENODATA);
+
+	for (ssize_t i = 0; i < n; i++) {
+		if (data[i] == '\n') {
+			mem_wipe(data, sizeof(data));
+			return finish(p, 0);
+		}
+
+		if (!data[i] || p->len + 1 == sizeof(p->line))
+			p->whole = false;
+		else
+			p->line[p->len++] = data[i];
+	}
+
+	mem_wipe(data, sizeof(data));
+
+	return 0;
+}
+
+void prompt_cancel(struct prompt *p)
+{
+	/* The asker is going: what it says to this changes nothing. */
+	if (prompt_asking(p))
+		(void)finish(p, -ECANCELED);
+}
+
+int prompt_line(char *text, size_t size, const char *fmt, ...)
+{
+	/* Each byte of the line but its NUL escaped, then a newline. */
+	char line[PROMPT_LINE_MAX], shown[LOG_ESC_LEN * PROMPT_LINE_MAX];
+	size_t at = strlen(text), n;
 	va_list ap;
-	size_t n;
 	int len;
 
 	va_start(ap, fmt);
-	len = vsnprintf(text, sizeof(text), fmt, ap);
+	len = vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
 
 	if (len < 0)
 		return -EINVAL;
 
-	n = log_escape(line, text);
-	line[n++] = '\n';
+	n = log_escape(shown, line);
+	shown[n++] = '\n';
 
-	return write_all(fd, line, n);
-}
+	if (n >= size - at)
+		return -ENOSPC;
 
-/*
- * Read one line, without its newline: 0 or -ENODATA at the end of
- * input. @whole is false if the line is too long or holds a NUL, and so
- * cannot be an answer.
- */
-static int read_line(int fd, char *line, size_t size, bool *whole)
-{
-	size_t n = 0;
-	char c;
-
-	*whole = true;
-
-	for (;;) {
-		ssize_t got = read(fd, &c, 1);
-
-		if (got < 0 && errno == EINTR)
-			continue;
-
-		if (got < 0)
-			return -errno;
-
-		if (!got)
-			return -ENODATA;
-
-		if (c == '\n')
-			break;
-
-		if (!c || n + 1 == size)
-			*whole = false;
-		else
-			line[n++] = c;
-	}
-
-	line[n] = '\0';
+	memcpy(text + at, shown, n);
+	text[at + n] = '\0';
 
 	return 0;
 }
 
-/*
- * Drop what was typed before the question, as OpenSSH does: a line
- * typed ahead must not answer what was not yet shown. Not a terminal
- * is no error.
- */
-static int drop_typed(int fd)
+enum prompt_verdict prompt_host_key(const char *answer, const char *fp)
 {
-	if (tcflush(fd, TCIFLUSH) && errno != ENOTTY)
-		return -errno;
+	size_t len;
 
-	return 0;
-}
+	answer += strspn(answer, PROMPT_SPACE);
+	len = strlen(answer);
 
-static char *trim(char *s)
-{
-	size_t n;
+	while (len && strchr(PROMPT_SPACE, answer[len - 1]))
+		len--;
 
-	s += strspn(s, PROMPT_SPACE);
-	n = strlen(s);
-	while (n && strchr(PROMPT_SPACE, s[n - 1]))
-		n--;
+	if ((len == strlen("yes") && !strncasecmp(answer, "yes", len)) ||
+	    (len == strlen(fp) && !strncmp(answer, fp, len)))
+		return PROMPT_YES;
 
-	s[n] = '\0';
+	if (!len || (len == strlen("no") && !strncasecmp(answer, "no", len)))
+		return PROMPT_NO;
 
-	return s;
-}
-
-int prompt_host_key(int fd, const char *fp)
-{
-	const char *question = PROMPT_QUESTION;
-	char line[PROMPT_ANSWER_MAX];
-
-	for (;;) {
-		int err = drop_typed(fd);
-		bool whole;
-		char *a;
-
-		if (!err)
-			err = write_all(fd, question, strlen(question));
-
-		if (!err)
-			err = read_line(fd, line, sizeof(line), &whole);
-
-		/* End the line the question left open. */
-		if (err == -ENODATA) {
-			err = write_all(fd, "\n", 1);
-			return err ? err : PROMPT_NO;
-		}
-
-		if (err)
-			return err;
-
-		question = PROMPT_AGAIN;
-
-		if (!whole)
-			continue;
-
-		a = trim(line);
-		if (!strcasecmp(a, "yes") || !strcmp(a, fp))
-			return PROMPT_YES;
-
-		if (!*a || !strcasecmp(a, "no"))
-			return PROMPT_NO;
-	}
+	return PROMPT_AGAIN;
 }
