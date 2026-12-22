@@ -20,7 +20,7 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 - Ciphers aes256-gcm@openssh.com and chacha20-poly1305@openssh.com
 - Strict key exchange, required, against the Terrapin attack
 - Rekeying, started by either side
-- Cryptography from OpenSSL 3.5, self-tested at every start
+- Cryptography from OpenSSL 3.5, self-tested before it connects
 
 ### Host keys
 

@@ -84,10 +84,10 @@ TCP, descriptor and command transports; MPTCP and QUIC may follow.
   under `tests/ext/`.
 - A misbehaving test server in `tests/peer/` that sends wrong, early
   or malformed messages.
-- Self-tests built into macssh: at every start it checks the OpenSSL
+- Self-tests built into macssh: before it connects it checks the OpenSSL
   version, runs known-answer tests for each algorithm, checks that
   forged packets and signatures are refused, runs pairwise tests with
-  fresh keys and checks randomness, and refuses to start if one fails.
+  fresh keys and checks randomness, and stops if one fails.
   They take about 2.5 ms. `macssh --selftest` runs them and prints
   each result with its time.
 
