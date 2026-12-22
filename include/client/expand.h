@@ -37,8 +37,7 @@ struct tokens {
 };
 
 /* The local tokens, and those known from the command line. */
-int tokens_init(struct tokens *t, const char *host, const char *home,
-		const char *login);
+int tokens_init(struct tokens *t, const struct config *c);
 
 /*
  * Replace *@s by its expansion, or fail naming @what: the @allowed

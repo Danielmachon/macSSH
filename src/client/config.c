@@ -306,7 +306,7 @@ static const char *const global_files[] = {
 
 /* Where a line comes from, for messages. */
 struct where {
-	const char *file;
+	const char *file;	/* NULL for an option */
 	unsigned long line;
 };
 
@@ -314,7 +314,6 @@ struct where {
 struct line {
 	const struct where *w;
 	const char *raw;	/* the line as it was, for commands */
-	const char *host;	/* the host it is read for; NULL for -o */
 	bool *active;		/* whether the line applies; Host sets it */
 	char **arg;
 	int argc;
@@ -823,7 +822,7 @@ static int special(struct config *c, const struct keyword *k,
 				 &c->user_known_hosts : &c->global_known_hosts,
 				 arg, argc, *l->active);
 	case S_HOST:
-		if (!l->host)
+		if (!l->w->file)
 			return fail(c, w, "Host is not an option");
 
 		if (!argc)
@@ -832,7 +831,7 @@ static int special(struct config *c, const struct keyword *k,
 		if (!empty_free(arg, argc))
 			return fail(c, w, "Host: an empty pattern");
 
-		*l->active = host_matches(arg, argc, l->host);
+		*l->active = host_matches(arg, argc, c->host);
 		return 0;
 	case S_IDENTITY_AGENT:
 		err = one_arg(c, w, k->name, argc);
@@ -889,7 +888,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		/* One from -o is checked as the command line's is. */
 		if (!err && *l->active && !c->user)
-			c->user_from_option = !l->host;
+			c->user_from_option = !l->w->file;
 
 		if (!err && *l->active)
 			err = set_string(&c->user, arg[0]);
@@ -913,13 +912,13 @@ static void say_ignored(const struct where *w, const char *keyword)
 
 /*
  * One line, which may be changed. *@active says whether the lines apply
- * to the host, and a Host line changes it; @host is NULL for -o.
+ * to the host, and a Host line changes it.
  */
 static int take_line(struct config *c, const struct where *w, char *s,
-		     const char *host, bool *active)
+		     bool *active)
 {
-	struct line l = { .w = w, .host = host, .active = active };
 	char *argv[CONFIG_ARGS_MAX + 1], *kw, *raw = strdup(s);
+	struct line l = { .w = w, .active = active };
 	const struct keyword *k;
 	int argc, err;
 
@@ -980,6 +979,52 @@ out:
 	return err;
 }
 
+/*
+ * A host or user name from the command line, which a shell may see in
+ * ProxyCommand: none of its special characters, no blank, control or
+ * leading '-' (OpenSSH's ssh_valid_hostname() and ssh_valid_ruser(),
+ * CVE-2023-51385).
+ */
+static bool shell_safe(const char *s, const char *also)
+{
+	if (!s[0] || s[0] == '-' || strpbrk(s, "'`\"$\\;&<>|(){}") ||
+	    strpbrk(s, also))
+		return false;
+
+	for (; *s; s++) {
+		if ((unsigned char)*s <= ' ' || *s == ASCII_DEL)
+			return false;
+	}
+
+	return true;
+}
+
+int config_target(struct config *c, const char *host, const char *user,
+		  const char *home, const char *login)
+{
+	struct where w = { 0 };
+
+	if (!shell_safe(host, ","))
+		return fail(c, &w, "%s: not a host name macSSH takes", host);
+
+	if (user && !shell_safe(user, ""))
+		return fail(c, &w, "%s: not a user name macSSH takes", user);
+
+	c->host = host;
+	c->home = home;
+	c->login = login;
+	c->user_given = user;
+
+	if (user) {
+		free(c->user);
+		c->user = strdup(user);
+		if (!c->user)
+			return -ENOMEM;
+	}
+
+	return 0;
+}
+
 int config_option(struct config *c, const char *opt)
 {
 	struct where w = { 0 };
@@ -995,14 +1040,14 @@ int config_option(struct config *c, const char *opt)
 		return -ENOMEM;
 
 	trim(s);
-	err = take_line(c, &w, s, NULL, &active);
+	err = take_line(c, &w, s, &active);
 	free(s);
 
 	return err;
 }
 
 int config_parse(struct config *c, const char *text, size_t len,
-		 const char *file, const char *host)
+		 const char *file)
 {
 	struct where w = { .file = file };
 	char buf[CONFIG_LINE_MAX + 1];
@@ -1027,15 +1072,14 @@ int config_parse(struct config *c, const char *text, size_t len,
 		memcpy(buf, text + off, n);
 		buf[n] = '\0';
 		trim(buf);
-		err = take_line(c, &w, buf, host, &active);
+		err = take_line(c, &w, buf, &active);
 		off += n + 1;
 	}
 
 	return err;
 }
 
-int config_read(struct config *c, const char *path, const char *host,
-		bool required)
+int config_read(struct config *c, const char *path, bool required)
 {
 	struct where w = { .file = path };
 	struct stat st;
@@ -1089,7 +1133,7 @@ int config_read(struct config *c, const char *path, const char *host,
 	if (n < st.st_size)
 		err = fail(c, &w, "cannot read");
 	else
-		err = config_parse(c, text, n, path, host);
+		err = config_parse(c, text, n, path);
 
 	free(text);
 
@@ -1116,26 +1160,6 @@ static int default_files(struct config_files *f, const char *const *paths,
 	}
 
 	return 0;
-}
-
-/*
- * A host or user name from the command line, which a shell may see in
- * ProxyCommand: none of its special characters, no blank, control or
- * leading '-' (OpenSSH's ssh_valid_hostname() and ssh_valid_ruser(),
- * CVE-2023-51385).
- */
-static bool shell_safe(const char *s, const char *also)
-{
-	if (!s[0] || s[0] == '-' || strpbrk(s, "'`\"$\\;&<>|(){}") ||
-	    strpbrk(s, also))
-		return false;
-
-	for (; *s; s++) {
-		if ((unsigned char)*s <= ' ' || *s == ASCII_DEL)
-			return false;
-	}
-
-	return true;
 }
 
 /*
@@ -1210,29 +1234,15 @@ static int expand_user(struct config *c, struct tokens *t)
 	return 0;
 }
 
-int config_finish(struct config *c, const char *host, const char *user,
-		  const char *home, const char *login)
+int config_finish(struct config *c)
 {
 	struct where w = { 0 };
 	struct tokens t;
 	int err;
 
-	if (!shell_safe(host, ","))
-		return fail(c, &w, "%s: not a host name macSSH takes", host);
-
-	if (user && !shell_safe(user, ""))
-		return fail(c, &w, "%s: not a user name macSSH takes", user);
-
-	err = tokens_init(&t, host, home, login);
+	err = tokens_init(&t, c);
 	if (err)
 		return err;
-
-	if (user) {
-		free(c->user);
-		c->user = strdup(user);
-		if (!c->user)
-			return -ENOMEM;
-	}
 
 	if (!c->port)
 		c->port = CONFIG_DEFAULT_PORT;
@@ -1242,7 +1252,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 		err = expand(c, "HostName", &c->host_name, &t,
 			     TOKENS_HOST, false);
 	else
-		err = set_string(&c->host_name, host);
+		err = set_string(&c->host_name, c->host);
 
 	if (!err)
 		err = one_spelling(&c->host_name);
@@ -1251,11 +1261,11 @@ int config_finish(struct config *c, const char *host, const char *user,
 	t.value['h'] = c->host_name;
 	t.value['p'] = t.port;
 
-	if (!err && !user && c->user)
+	if (!err && !c->user_given && c->user)
 		err = expand_user(c, &t);
 
 	if (!err)
-		err = set_string(&c->user, login);
+		err = set_string(&c->user, c->login);
 
 	t.value['r'] = c->user;
 
@@ -1301,7 +1311,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 				  &c->user_known_hosts.path[i], &t);
 
 	for (size_t i = 0; !err && i < c->global_known_hosts.n; i++)
-		err = expand_home(c, &c->global_known_hosts.path[i], home);
+		err = expand_home(c, &c->global_known_hosts.path[i], c->home);
 
 	if (!err && !c->identities.n)
 		err = add_item(c, &w, &c->identities, "IdentityFile",
@@ -1445,9 +1455,9 @@ static void dump_keyword(FILE *f, const char *name, const struct config *c,
 	}
 }
 
-int config_dump(const struct config *c, const char *host, FILE *f)
+int config_dump(const struct config *c, FILE *f)
 {
-	fprintf(f, "host %s\n", host);
+	fprintf(f, "host %s\n", c->host);
 
 	for (size_t i = 0; i < ARRAY_SIZE(dump_order); i++) {
 		const struct keyword *k = find_keyword(dump_order[i]);

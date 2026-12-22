@@ -66,7 +66,7 @@ static void check_dumped(const struct config *c, const char *host)
 	assert(f);
 
 	/* A full buffer is a failed write. */
-	if (!config_dump(c, host, f))
+	if (!config_dump(c, f))
 		assert(!strncmp(out, "host ", n) &&
 		       !strncmp(out + n, host, strlen(host)));
 
@@ -78,7 +78,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	char *text, *first = NULL;
 	const char *host;
 	struct config c;
-	int err = 0;
+	int err;
 
 	if (!size)
 		return 0;
@@ -100,14 +100,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		first = strndup(text, n);
 		assert(first);
 		host = first;
-		err = config_option(&c, first);
 	}
 
-	if (!err)
-		err = config_parse(&c, text, size - 1, "fuzz", host);
+	err = config_target(&c, host, NULL, "/home/u", "u");
+
+	if (!err && first)
+		err = config_option(&c, first);
 
 	if (!err)
-		err = config_finish(&c, host, NULL, "/home/u", "u");
+		err = config_parse(&c, text, size - 1, "fuzz");
+
+	if (!err)
+		err = config_finish(&c);
 
 	if (err == -EINVAL)
 		assert(c.err[0]);

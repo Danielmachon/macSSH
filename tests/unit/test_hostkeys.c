@@ -58,7 +58,8 @@ static void setup(struct side *s, const char *opt)
 		CHECK_EQ(config_option(&s->cfg, opt), 0);
 
 	CHECK_EQ(config_option(&s->cfg, "UpdateHostKeys yes"), 0);
-	CHECK_EQ(config_finish(&s->cfg, HOST, NULL, dir, "u"), 0);
+	CHECK_EQ(config_target(&s->cfg, HOST, NULL, dir, "u"), 0);
+	CHECK_EQ(config_finish(&s->cfg), 0);
 	s->c.cfg = &s->cfg;
 	strcpy(s->c.name, HOST);
 	s->c.key = CONN_KEY_KNOWN;

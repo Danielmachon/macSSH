@@ -8,8 +8,7 @@
 
 #include "client/expand.h"
 
-int tokens_init(struct tokens *t, const char *host, const char *home,
-		const char *login)
+int tokens_init(struct tokens *t, const struct config *c)
 {
 	memset(t, 0, sizeof(*t));
 
@@ -19,19 +18,19 @@ int tokens_init(struct tokens *t, const char *host, const char *home,
 	memcpy(t->short_host, t->host, strcspn(t->host, "."));
 	snprintf(t->uid, sizeof(t->uid), "%lu", (unsigned long)getuid());
 
-	t->value['d'] = home;
+	t->value['d'] = c->home;
 	t->value['i'] = t->uid;
 	t->value['L'] = t->short_host;
 	t->value['l'] = t->host;
-	t->value['n'] = host;
-	t->value['u'] = login;
+	t->value['n'] = c->host;
+	t->value['u'] = c->login;
 
 	/* Until there are HostKeyAlias and ProxyJump. */
-	t->value['k'] = host;
+	t->value['k'] = c->host;
 	t->value['j'] = "";
 
 	/* HostName's own %h. */
-	t->value['h'] = host;
+	t->value['h'] = c->host;
 
 	return 0;
 }

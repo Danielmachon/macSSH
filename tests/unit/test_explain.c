@@ -59,7 +59,8 @@ static void setup(struct state *s, const struct lists *l)
 {
 	config_init(&s->cfg);
 	CHECK_EQ(config_option(&s->cfg, "GlobalKnownHostsFile none"), 0);
-	CHECK_EQ(config_finish(&s->cfg, "example.org", NULL, dir, "u"), 0);
+	CHECK_EQ(config_target(&s->cfg, "example.org", NULL, dir, "u"), 0);
+	CHECK_EQ(config_finish(&s->cfg), 0);
 
 	/* Only the test's file. */
 	for (size_t i = 0; i < s->cfg.user_known_hosts.n; i++)

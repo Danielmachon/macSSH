@@ -39,7 +39,10 @@
 static void parse(struct config *c, const char *text, const char *host,
 		  int want, const char *msg)
 {
-	int err = config_parse(c, text, strlen(text), "cfg", host);
+	int err;
+
+	CHECK_EQ(config_target(c, host, NULL, "/home/u", "u"), 0);
+	err = config_parse(c, text, strlen(text), "cfg");
 
 	if (err != want || (msg && !strstr(c->err, msg)))
 		fprintf(stderr, "%s: got %d, %s\n", text, err, c->err);
@@ -76,7 +79,9 @@ static void check_files(const struct config_files *f,
 
 static int finish(struct config *c, const char *host)
 {
-	return config_finish(c, host, NULL, "/home/u", "u");
+	int err = config_target(c, host, NULL, "/home/u", "u");
+
+	return err ? err : config_finish(c);
 }
 
 TEST(forms)
@@ -257,7 +262,7 @@ TEST(limits)
 
 	config_init(&c);
 	parse(&c, "Port 22\n\0", "h", 0, NULL);
-	CHECK_EQ(config_parse(&c, nul, sizeof(nul) - 1, "cfg", "h"), -EINVAL);
+	CHECK_EQ(config_parse(&c, nul, sizeof(nul) - 1, "cfg"), -EINVAL);
 	CHECK(strstr(c.err, "NUL"));
 	CHECK(!c.user);
 
@@ -345,14 +350,12 @@ TEST(names)
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad_hosts); i++) {
 		config_init(&c);
-		parse(&c, "ProxyCommand nc %h %p\n", bad_hosts[i], 0, NULL);
-		CHECK_EQ(config_finish(&c, bad_hosts[i], NULL, "/h", "u"),
+		CHECK_EQ(config_target(&c, bad_hosts[i], NULL, "/h", "u"),
 			 -EINVAL);
 		CHECK(strstr(c.err, "not a host name"));
-		CHECK(!c.host_name);
 		config_free(&c);
 		config_init(&c);
-		CHECK_EQ(config_finish(&c, "h", bad_hosts[i], "/h", "u"),
+		CHECK_EQ(config_target(&c, "h", bad_hosts[i], "/h", "u"),
 			 -EINVAL);
 		CHECK(strstr(c.err, "not a user name"));
 		config_free(&c);
@@ -360,7 +363,8 @@ TEST(names)
 
 	for (size_t i = 0; i < ARRAY_SIZE(good_hosts); i++) {
 		config_init(&c);
-		if (config_finish(&c, good_hosts[i], good_hosts[i], "/h", "u"))
+		if (config_target(&c, good_hosts[i], good_hosts[i], "/h",
+				  "u") || config_finish(&c))
 			fprintf(stderr, "%s: %s\n", good_hosts[i], c.err);
 
 		CHECK(!c.err[0]);
@@ -369,38 +373,40 @@ TEST(names)
 
 	/* A comma is no host name, as in OpenSSH, but may be in a user's. */
 	config_init(&c);
-	CHECK_EQ(config_finish(&c, "a,b", NULL, "/h", "u"), -EINVAL);
+	CHECK_EQ(config_target(&c, "a,b", NULL, "/h", "u"), -EINVAL);
 	config_free(&c);
 	config_init(&c);
-	CHECK_EQ(config_finish(&c, "h", "a,b", "/h", "u"), 0);
+	CHECK_EQ(config_target(&c, "h", "a,b", "/h", "u"), 0);
 	config_free(&c);
 
 	/* A User from -o is checked; one from a file, or a HostName, not. */
 	config_init(&c);
 	option(&c, "User '$(id)'", 0, NULL);
 	parse(&c, "User file\n", "h", 0, NULL);
-	CHECK_EQ(config_finish(&c, "h", NULL, "/h", "u"), -EINVAL);
+	CHECK_EQ(finish(&c, "h"), -EINVAL);
 	CHECK(strstr(c.err, "not a user name"));
 	config_free(&c);
 	config_init(&c);
 	parse(&c, "User $(odd)\n", "h", 0, NULL);
 	option(&c, "User x", 0, NULL);
-	CHECK_EQ(config_finish(&c, "h", NULL, "/h", "u"), 0);
+	CHECK_EQ(finish(&c, "h"), 0);
 	config_free(&c);
 	config_init(&c);
 	option(&c, "HostName a;id", 0, NULL);
-	CHECK_EQ(config_finish(&c, "h", NULL, "/h", "u"), 0);
+	CHECK_EQ(finish(&c, "h"), 0);
 	config_free(&c);
 
 	/* The command line's user is taken over User; a User is not checked. */
 	config_init(&c);
-	parse(&c, "User file\n", "h", 0, NULL);
-	CHECK_EQ(config_finish(&c, "h", "given", "/h", "u"), 0);
+	CHECK_EQ(config_target(&c, "h", "given", "/h", "u"), 0);
+	CHECK_EQ(config_parse(&c, "User file\n", strlen("User file\n"),
+			      "cfg"), 0);
+	CHECK_EQ(config_finish(&c), 0);
 	CHECK(!strcmp(c.user, "given"));
 	config_free(&c);
 	config_init(&c);
 	parse(&c, "User $(odd)\nProxyCommand x %r\n", "h", 0, NULL);
-	CHECK_EQ(config_finish(&c, "h", NULL, "/h", "u"), 0);
+	CHECK_EQ(finish(&c, "h"), 0);
 	CHECK(!strcmp(c.proxy_command, "x $(odd)"));
 	config_free(&c);
 }
@@ -978,8 +984,8 @@ TEST(tokens)
 
 	/* The user of the command line is no pattern. */
 	config_init(&c);
-	parse(&c, "User %r\n", "h", 0, NULL);
-	CHECK_EQ(config_finish(&c, "h", "a%u", "/home/u", "u"), 0);
+	CHECK_EQ(config_target(&c, "h", "a%u", "/home/u", "u"), 0);
+	CHECK_EQ(config_finish(&c), 0);
 	CHECK(!strcmp(c.user, "a%u"));
 	config_free(&c);
 
@@ -1153,7 +1159,7 @@ TEST(dump)
 	if (!f)
 		return;
 
-	CHECK_EQ(config_dump(&c, "h", f), 0);
+	CHECK_EQ(config_dump(&c, f), 0);
 	rewind(f);
 	n = fread(out, 1, sizeof(out) - 1, f);
 	out[n] = '\0';
@@ -1169,7 +1175,7 @@ TEST(dump)
 	CHECK(f);
 
 	if (f) {
-		CHECK_EQ(config_dump(&c, "h", f), -EIO);
+		CHECK_EQ(config_dump(&c, f), -EIO);
 		fclose(f);
 	}
 
@@ -1203,33 +1209,34 @@ TEST(read)
 	const char *f;
 
 	config_init(&c);
-	CHECK_EQ(config_read(&c, "/nonexistent/config", "h", false), 0);
-	CHECK_EQ(config_read(&c, "/dev/null", "h", true), 0);
-	CHECK_EQ(config_read(&c, "/nonexistent/config", "h", true), -EINVAL);
+	CHECK_EQ(config_target(&c, "h", NULL, "/home/u", "u"), 0);
+	CHECK_EQ(config_read(&c, "/nonexistent/config", false), 0);
+	CHECK_EQ(config_read(&c, "/dev/null", true), 0);
+	CHECK_EQ(config_read(&c, "/nonexistent/config", true), -EINVAL);
 	CHECK(strstr(c.err, "/nonexistent/config: cannot open"));
 
 	f = put("good", "Host h\nPort " XSTR(TEST_PORT) "\n", SHARED_MODE);
-	CHECK_EQ(config_read(&c, f, "h", true), 0);
+	CHECK_EQ(config_read(&c, f, true), 0);
 	CHECK_EQ(c.port, TEST_PORT);
 	f = put("bad", "Port 22\nBogus\n", OWN_MODE);
-	CHECK_EQ(config_read(&c, f, "h", true), -EINVAL);
+	CHECK_EQ(config_read(&c, f, true), -EINVAL);
 	CHECK(strstr(c.err, "/bad:2: unknown keyword Bogus"));
 
 	f = put("group", "Port 22\n", GROUP_WRITE);
-	CHECK_EQ(config_read(&c, f, "h", true), -EINVAL);
+	CHECK_EQ(config_read(&c, f, true), -EINVAL);
 	CHECK(strstr(c.err, "bad owner or permissions"));
 	f = put("world", "Port 22\n", WORLD_WRITE);
-	CHECK_EQ(config_read(&c, f, "h", true), -EINVAL);
+	CHECK_EQ(config_read(&c, f, true), -EINVAL);
 	CHECK(strstr(c.err, "bad owner or permissions"));
 	CHECK_EQ(chmod(dir, DIR_MODE), 0);
-	CHECK_EQ(config_read(&c, dir, "h", true), -EINVAL);
+	CHECK_EQ(config_read(&c, dir, true), -EINVAL);
 	CHECK(strstr(c.err, "bad owner or permissions"));
 	f = put("empty", "", OWN_MODE);
-	CHECK_EQ(config_read(&c, f, "h", true), 0);
+	CHECK_EQ(config_read(&c, f, true), 0);
 	f = put("unreadable", "", 0);
 
 	if (geteuid())
-		CHECK_EQ(config_read(&c, f, "h", false), -EINVAL);
+		CHECK_EQ(config_read(&c, f, false), -EINVAL);
 
 	config_free(&c);
 }
