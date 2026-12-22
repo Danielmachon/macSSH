@@ -74,11 +74,7 @@ bool hostspec_safe(const char *s, const char *also)
 	return true;
 }
 
-/*
- * Undo a URI's escapes in @s, in place: false for a bad one or a NUL.
- * A + is one, as in RFC 3986; OpenSSH takes it for a blank.
- */
-static bool unescape(char *s)
+bool hostspec_unescape(char *s)
 {
 	char *out = s;
 
@@ -187,7 +183,7 @@ static int parse(struct hostspec *h, char *s, bool uri, const char **why)
 	if (uri && user) {
 		user[strcspn(user, PARAM_MARK)] = '\0';
 
-		if (!unescape(user)) {
+		if (!hostspec_unescape(user)) {
 			*why = "not a user name macSSH takes";
 			return -EINVAL;
 		}

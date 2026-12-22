@@ -442,8 +442,8 @@ static int set_opt(struct config *cfg, const struct opt *o)
 
 	/* As OpenSSH: after it, a ProxyCommand would be passed over. */
 	if (o->jump && (cfg->proxy_set || cfg->jump_none)) {
-		log_err("-J after another way to the host, a ProxyCommand or "
-			"ProxyJump: only one can lead there");
+		log_err("-J after another way to the host, a ProxyCommand, "
+			"ProxyJump or ProxyURL: only one can lead there");
 		return -EINVAL;
 	}
 
@@ -461,8 +461,11 @@ static int set_opt(struct config *cfg, const struct opt *o)
 		text = line;
 
 	err = config_option(cfg, text);
-	if (err)
-		log_err("-o %s: %s", text, config_strerror(cfg, err));
+	if (err) {
+		text += strspn(text, " \t");
+		log_err("-o %.*s: %s", config_keyword_len(text), text,
+			config_strerror(cfg, err));
+	}
 
 	return err;
 }

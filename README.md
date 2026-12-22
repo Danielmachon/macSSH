@@ -77,7 +77,8 @@ macSSH 0.1 is the first release. Its supported features are below.
 ### Connections and configuration
 
 - TCP to each address of a host in turn, IPv4 and IPv6, with
-  ConnectTimeout; or a ProxyCommand.
+  ConnectTimeout; or a ProxyCommand; or a SOCKS 4, SOCKS 5 or HTTP
+  proxy (ProxyURL).
 - Jump hosts, with `-J` or ProxyJump: each connection runs inside the
   one before and is checked and protected on its own (see Use).
 - A configuration file in `ssh_config` syntax, with Host blocks; see
@@ -158,7 +159,7 @@ says on stderr what protected it, in one line (`-q` hides it).
 
 The configuration is `~/.config/macssh/config` (or `-F file`), in
 `ssh_config` syntax, with Host blocks. It takes HostName, Port, User,
-ProxyCommand, ProxyJump, ConnectTimeout, UserKnownHostsFile,
+ProxyCommand, ProxyJump, ProxyURL, ConnectTimeout, UserKnownHostsFile,
 GlobalKnownHostsFile, StrictHostKeyChecking (ask, yes, accept-new),
 HashKnownHosts, UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent,
 SendEnv, RequestTTY, ServerAliveInterval and ServerAliveCountMax.

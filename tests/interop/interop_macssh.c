@@ -1575,6 +1575,83 @@ static void stop_jumps(struct jumps *j)
 		stop_serving(j->pid[i]);
 }
 
+/* OpenSSH's ssh -D: a proxy for SOCKS 4, 4A and 5 at @port. */
+static pid_t start_socks(unsigned int *port)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET };
+	char cmd[8 * PATH_SIZE], log[PATH_SIZE];
+	bool up = false;
+	pid_t pid;
+
+	/* A port that was free a moment ago. */
+	stop_serving(serve_tcp(port, "false"));
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	a.sin_port = htons(*port);
+	snprintf(cmd, sizeof(cmd), "exec %s/" OPENSSH "/ssh -F none -N -D "
+		 "127.0.0.1:%u -o '%s' -o '%s' -o StrictHostKeyChecking=no "
+		 "-o UserKnownHostsFile=/dev/null socks 2>%s/socks.err", dir,
+		 *port, proxy("socks", NULL, log), identity, run_dir);
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+
+	if (!pid) {
+		execl("/bin/sh", "sh", "-c", cmd, NULL);
+		_exit(EXIT_FAILURE);
+	}
+
+	for (int i = 0; !up && i < 500; i++) {
+		int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+		up = !connect(fd, (struct sockaddr *)&a, sizeof(a));
+		close(fd);
+
+		if (!up)
+			usleep(20000);
+	}
+
+	CHECK(up);
+
+	return pid;
+}
+
+/*
+ * An HTTP proxy that connects to an sshd for a CONNECT to @to, keeps
+ * the request's lines in @log, and has another answer for others.
+ */
+static pid_t start_connect(unsigned int *port, const char *to, char *log)
+{
+	char path[PATH_SIZE], cmd[2 * PATH_SIZE], sshd_log[PATH_SIZE];
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/connect.sh", run_dir);
+	snprintf(log, PATH_SIZE, "%s/connect.log", run_dir);
+	f = fopen(path, "w");
+	CHECK(f);
+
+	if (!f)
+		exit(EXIT_FAILURE);
+
+	fprintf(f,
+		"cr=$(printf '\\r')\n"
+		"while read -r line; do\n"
+		"  line=${line%%\"$cr\"}\n"
+		"  [ \"$line\" ] || break\n"
+		"  echo \"$line\"\n"
+		"done >%s\n"
+		"if ! grep -q '^CONNECT %s HTTP/1.1$' %s; then\n"
+		"  printf 'HTTP/1.1 403 Not there\\r\\n\\r\\n'\n"
+		"  exit\n"
+		"fi\n"
+		"printf 'HTTP/1.1 200 OK\\r\\nVia: 1.1 sh\\r\\n\\r\\n'\n"
+		"exec %s\n", log, to, log,
+		proxy("connect", NULL, sshd_log) + strlen("ProxyCommand "));
+	fclose(f);
+	snprintf(cmd, sizeof(cmd), "exec sh %s", path);
+
+	return serve_tcp(port, cmd);
+}
+
 /* A server says it was logged in to, and let a session through or not. */
 static void check_jump_log(const char *path, bool session)
 {
@@ -1673,6 +1750,120 @@ TEST(jump)
 	CHECK_EQ(r.status, 1);
 	CHECK(!strstr(r.out, "through"));
 	stop_jumps(&j);
+}
+
+/* Through real SOCKS proxies, of each kind and with each address. */
+TEST(socks)
+{
+	char log[PATH_SIZE], url[128], port[32], path[2 * PATH_SIZE];
+	pid_t far_pid, socks_pid;
+	unsigned int far, socks;
+	static const struct {
+		const char *kind, *host, *target;
+	} cases[] = {
+		{ "socks4://", "127.0.0.1", "127.0.0.1" },
+		{ "socks4a://me@", "localhost", "localhost" },
+		{ "socks5://", "127.0.0.1", "127.0.0.1" },
+		{ "socks5h://me:secret@", "localhost", "localhost" },
+	};
+	struct result r;
+	FILE *f;
+
+	far_pid = serve_tcp(&far, proxy("socks-far", NULL, log) +
+			    strlen("ProxyCommand "));
+	socks_pid = start_socks(&socks);
+	snprintf(port, sizeof(port), "%u", far);
+	put_known("");
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		snprintf(url, sizeof(url), "ProxyURL %s127.0.0.1:%u",
+			 cases[i].kind, socks);
+		MACSSH(&r, "-o", identity, "-o", "StrictHostKeyChecking "
+		       "accept-new", "-o", url, "-p", port, cases[i].host,
+		       "echo through; exit 3");
+		CHECK_EQ(r.status, 3);
+		CHECK(!strcmp(r.out, "through\n"));
+
+		/* The host is checked under its own name, not the proxy's. */
+		snprintf(path, sizeof(path), "[%s]:%u: post-quantum: ",
+			 cases[i].host, far);
+		has(r.err, path);
+	}
+
+	/* The proxy was given the names, and the numbers as numbers. */
+	snprintf(path, sizeof(path), "%s/socks.log", run_dir);
+	CHECK_EQ(grep_count(path, "target 127.0.0.1 port "), 2);
+	CHECK_EQ(grep_count(path, "target localhost port "), 2);
+
+	/* Bulk both ways, and an end of input that arrives. */
+	snprintf(path, sizeof(path), "%s/upload", run_dir);
+	f = fopen(path, "w");
+	CHECK(f && !ftruncate(fileno(f), 3000000));
+
+	if (f)
+		fclose(f);
+
+	stdin_path = path;
+	MACSSH(&r, "-q", "-o", identity, "-o", url, "-p", port, "localhost",
+	       "cat | wc -c; head -c 50000 /dev/zero | tr '\\0' x");
+	stdin_path = NULL;
+	CHECK_EQ(r.status, 0);
+	CHECK(!strncmp(r.out, "3000000\nxxx", strlen("3000000\nxxx")));
+	CHECK_EQ(strlen(r.out), strlen("3000000\n") + 50000);
+
+	/* An sshd is no proxy, and a port with nothing there neither. */
+	snprintf(url, sizeof(url), "ProxyURL socks5://127.0.0.1:%u", far);
+	MACSSH(&r, "-o", identity, "-o", url, "h", "true");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "h: 127.0.0.1 port ");
+	has(r.err, " is not a proxy of that kind");
+	stop_serving(socks_pid);
+	snprintf(url, sizeof(url), "ProxyURL socks5://127.0.0.1:%u", socks);
+	MACSSH(&r, "-o", identity, "-o", url, "h", "true");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "h: proxy 127.0.0.1 port ");
+	has(r.err, ": Connection refused");
+	stop_serving(far_pid);
+}
+
+/* Through an HTTP proxy, alone and as the way to a jump host. */
+TEST(http_proxy)
+{
+	char log[PATH_SIZE], url[128], extra[512];
+	unsigned int port;
+	struct result r;
+	struct jumps j;
+	pid_t pid;
+
+	pid = start_connect(&port, "far.example:22", log);
+	put_known("");
+	snprintf(url, sizeof(url), "ProxyURL http://127.0.0.1:%u", port);
+	MACSSH(&r, "-o", identity, "-o", "StrictHostKeyChecking accept-new",
+	       "-o", url, "far.example", "echo through");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "through\n"));
+	has(r.err, "macssh: far.example: post-quantum: ");
+	CHECK_EQ(grep_count(log, "Host: far.example:22"), 1);
+	CHECK_EQ(grep_count(log, "Authorization"), 0);
+	MACSSH(&r, "-o", identity, "-o", url, "other.example", "true");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "other.example: the proxy did not connect us: 403 Not "
+	    "there\n");
+
+	/* The first jump host's own way is a proxy, with a login. */
+	snprintf(extra, sizeof(extra), "Host behind\n  HostName far.example\n"
+		 "  ProxyURL http://me:pass%%20word@127.0.0.1:%u\n", port);
+	start_jumps(&j, extra);
+	MACSSH(&r, "-F", j.cfg, "-J", "behind", "far", "echo through");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "through\n"));
+	CHECK_EQ(names(&r, &j, JUMP_FAR), 1);
+
+	/* printf me:pass\ word | base64 */
+	CHECK_EQ(grep_count(log, "Proxy-Authorization: Basic "
+			    "bWU6cGFzcyB3b3Jk"), 1);
+	stop_jumps(&j);
+	stop_serving(pid);
 }
 
 /* The ways a configuration names, and what each host takes from it. */
@@ -1914,6 +2105,8 @@ int main(int argc, char **argv)
 	RUN(jump_by_command);
 	RUN(jump);
 	RUN(jump_config);
+	RUN(socks);
+	RUN(http_proxy);
 	RUN(jump_host_keys);
 	RUN(probe);
 	RUN(login);

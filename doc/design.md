@@ -65,7 +65,11 @@ few. The one exception is name
 resolution, which happens once, when a TCP transport starts
 connecting; it then tries each address in turn. SSH encryption and
 host key checks stay on whatever the transport is. 0.1 has memory,
-TCP, descriptor and command transports; MPTCP and QUIC may follow.
+TCP, descriptor and command transports; MPTCP and QUIC may follow. The
+proxy transport (`transport/proxy.h`) wraps another, to a SOCKS or HTTP
+proxy, and is connecting until the proxy says that the host is there.
+It takes no byte more than the proxy's answer, so once it is open there
+is nothing between the two.
 
 One more transport is the client's (`client/tunnel.h`), as it drives a
 channel: a connection to a host that another connection's server can

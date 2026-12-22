@@ -173,8 +173,8 @@ static int tcp_connect(struct transport *t)
 	if (!tt->addrs) {
 		ret = getaddrinfo(tt->host, tt->port, &hints, &ai);
 		if (ret) {
-			snprintf(t->desc, sizeof(t->desc), "%s port %s: %s",
-				 tt->host, tt->port, gai_strerror(ret));
+			snprintf(t->why, sizeof(t->why), "%s",
+				 gai_strerror(ret));
 			return gai_errno(ret);
 		}
 

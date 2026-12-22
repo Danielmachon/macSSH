@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -847,7 +848,8 @@ TEST(tcp_transport)
 	/* An unknown service is found out without asking the network. */
 	CHECK_EQ(tcp_try("127.0.0.1", "no-such-service-x", 0, &t),
 		 -EHOSTUNREACH);
-	CHECK(strstr(transport_desc(t), "no-such-service-x: "));
+	CHECK(!strcmp(transport_desc(t), "127.0.0.1 port no-such-service-x"));
+	CHECK(!strcmp(transport_why(t), gai_strerror(EAI_SERVICE)));
 	transport_close(t);
 
 	/* Small writes, such as keystrokes, go out at once. */
