@@ -243,11 +243,13 @@ void conn_explain(const struct conn *c, int err)
 		return;
 	}
 
-	switch (err) {
-	case -ETIMEDOUT:
+	if (c->late && err == -ETIMEDOUT) {
 		log_err("%s: no answer within %d s (ConnectTimeout)", c->name,
 			c->cfg->connect_timeout);
-		break;
+		return;
+	}
+
+	switch (err) {
 	case -EPROTONOSUPPORT:
 		log_err("%s does not speak SSH 2.0", c->name);
 		break;

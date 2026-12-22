@@ -458,7 +458,7 @@ static int take(struct conn *c, const uint8_t *pl, size_t len)
 	return err == KEX_PASS ? -EPROTO : err;
 }
 
-int conn_keyed(struct conn *c)
+static int run_keyed(struct conn *c)
 {
 	const uint8_t *pl, *data;
 	size_t len, out_len;
@@ -505,6 +505,19 @@ int conn_keyed(struct conn *c)
 		if (err)
 			return err;
 	}
+}
+
+int conn_keyed(struct conn *c)
+{
+	int err;
+
+	err = run_keyed(c);
+
+	/* The transport's timeout is ConnectTimeout too; the kernel's not. */
+	if (err == -ETIMEDOUT && c->deadline && now_ms() >= c->deadline)
+		c->late = true;
+
+	return err;
 }
 
 int conn_take(struct conn *c, const uint8_t **pl, size_t *len)

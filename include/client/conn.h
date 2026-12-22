@@ -70,6 +70,7 @@ struct conn {
 	uint32_t disconnect_code;
 	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
 	uint64_t deadline;		/* in ms, 0 for none */
+	bool late;			/* ConnectTimeout ran out */
 	/* ServerAliveInterval: when the next keepalive is due, in ms. */
 	uint64_t alive_at;
 	int alive_missed;
@@ -92,7 +93,8 @@ int conn_open(struct conn *c, const struct config *cfg,
 /*
  * Run until the first key exchange is done. Errors are those of the
  * layers, -ECONNRESET if the server closed or disconnected, and
- * -ETIMEDOUT after ConnectTimeout.
+ * -ETIMEDOUT after ConnectTimeout, with late set, or when the system
+ * gives up.
  */
 int conn_keyed(struct conn *c);
 
