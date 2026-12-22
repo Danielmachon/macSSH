@@ -297,7 +297,7 @@ TEST(jump)
 	static const struct {
 		const char *args[8], *says;
 	} bad[] = {
-		{ { "-J", "a", "-J", "b", "h" }, "-J is given twice" },
+		{ { "-J", "a", "-J", "b", "h" }, "jump hosts are given twice" },
 		{ { "-J", "a:0", "h" }, "ProxyJump: a:0: not a port" },
 		{ { "-J", "", "h" }, "ProxyJump needs an argument" },
 		{ { "-o", "ProxyCommand nc", "-J", "a", "h" },
@@ -325,6 +325,54 @@ TEST(jump)
 		CHECK_EQ(r.status, 255);
 		has(r.err, bad[i].says);
 		CHECK(!r.out[0]);
+	}
+}
+
+/*
+ * Jump hosts in the destination, as dbclient takes them. Ways that go
+ * through the destination show what each part was taken for: only the
+ * same name, port and user is refused as a circle.
+ */
+TEST(hops)
+{
+	static const char *const circles[][8] = {
+		{ "h,h" },
+		{ "h^22,h" },
+		{ "u@h^2,u@h^2" },
+		{ "u@h/2,u@h^2" },
+		{ "a,u@h,b,u@h" },
+
+		/* -p and -l are the destination's, and count first. */
+		{ "-p", "2", "-l", "u", "u@h^2,h" },
+		{ "-p", "2", "-l", "u", "u@h^2,v@h^3" },
+		{ "u@h^2,u@h^2", "-p", "3", "-l", "v" },
+		{ "-J", "h:2", "h^2" },
+
+		/* scp and rsync have split it at the last @. */
+		{ "-l", "u@h,u", "h" },
+		{ "-l", "a,u@h^2,u", "h^2" },
+	};
+	static const struct {
+		const char *args[8], *says;
+	} bad[] = {
+		{ { "-J", "x", "a,h" }, "jump hosts are given twice" },
+		{ { "a,h", "-J", "x" }, "jump hosts are given twice" },
+		{ { "a,h^0" }, "a,h^0: not a port" },
+		{ { "-l", "u@a^0,v", "h" }, "u@a^0,v@h: not a port" },
+		{ { ",h" }, ",h: not a host name" },
+	};
+	struct result r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(circles); i++) {
+		run(&r, circles[i]);
+		CHECK_EQ(r.status, 255);
+		has(r.err, "jump host h: the way there goes through itself");
+	}
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		run(&r, bad[i].args);
+		CHECK_EQ(r.status, 255);
+		has(r.err, bad[i].says);
 	}
 }
 
@@ -734,6 +782,7 @@ int main(int argc, char **argv)
 	RUN(stdio_forward);
 	RUN(jump);
 	RUN(jump_plans);
+	RUN(hops);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(utf8);

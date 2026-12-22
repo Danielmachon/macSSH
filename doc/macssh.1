@@ -90,6 +90,27 @@ as it does to OpenSSH.
 macssh has no
 .B \-G
 for git to tell it apart by.
+.PP
+Jump hosts can be named with the host, as for Dropbear's
+.BR dbclient (1):
+.RI [ user @] jump\fR[ ^ port\fR] , \fR[ user @] host\fR[ ^ port\fR].
+This is the same as
+.B \-J
+with
+.B \-p
+and
+.BR \-l ,
+whose values count first.
+As
+.B scp
+and
+.B rsync
+give all before the last @ with
+.BR \-l ,
+a user name there with both a comma and an @ is taken for jump hosts
+too.
+A user name with a comma alone needs
+.BR \-l .
 .SH OPTIONS
 .TP
 .BI \-F " file"

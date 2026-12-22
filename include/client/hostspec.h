@@ -33,6 +33,14 @@ int hostspec_from_last(struct hostspec *h, const char *list, size_t n,
 		       const char **why);
 
 /*
+ * Read a host as Dropbear's dbclient takes it, with the jump hosts to it
+ * before it: user@h1,user@h2^port, a port also after a /. *@jumps is
+ * what ProxyJump would say for them, to free, or NULL for none.
+ */
+int hostspec_hops(struct hostspec *h, const char *s, char **jumps,
+		  const char **why);
+
+/*
  * A port, as OpenSSH's a2port(): a number up to 65535 or the name of a
  * TCP service, else -1.
  */

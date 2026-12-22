@@ -162,11 +162,72 @@ TEST(from_last)
 	CHECK_EQ(hostspec_from_last(&h, "a,,b", 1, &why), -EINVAL);
 }
 
+/* A destination as Dropbear's dbclient takes it. */
+TEST(hops)
+{
+	static const struct {
+		const char *s, *jumps, *user, *host;
+		unsigned int port;
+	} taken[] = {
+		{ "h", NULL, NULL, "h", 0 },
+		{ "u@h^22", NULL, "u", "h", 22 },
+		{ "u@h/22", NULL, "u", "h", 22 },
+		{ "h^ssh", NULL, NULL, "h", 22 },
+		{ "a,h", "a", NULL, "h", 0 },
+		{ "u@a^1,b,v@c/2,w@h^3", "u@a:1,b,v@c:2", "w", "h", 3 },
+		{ "::1,h", "[::1]", NULL, "h", 0 },
+		{ "u%h@fe80::1%lo^1,::2^3", "u%%h@[fe80::1%%lo]:1", NULL,
+		  "::2", 3 },
+		{ "u@v@h", NULL, "u@v", "h", 0 },
+	};
+	static const struct {
+		const char *s, *why;
+	} refused[] = {
+		{ "", "not a host name macSSH takes" },
+		{ ",h", "not a host name macSSH takes" },
+		{ "a,", "not a host name macSSH takes" },
+		{ "a,,h", "not a host name macSSH takes" },
+		{ "a, h", "not a host name macSSH takes" },
+		{ "a#b,h", "not a host name macSSH takes" },
+		{ "a,^22", "not a host name macSSH takes" },
+		{ "@a,h", "not a user name macSSH takes" },
+		{ "$x@a,h", "not a user name macSSH takes" },
+		{ "a^0,h", "not a port" },
+		{ "a,h^65536", "not a port" },
+		{ "a^22^23,h", "not a port" },
+	};
+	struct hostspec h;
+	char *jumps;
+
+	for (size_t i = 0; i < ARRAY_SIZE(taken); i++) {
+		const char *why = "", *user = taken[i].user;
+		const char *want = taken[i].jumps;
+
+		CHECK_EQ(hostspec_hops(&h, taken[i].s, &jumps, &why), 0);
+		CHECK(want ? jumps && !strcmp(jumps, want) : !jumps);
+		CHECK(user ? h.user && !strcmp(h.user, user) : !h.user);
+		CHECK(h.host && !strcmp(h.host, taken[i].host));
+		CHECK_EQ(h.port, taken[i].port);
+		free(jumps);
+		hostspec_free(&h);
+	}
+
+	for (size_t i = 0; i < ARRAY_SIZE(refused); i++) {
+		const char *why = "";
+
+		CHECK_EQ(hostspec_hops(&h, refused[i].s, &jumps, &why),
+			 -EINVAL);
+		CHECK(!strcmp(why, refused[i].why));
+		CHECK(!jumps && !h.host && !h.user);
+	}
+}
+
 int main(void)
 {
 	RUN(taken);
 	RUN(refused);
 	RUN(from_last);
+	RUN(hops);
 
 	return test_result();
 }
