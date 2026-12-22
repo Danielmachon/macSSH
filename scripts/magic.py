@@ -40,7 +40,9 @@ def scan(src):
             if seen_func and re.match(r'#\s*define\b', t) and depth == 0:
                 out.append((no, 'define after the first function'))
             continue
-        if depth == 0 and re.match(r'enum\b', t) and seen_func:
+        # A definition, not a function that returns an enum.
+        if depth == 0 and re.match(r'enum(\s+\w+)?\s*(\{|$)', t) and \
+           seen_func:
             out.append((no, 'enum after the first function'))
         opens = line.count('{')
         closes = line.count('}')
