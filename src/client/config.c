@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "client/config.h"
+#include "client/canonical.h"
 #include "client/expand.h"
 #include "client/match_line.h"
 #include "core/kex.h"
@@ -55,12 +56,14 @@ enum type {
 /* The keywords with a case of their own. */
 enum special {
 	S_NONE,
+	S_CANONICAL_DOMAINS,
 	S_GLOBAL_KNOWN_HOSTS,
 	S_HOST,
 	S_IDENTITY_AGENT,
 	S_IDENTITY_FILE,
 	S_INCLUDE,
 	S_MATCH,
+	S_PERMITTED_CNAMES,
 	S_PORT,
 	S_PROXY_COMMAND,
 	S_REFUSE_CONNECTION,
@@ -89,6 +92,16 @@ static const struct choices flags = {
 		{ "false", 0 },
 		{ "yes", 1 },
 		{ "no", 0 },
+	},
+};
+
+static const struct choices canonicals = {
+	"yes, no or always", NULL, {
+		{ "true", CONFIG_CANONICAL_YES },
+		{ "false", CONFIG_CANONICAL_NO },
+		{ "yes", CONFIG_CANONICAL_YES },
+		{ "no", CONFIG_CANONICAL_NO },
+		{ "always", CONFIG_CANONICAL_ALWAYS },
 	},
 };
 
@@ -207,6 +220,13 @@ struct keyword {
  */
 static const struct keyword keywords[] = {
 	FLAG("BatchMode", batch_mode, 0),
+	SPECIAL("CanonicalDomains", S_CANONICAL_DOMAINS),
+	FLAG("CanonicalizeFallbackLocal", canonicalize_fallback_local, 1),
+	CHOICE("CanonicalizeHostname", canonicalize_hostname, canonicals,
+	       CONFIG_CANONICAL_NO),
+	NUMBER("CanonicalizeMaxDots", canonicalize_max_dots, 0,
+	       CONFIG_TIMEOUT_MAX, CONFIG_MAX_DOTS_DEFAULT),
+	SPECIAL("CanonicalizePermittedCNAMEs", S_PERMITTED_CNAMES),
 	FIXED("CASignatureAlgorithms", NULL),
 	FIXED("Ciphers", KEX_AES256_GCM "," KEX_CHACHA20),
 	FLAG("ClearAllForwardings", clear_forwardings, 0),
@@ -461,12 +481,15 @@ void config_free(struct config *c)
 		*s = NULL;
 	}
 
+	free(c->lookup_name);
 	free(c->user);
 	free(c->proxy_command);
 	free_files(&c->user_known_hosts);
 	free_files(&c->global_known_hosts);
 	free_list(&c->identities);
 	free_list(&c->send_env);
+	free_list(&c->canonical_domains);
+	free_list(&c->permitted_cnames);
 	free(c->identity_agent);
 	config_init(c);
 }
@@ -974,6 +997,63 @@ static int include(struct config *c, const struct line *l)
 	return err;
 }
 
+/* A domain's name, in lower case and without a dot at its end. */
+static bool domain_word(char *word)
+{
+	size_t n = strlen(word);
+
+	for (char *p = word; *p; p++)
+		*p = match_lower(*p);
+
+	if (!canonical_valid_domain(word))
+		return false;
+
+	if (word[n - 1] == '.')
+		word[n - 1] = '\0';
+
+	return true;
+}
+
+/* "sources:targets" in lower case, or * for *:*. */
+static bool cname_word(char *word)
+{
+	char *targets = strchr(word, ':');
+
+	for (char *p = word; *p; p++)
+		*p = match_lower(*p);
+
+	return !strcmp(word, "*") || (targets && targets[1]);
+}
+
+/* The words of the first line that applies, if each is @valid, or none. */
+static int first_words(struct config *c, const struct line *l,
+		       struct config_list *list, const char *name,
+		       bool (*valid)(char *word))
+{
+	bool first = !list->n;
+	int err = 0;
+
+	if (!l->argc)
+		return fail(c, l->w, "%s needs a value", name);
+
+	for (int i = 0; !err && i < l->argc; i++) {
+		const char *word = l->arg[i];
+
+		if (!strcasecmp(word, "none") && l->argc == 1)
+			word = "none";
+		else if (!strcasecmp(word, "none") || !valid(l->arg[i]))
+			return fail(c, l->w, "%s: %s is not taken here", name,
+				    word);
+		else if (!strcmp(word, "*"))
+			word = "*:*";
+
+		if (*l->active && first)
+			err = add_item(c, l->w, list, name, word);
+	}
+
+	return err;
+}
+
 /* A keyword with a case of its own. */
 static int special(struct config *c, const struct keyword *k,
 		   const struct line *l)
@@ -981,9 +1061,13 @@ static int special(struct config *c, const struct keyword *k,
 	int argc = l->argc, err = 0, v;
 	const struct where *w = l->w;
 	char **arg = l->arg;
+	const char *host;
 	bool holds;
 
 	switch (k->kind) {
+	case S_CANONICAL_DOMAINS:
+		return first_words(c, l, &c->canonical_domains, k->name,
+				   domain_word);
 	case S_GLOBAL_KNOWN_HOSTS:
 	case S_USER_KNOWN_HOSTS:
 		if (!argc)
@@ -1002,7 +1086,8 @@ static int special(struct config *c, const struct keyword *k,
 		if (!empty_free(arg, argc))
 			return fail(c, w, "Host: an empty pattern");
 
-		*l->active = !w->dead && host_matches(arg, argc, c->host);
+		host = c->second ? c->host_name : c->host;
+		*l->active = !w->dead && host_matches(arg, argc, host);
 		return 0;
 	case S_IDENTITY_AGENT:
 		err = one_arg(c, w, k->name, argc);
@@ -1031,6 +1116,9 @@ static int special(struct config *c, const struct keyword *k,
 		*l->active = !w->dead && !err && holds;
 
 		return err == -EINVAL ? fail_there(c, w) : err;
+	case S_PERMITTED_CNAMES:
+		return first_words(c, l, &c->permitted_cnames, k->name,
+				   cname_word);
 	case S_PORT:
 		err = one_arg(c, w, k->name, argc);
 		if (!err)
@@ -1422,6 +1510,43 @@ static int one_spelling(char **name)
 	return 0;
 }
 
+/* The host to connect to, by HostName or as it was given. */
+static int fix_host(struct config *c)
+{
+	struct tokens t;
+	int err;
+
+	/* Only a HostName given is expanded: a host may hold a %. */
+	if (c->host_name) {
+		err = tokens_init(&t, c);
+		if (!err)
+			err = expand(c, "HostName", &c->host_name, &t,
+				     TOKENS_HOST, false);
+	} else {
+		err = set_string(&c->host_name, c->host);
+	}
+
+	return err ? err : one_spelling(&c->host_name);
+}
+
+int config_again(struct config *c, bool *again)
+{
+	int err;
+
+	*again = c->second_wanted ||
+		 c->canonicalize_hostname > CONFIG_CANONICAL_NO;
+	if (!*again)
+		return 0;
+
+	err = fix_host(c);
+	if (!err)
+		err = canonical_name(c, &c->host_name);
+
+	c->second = true;
+
+	return err;
+}
+
 /* The User of the configuration, checked if expanded or from -o. */
 static int expand_user(struct config *c, struct tokens *t)
 {
@@ -1453,15 +1578,8 @@ int config_finish(struct config *c)
 	if (!c->port)
 		c->port = CONFIG_DEFAULT_PORT;
 
-	/* Only a HostName given is expanded: a host may hold a %. */
-	if (c->host_name)
-		err = expand(c, "HostName", &c->host_name, &t,
-			     TOKENS_HOST, false);
-	else
-		err = set_string(&c->host_name, c->host);
-
-	if (!err)
-		err = one_spelling(&c->host_name);
+	if (!c->second)
+		err = fix_host(c);
 
 	snprintf(t.port, sizeof(t.port), "%u", c->port);
 	t.value['h'] = c->host_name;
@@ -1587,10 +1705,24 @@ static void dump_list(FILE *f, const char *name, const struct config_list *l)
 		fprintf(f, "%s %s\n", name, l->item[i]);
 }
 
+/* The words of one line, or none. */
+static void dump_words(FILE *f, const char *name, const struct config_list *l)
+{
+	fputs(name, f);
+
+	for (size_t i = 0; i < l->n; i++)
+		fprintf(f, " %s", l->item[i]);
+
+	fputs(l->n ? "\n" : " none\n", f);
+}
+
 static void dump_special(FILE *f, const char *name, const struct config *c,
 			 const struct keyword *k)
 {
 	switch (k->kind) {
+	case S_CANONICAL_DOMAINS:
+		dump_words(f, name, &c->canonical_domains);
+		break;
 	case S_GLOBAL_KNOWN_HOSTS:
 		dump_files(f, name, &c->global_known_hosts);
 		break;
@@ -1616,6 +1748,9 @@ static void dump_special(FILE *f, const char *name, const struct config *c,
 		break;
 	case S_USER_KNOWN_HOSTS:
 		dump_files(f, name, &c->user_known_hosts);
+		break;
+	case S_PERMITTED_CNAMES:
+		dump_words(f, name, &c->permitted_cnames);
 		break;
 	case S_HOST:
 	case S_INCLUDE:

@@ -1106,6 +1106,8 @@ TEST(dump)
 		"hostname real\n"
 		"port 2222\n"
 		"batchmode no\n"
+		"canonicalizefallbacklocal yes\n"
+		"canonicalizehostname false\n"
 		"compression no\n"
 		"controlmaster false\n"
 		"clearallforwardings no\n"
@@ -1116,6 +1118,7 @@ TEST(dump)
 		"requesttty false\n"
 		"stricthostkeychecking true\n"
 		"updatehostkeys false\n"
+		"canonicalizemaxdots 1\n"
 		"serveralivecountmax 5\n"
 		"serveraliveinterval 30\n"
 		"ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com\n"
@@ -1127,12 +1130,14 @@ TEST(dump)
 		"pubkeyacceptedalgorithms ssh-mldsa44-ed25519\n"
 		"identityfile /k/a\n"
 		"identityfile /home/u/b\n"
+		"canonicaldomains none\n"
 		"globalknownhostsfile none\n"
 		"userknownhostsfile /kh/1 /kh/2\n"
 		"sendenv LANG\n"
 		"sendenv LC_*\n"
 		"forwardagent no\n"
 		"connecttimeout 10\n"
+		"canonicalizepermittedcnames none\n"
 		"proxycommand nc real 2222\n";
 	struct config c;
 	char out[2048];

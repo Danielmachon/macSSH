@@ -5,18 +5,21 @@
  * the input, which is also given as an -o option first.
  *
  * An Include of a name with SELF in it reads the input again; no other
- * finds a file. A Match exec runs nothing.
+ * finds a file. A Match exec runs nothing. Some names are in the DNS,
+ * which is not asked; the input is read again if it wants to be.
  *
  * Nothing may crash or leak; a mistake must say where it is; what is
  * filled in must be complete and within its limits, and -G prints it
  * starting with the host.
  */
 
-#define _GNU_SOURCE	/* memfd_create() */
+#define _GNU_SOURCE	/* memfd_create(), RTLD_NEXT */
 
 #include <assert.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <glob.h>
+#include <netdb.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -80,6 +83,31 @@ int posix_spawn(pid_t *pid, const char *path,
 	return err;
 }
 
+/* The same: a name with an x is there, as an alias of what follows it. */
+int getaddrinfo(const char *name, const char *service,
+		const struct addrinfo *hints, struct addrinfo **res)
+{
+	struct addrinfo numeric = { .ai_flags = AI_NUMERICHOST };
+	typeof(getaddrinfo) *next;
+	const char *alias;
+	int err;
+
+	next = (typeof(next))dlsym(RTLD_NEXT, "getaddrinfo");
+
+	if (hints->ai_flags & AI_NUMERICHOST)
+		return next(name, service, hints, res);
+
+	alias = strchr(name, 'x');
+	if (!alias)
+		return EAI_NONAME;
+
+	err = next("192.0.2.1", NULL, &numeric, res);
+	if (!err)
+		(*res)->ai_canonname = strdup(alias + 1);
+
+	return err;
+}
+
 /* Should ours not be the one called, there is no shell to run it. */
 int LLVMFuzzerInitialize(int *argc, char ***argv)
 {
@@ -109,6 +137,8 @@ static void check_filled(const struct config *c)
 
 	assert(c->identities.n >= 1 && c->identities.n <= CONFIG_LIST_MAX);
 	assert(c->send_env.n <= CONFIG_LIST_MAX);
+	assert(c->canonical_domains.n <= CONFIG_LIST_MAX);
+	assert(c->permitted_cnames.n <= CONFIG_LIST_MAX);
 	assert(c->identity_agent_set);
 	assert(c->request_tty >= CONFIG_TTY_AUTO &&
 	       c->request_tty <= CONFIG_TTY_FORCE);
@@ -140,6 +170,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	char *text, *first = NULL;
 	const char *host;
 	struct config c;
+	bool again;
 	int err;
 
 	if (!size)
@@ -172,6 +203,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		err = config_option(&c, first);
 
 	if (!err)
+		err = config_parse(&c, text, size - 1, "fuzz");
+
+	if (!err)
+		err = config_again(&c, &again);
+
+	if (!err && again)
 		err = config_parse(&c, text, size - 1, "fuzz");
 
 	if (!err)

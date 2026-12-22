@@ -43,6 +43,7 @@
 /* IdentityAgent's value for the agent $SSH_AUTH_SOCK names. */
 #define CONFIG_AGENT_FROM_ENV	"SSH_AUTH_SOCK"
 #define CONFIG_ALIVE_COUNT_DEFAULT	3
+#define CONFIG_MAX_DOTS_DEFAULT	1
 /* A number, a yes or no, or a choice that no line has given yet. */
 #define CONFIG_UNSET		(-1)
 
@@ -62,6 +63,13 @@ enum config_log {
 	CONFIG_LOG_DEBUG1,
 	CONFIG_LOG_DEBUG2,
 	CONFIG_LOG_DEBUG3,
+};
+
+/* CanonicalizeHostname. */
+enum config_canonical {
+	CONFIG_CANONICAL_NO,
+	CONFIG_CANONICAL_YES,		/* but not for a ProxyCommand */
+	CONFIG_CANONICAL_ALWAYS,
 };
 
 /* RequestTTY. */
@@ -91,7 +99,14 @@ struct config {
 	bool user_given;
 	/* The command line's command, for Match; NULL for none. Not copied. */
 	const char *command;
+	/* HostName, which from the second reading on is the host itself. */
 	char *host_name;
+	/*
+	 * What canonical_name() found it by, to connect to: with its last
+	 * dot it is no other host's in a search list. NULL for host_name.
+	 */
+	char *lookup_name;
+	bool second, second_wanted;	/* is read again, or is to be */
 	char *tag;			/* for Match tagged */
 	unsigned int port;		/* 0 until set */
 	char *user;
@@ -116,6 +131,11 @@ struct config {
 	char *ignore_unknown;		/* IgnoreUnknown's patterns */
 	char *remote_command;		/* NULL for none */
 	int batch_mode;			/* never ask anything */
+	int canonicalize_hostname;	/* an enum config_canonical */
+	int canonicalize_max_dots, canonicalize_fallback_local;
+	struct config_list canonical_domains;
+	/* CanonicalizePermittedCNAMEs: "sources:targets", or none. */
+	struct config_list permitted_cnames;
 	/*
 	 * What tools such as scp turn off, which macSSH does not do yet:
 	 * 0, as the only value taken but for ClearAllForwardings.
@@ -169,6 +189,14 @@ int config_parse(struct config *c, const char *text, size_t len,
  * directory of @path if their names are relative.
  */
 int config_read(struct config *c, const char *path, bool required);
+
+/*
+ * Once all files are read: *@again if they must be read a second time,
+ * for CanonicalizeHostname or a Match final. The host then has its name
+ * for good, which Host and Match lines now see; the first value of each
+ * keyword still counts. This may ask the DNS.
+ */
+int config_again(struct config *c, bool *again);
 
 /*
  * Fill in what was not set: HostName is the host given, Port 22, User
