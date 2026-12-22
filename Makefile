@@ -201,11 +201,12 @@ cross:
 	$(Q)tests/ext/dropbear.sh $(EXT)
 	$(Q)tests/ext/cross.sh $(EXT) $(TRIPLET)
 
-# Kernel-only rules (strscpy is the kernel's), wire bytes written as
-# split strings in tests, and OpenSSL's own CamelCase names.
+# Kernel-only rules (strscpy is the kernel's; C wants a signal handler's
+# flag volatile), wire bytes written as split strings in tests, and
+# OpenSSL's own CamelCase names.
 CHECKPATCH_IGNORE := FILE_PATH_CHANGES SPDX_LICENSE_TAG PREFER_KERNEL_TYPES \
 		     MISSING_SIGN_OFF PREFER_DEFINED_ATTRIBUTE_MACRO STRING_FRAGMENTS \
-		     SPLIT_STRING MISSING_SPACE CAMELCASE STRCPY
+		     SPLIT_STRING MISSING_SPACE CAMELCASE STRCPY VOLATILE
 comma := ,
 empty :=
 space := $(empty) $(empty)
