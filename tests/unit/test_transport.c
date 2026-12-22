@@ -1070,6 +1070,35 @@ TEST(command_transport)
 	unlink(path);
 }
 
+/* Whom it is connected to: an address for TCP alone. */
+TEST(peer)
+{
+	const struct fixture_ops *const without[] = {
+		&memory_fixture, &socketpair_fixture, &pipes_fixture,
+		&command_fixture,
+	};
+	struct sockaddr_storage sa = { 0 };
+	const struct sockaddr_in *sin;
+	struct fixture f;
+	socklen_t len;
+
+	sin = (const struct sockaddr_in *)&sa;
+
+	CHECK_EQ(fixture_setup(&f, &tcp_fixture, NO_CLOSE, 4096), 0);
+	CHECK_EQ(transport_peer(f.t, &sa, &len), 0);
+	CHECK_EQ(len, sizeof(*sin));
+	CHECK_EQ(sin->sin_family, AF_INET);
+	CHECK_EQ(ntohl(sin->sin_addr.s_addr), INADDR_LOOPBACK);
+	CHECK_EQ(ntohs(sin->sin_port), atoi(listen_port));
+	fixture_teardown(&f);
+
+	for (size_t i = 0; i < ARRAY_SIZE(without); i++) {
+		CHECK_EQ(fixture_setup(&f, without[i], NO_CLOSE, 4096), 0);
+		CHECK_EQ(transport_peer(f.t, &sa, &len), -ENOTSUP);
+		fixture_teardown(&f);
+	}
+}
+
 TEST(suite)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(fixtures); i++) {
@@ -1097,6 +1126,7 @@ int main(void)
 	RUN(tcp_transport);
 	RUN(tcp_fallback);
 	RUN(command_transport);
+	RUN(peer);
 	RUN(suite);
 
 	return test_result();

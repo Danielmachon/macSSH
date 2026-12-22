@@ -77,6 +77,7 @@ static void check_filled(const struct config *c)
 	       c->strict == CONFIG_STRICT_YES ||
 	       c->strict == CONFIG_STRICT_ACCEPT_NEW);
 	assert(c->hash_known_hosts == 0 || c->hash_known_hosts == 1);
+	assert(c->check_host_ip == 0 || c->check_host_ip == 1);
 	assert(c->update_host_keys == 0 || c->update_host_keys == 1);
 	assert(c->log_level >= 0);
 	assert(c->user_known_hosts.n <= CONFIG_FILES_MAX);

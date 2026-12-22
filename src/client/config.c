@@ -207,6 +207,7 @@ struct keyword {
 static const struct keyword keywords[] = {
 	FLAG("BatchMode", batch_mode, 0),
 	FIXED("CASignatureAlgorithms", NULL),
+	FLAG("CheckHostIP", check_host_ip, 0),
 	FIXED("Ciphers", KEX_AES256_GCM "," KEX_CHACHA20),
 	FLAG("ClearAllForwardings", clear_forwardings, 0),
 	CHOICE("Compression", compression, compressions, 0),

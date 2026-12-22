@@ -4,6 +4,7 @@
 #include <poll.h>
 
 #include "transport/transport.h"
+#include "util/mem.h"
 
 /* The most extra descriptors transport_wait() takes. */
 #define WAIT_EXTRA_MAX	8
@@ -30,6 +31,23 @@ enum transport_state transport_state(const struct transport *t)
 const char *transport_desc(const struct transport *t)
 {
 	return t->desc;
+}
+
+int transport_peer(struct transport *t, struct sockaddr_storage *sa,
+		   socklen_t *len)
+{
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
+
+	/* The first is the one read from, and a socket has no other. */
+	if (transport_pollfds(t, false, fds, ARRAY_SIZE(fds)) < 1)
+		return -ENOTSUP;
+
+	*len = sizeof(*sa);
+	if (getpeername(fds[0].fd, (struct sockaddr *)sa, len))
+		return errno == ENOTSOCK ? -ENOTSUP : -errno;
+
+	return sa->ss_family == AF_INET || sa->ss_family == AF_INET6 ?
+	       0 : -ENOTSUP;
 }
 
 /* Reads and writes need an open transport; while connecting, wait. */

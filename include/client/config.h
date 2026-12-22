@@ -101,6 +101,7 @@ struct config {
 	struct config_files user_known_hosts, global_known_hosts;
 	int strict;			/* an enum config_strict */
 	int hash_known_hosts;
+	int check_host_ip;		/* its address in known_hosts, too */
 	int log_level;			/* an enum config_log */
 	struct config_list identities;	/* IdentityFile */
 	struct config_list send_env;	/* SendEnv patterns */

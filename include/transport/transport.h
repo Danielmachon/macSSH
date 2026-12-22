@@ -18,6 +18,7 @@
 #include <poll.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <sys/socket.h>
 #include <sys/types.h>
 
 /* The most descriptors one transport asks to poll. */
@@ -62,6 +63,13 @@ int transport_connect(struct transport *t);
 
 enum transport_state transport_state(const struct transport *t);
 const char *transport_desc(const struct transport *t);
+
+/*
+ * The IP address an open transport is connected to: -ENOTSUP for one
+ * that has none, such as a command.
+ */
+int transport_peer(struct transport *t, struct sockaddr_storage *sa,
+		   socklen_t *len);
 
 /* Up to @len bytes; 0 at end of stream, -EAGAIN if none are ready. */
 ssize_t transport_read(struct transport *t, void *buf, size_t len);

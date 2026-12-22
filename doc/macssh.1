@@ -248,6 +248,24 @@ name and port: for hosts reached through a tunnel, or for several
 servers behind one name.
 It may have the form [host]:port, too.
 .TP
+.BR CheckHostIP " yes | no"
+Look the server's address up in known_hosts as well, to notice when the
+host's name leads to another server.
+If the address is known with another key, macssh asks, or refuses the
+server unless
+.B StrictHostKeyChecking
+is
+.BR ask .
+One that is not known gets a line of its own, but for
+.BR "StrictHostKeyChecking yes" ;
+.B UpdateHostKeys
+then leaves the host's lines as they are, so that a server that replaces
+its key is refused.
+Not for a
+.BR ProxyCommand ,
+a loopback address or a host that is looked up by its address anyway.
+Default no.
+.TP
 .BR HashKnownHosts " yes | no"
 Hash the host names it adds to known_hosts. Default no.
 .TP

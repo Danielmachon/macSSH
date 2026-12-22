@@ -1115,6 +1115,7 @@ TEST(dump)
 		"hostname real\n"
 		"port 2222\n"
 		"batchmode no\n"
+		"checkhostip no\n"
 		"compression no\n"
 		"controlmaster false\n"
 		"clearallforwardings no\n"
