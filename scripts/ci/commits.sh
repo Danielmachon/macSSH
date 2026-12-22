@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Check the commits of BASE..HEAD as a review does: no trailers, short
-# subjects, checkpatch with nothing to say, the style scripts on what the
-# range changes, and make check passing at every commit.
+# subjects, a test with any change to the code, checkpatch with nothing to
+# say, the style scripts on what the range changes, and make check passing
+# at every commit.
 #
 # usage: commits.sh BASE HEAD CHECKPATCH
 
@@ -12,7 +13,9 @@ set -u
 # The longest subject taken, about 70 as a rule.
 SUBJECT_MAX=75
 
-base=$1
+# From where the branch left macssh-next, not from where macssh-next is
+# now: what it got since is not the branch's.
+base=$(git merge-base "$1" "$2") || exit 1
 head=$2
 checkpatch=$3
 fail=0
@@ -32,6 +35,15 @@ git log --no-merges --format=%s "$base..$head" |
 	awk -v max="$SUBJECT_MAX" 'length($0) > max {
 		print "subject over " max " characters: " $0; bad = 1 }
 		END { exit bad }' || fail=1
+
+echo "== tests"
+# A feature comes with a test that proves it works: code without one is
+# not taken. Whether the test proves enough is the review's to judge.
+if ! git diff --quiet "$base" "$head" -- src include &&
+   git diff --quiet --diff-filter=AMR "$base" "$head" -- tests; then
+	echo "the range changes src/ or include/ and no test under tests/"
+	fail=1
+fi
 
 echo "== checkpatch"
 make -s checkpatch CHECKPATCH="$checkpatch" \
