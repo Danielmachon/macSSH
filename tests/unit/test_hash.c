@@ -184,12 +184,35 @@ TEST(hmac_sha1)
 	}
 }
 
+/* The examples of FIPS 180: before crypto_init() as after it. */
+static void sha1(void)
+{
+	static const struct {
+		const char *text, *hash;
+	} sums[] = {
+		{ "", "da39a3ee5e6b4b0d3255bfef95601890afd80709" },
+		{ "abc", "a9993e364706816aba3e25717850c26c9cd0d89d" },
+		{ "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+		  "84983e441c3bd26ebaae4aa1f95129e5e54670f1" },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(sums); i++) {
+		uint8_t want[CRYPTO_SHA1_LEN], got[CRYPTO_SHA1_LEN];
+		const char *text = sums[i].text;
+
+		test_hex(sums[i].hash, want, sizeof(want));
+		CHECK_EQ(crypto_sha1(text, strlen(text), got), 0);
+		CHECK_MEM(got, want, sizeof(want));
+	}
+}
+
 int main(void)
 {
 	uint8_t mac[CRYPTO_HMAC_SHA1_LEN];
 
-	/* Nothing works before crypto_init(). */
+	/* Nothing else works before crypto_init(). */
 	CHECK_EQ(crypto_hmac_sha1("k", 1, "m", 1, mac), -EINVAL);
+	sha1();
 
 	if (crypto_init()) {
 		fprintf(stderr, "crypto_init failed\n");
@@ -200,6 +223,7 @@ int main(void)
 	RUN(empty_message);
 	RUN(misuse);
 	RUN(hmac_sha1);
+	sha1();
 	crypto_exit();
 
 	return test_result();

@@ -229,6 +229,24 @@ TEST(host_block)
 		"hostname ::FFFF:1.2.3.4");
 }
 
+/* Each token as ssh has it; %d, which tests set by HOME, but ssh not. */
+TEST(tokens)
+{
+	static const char text[] =
+		"Host a\n"
+		"  HostName %h.Example.org\n"
+		"  User %u-%k-%n\n"
+		"  Port 2222\n"
+		"  RemoteCommand %C %h %i %j %k %L %l %n %p %r %u %% ${HOME}\n"
+		"  UserKnownHostsFile /kh/%C /%l/%u ${HOME}/${PATH}\n"
+		COMMON;
+
+	compare(text, (const char *const[]){ "a", NULL },
+		"hostname a.example.org");
+	compare(text, (const char *const[]){ "b@a", NULL }, "user b");
+	compare(text, (const char *const[]){ "-p23", "a", NULL }, "port 23");
+}
+
 TEST(command_line)
 {
 	static const char text[] =
@@ -324,6 +342,7 @@ int main(int argc, char **argv)
 	mkdir(cfg, 0700);
 	snprintf(cfg, sizeof(cfg), "%s/run/config.cfg", argv[1]);
 	RUN(host_block);
+	RUN(tokens);
 	RUN(command_line);
 	RUN(values);
 

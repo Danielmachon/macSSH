@@ -44,6 +44,8 @@ static char fp[HOSTKEY_FP_SIZE];
 static const char *xdg_env;
 /* LC_ALL for the run, if any. */
 static const char *locale_env;
+/* A whole variable, for one test. */
+static const char *extra_env;
 /* Run without HOME, or with this one; with stdout on /dev/full. */
 static bool no_home, full_stdout;
 static const char *home_env;
@@ -68,7 +70,7 @@ static void run(struct result *res, const char *const *args)
 {
 	char home[PATH_SIZE], xdg_var[2 * PATH_SIZE], locale_var[PATH_SIZE];
 	FILE *out = tmpfile(), *err = tmpfile();
-	char *argv[ARGS_MAX], *envp[5];
+	char *argv[ARGS_MAX], *envp[6];
 	int n = 0, e = 0, status;
 	pid_t pid;
 
@@ -101,6 +103,9 @@ static void run(struct result *res, const char *const *args)
 			 locale_env);
 		envp[e++] = locale_var;
 	}
+
+	if (extra_env)
+		envp[e++] = (char *)extra_env;
 
 	envp[e] = NULL;
 	fflush(stderr);
@@ -322,6 +327,26 @@ TEST(dump)
 	full_stdout = false;
 	CHECK_EQ(r.status, 255);
 	has(r.err, "cannot print the configuration");
+	unlink(path);
+}
+
+/* OpenSSL's own configuration has no say: here one that does not load. */
+TEST(openssl_config)
+{
+	char path[2 * PATH_SIZE], var[3 * PATH_SIZE];
+	struct result r;
+
+	snprintf(path, sizeof(path), "%s/openssl.cnf", dir);
+	put_file(path, "config_diagnostics = 1\nopenssl_conf = missing\n");
+	snprintf(var, sizeof(var), "OPENSSL_CONF=%s", path);
+	extra_env = var;
+	MACSSH(&r, "--selftest");
+	CHECK_EQ(r.status, 0);
+
+	/* Nor for the hash of %C, which -G makes without that. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=%C", "h");
+	CHECK_EQ(r.status, 0);
+	extra_env = NULL;
 	unlink(path);
 }
 
@@ -709,6 +734,7 @@ int main(int argc, char **argv)
 	RUN(usage);
 	RUN(config_errors);
 	RUN(dump);
+	RUN(openssl_config);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(utf8);
