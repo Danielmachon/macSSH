@@ -4,16 +4,26 @@
  * The first byte picks the host: one of a few, or the first line of
  * the input, which is also given as an -o option first.
  *
+ * An Include of a name with MORE in it reads what follows the first
+ * FILE_END of the input, which may hold another; one with SHUT is in a
+ * directory that cannot be listed; no other finds a file.
+ *
  * Nothing may crash or leak; a mistake must say where it is; what is
  * filled in must be complete and within its limits, and -G prints it
  * starting with the host.
  */
 
+#define _GNU_SOURCE	/* memfd_create() */
+
 #include <assert.h>
 #include <errno.h>
+#include <glob.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "client/config.h"
 #include "util/mem.h"
@@ -23,6 +33,45 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 static const char *const hosts[] = {
 	"h", "example.org", "10.0.0.1", "a.b.c",
 };
+
+/* What ends the file itself; the rest of the input is for Include. */
+#define FILE_END	'\f'
+
+static const void *more;
+static size_t more_len;
+
+/* Instead of the C library's, so that no file is read but the input. */
+int glob(const char *pattern, int flags, int (*err)(const char *, int),
+	 glob_t *files)
+{
+	static char name[32], *names[] = { name, NULL };
+	static int fd = -1;
+
+	memset(files, 0, sizeof(*files));
+
+	if (strstr(pattern, "SHUT"))
+		return GLOB_ABORTED;
+
+	if (!strstr(pattern, "MORE"))
+		return GLOB_NOMATCH;
+
+	if (fd < 0) {
+		fd = memfd_create("more", MFD_CLOEXEC);
+		assert(fd >= 0 && !fchmod(fd, 0600));
+		snprintf(name, sizeof(name), "/proc/self/fd/%d", fd);
+	}
+
+	assert(!ftruncate(fd, 0));
+	assert(pwrite(fd, more, more_len, 0) == (ssize_t)more_len);
+	files->gl_pathc = 1;
+	files->gl_pathv = names;
+
+	return 0;
+}
+
+void globfree(glob_t *files)
+{
+}
 
 static void check_filled(const struct config *c)
 {
@@ -76,26 +125,33 @@ static void check_dumped(const struct config *c, const char *host)
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
 	char *text, *first = NULL;
+	const uint8_t *end;
 	const char *host;
 	struct config c;
+	size_t len;
 	int err;
 
 	if (!size)
 		return 0;
 
+	end = memchr(data + 1, FILE_END, size - 1);
+	len = (end ? end : data + size) - (data + 1);
+	more = end ? end + 1 : data;
+	more_len = end ? data + size - (end + 1) : 0;
+
 	/* A copy of the exact size, so that ASan sees any overread. */
-	text = malloc(size - 1 ? size - 1 : 1);
+	text = malloc(len ? len : 1);
 	assert(text);
-	memcpy(text, data + 1, size - 1);
+	memcpy(text, data + 1, len);
 	config_init(&c);
 
 	if (data[0] < ARRAY_SIZE(hosts)) {
 		host = hosts[data[0]];
 	} else {
-		const char *nl = memchr(text, '\n', size - 1);
+		const char *nl = memchr(text, '\n', len);
 		size_t n;
 
-		n = nl ? (size_t)(nl - text) : size - 1;
+		n = nl ? (size_t)(nl - text) : len;
 
 		first = strndup(text, n);
 		assert(first);
@@ -108,7 +164,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		err = config_option(&c, first);
 
 	if (!err)
-		err = config_parse(&c, text, size - 1, "fuzz");
+		err = config_parse(&c, text, len, "fuzz");
 
 	if (!err)
 		err = config_finish(&c);
