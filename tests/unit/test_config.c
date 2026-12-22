@@ -414,6 +414,18 @@ TEST(proxy_command)
 	config_free(&c);
 
 	config_init(&c);
+	parse(&c, "ProxyCommand NONE # x\nProxyCommand nc\n", "h", 0, NULL);
+	CHECK(!c.proxy_command);
+	config_free(&c);
+
+	/* As OpenSSH, every blank and = before it is passed over. */
+	config_init(&c);
+	parse(&c, "ProxyCommand = == a = b\n", "h", 0, NULL);
+	CHECK(!strcmp(c.proxy_command, "a = b"));
+	parse(&c, "ProxyCommand ==\n", "h", -EINVAL, "needs a command");
+	config_free(&c);
+
+	config_init(&c);
 	parse(&c, "ProxyCommand nc %x\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), -EINVAL);
 	CHECK(strstr(c.err, "ProxyCommand: unknown token %x"));
@@ -573,6 +585,25 @@ TEST(first_and_active)
 	config_free(&c);
 }
 
+/*
+ * @keyword with twice the words another line may have, expecting @want:
+ * for an error, the last word opens a quote.
+ */
+static void command_of_words(struct config *c, const char *keyword, int want)
+{
+	char text[CONFIG_LINE_MAX];
+
+	strcpy(text, keyword);
+
+	for (int i = 0; i < 2 * CONFIG_ARGS_MAX; i++)
+		strcat(text, " a");
+
+	if (want)
+		strcat(text, " 'b");
+
+	parse(c, text, "h", want, want ? "unterminated quote" : NULL);
+}
+
 TEST(many_args)
 {
 	char text[CONFIG_LINE_MAX] = "Host";
@@ -595,6 +626,16 @@ TEST(many_args)
 
 	config_init(&c);
 	parse(&c, text, "h", -EINVAL, "too many arguments");
+	config_free(&c);
+
+	/* A command may have any number, but its quotes must end. */
+	config_init(&c);
+	command_of_words(&c, "ProxyCommand", 0);
+	CHECK(!strncmp(c.proxy_command, "a a ", strlen("a a ")));
+	CHECK_EQ(strlen(c.proxy_command), 4 * CONFIG_ARGS_MAX - 1);
+	config_free(&c);
+	config_init(&c);
+	command_of_words(&c, "ProxyCommand", -EINVAL);
 	config_free(&c);
 }
 

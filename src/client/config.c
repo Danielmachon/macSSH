@@ -343,6 +343,12 @@ static bool in_int(const struct keyword *k)
 	       k->type == T_NUMBER || k->type == T_SECONDS;
 }
 
+/* Whether keyword @k takes the rest of its line as it is. */
+static bool is_command(const struct keyword *k)
+{
+	return k->type == T_SPECIAL && k->kind == S_PROXY_COMMAND;
+}
+
 static int *int_field(struct config *c, const struct keyword *k)
 {
 	return (int *)((char *)c + k->field);
@@ -446,7 +452,8 @@ static bool escapes(const char *s, char quote)
  * separated by blanks, with '...' and "..." quoting. A backslash before
  * ', ", \\ or, outside quotes, a space is dropped and the character
  * taken as it is; before anything else it stays. A # where an argument
- * would start ends the line.
+ * would start ends the line. All are counted in *@argc, but @argv gets
+ * the first CONFIG_ARGS_MAX only.
  */
 static int split(struct config *c, const struct where *w, char *s,
 		 char **argv, int *argc)
@@ -462,11 +469,12 @@ static int split(struct config *c, const struct where *w, char *s,
 		if (!*s || *s == '#')
 			break;
 
-		if (n == CONFIG_ARGS_MAX)
-			return fail(c, w, "too many arguments");
-
 		out = s;
-		argv[n++] = s;
+
+		if (n < CONFIG_ARGS_MAX)
+			argv[n] = s;
+
+		n++;
 
 		while (*s && (quote || !is_blank(*s))) {
 			if (escapes(s, quote)) {
@@ -624,16 +632,16 @@ static int set_files(struct config *c, const struct where *w,
 	return 0;
 }
 
-/* The rest of @line after its keyword: for ProxyCommand, taken whole. */
+/*
+ * The rest of @line after its keyword: for a command, taken whole. As
+ * OpenSSH, every blank and = before it is passed over.
+ */
 static const char *rest(const char *line)
 {
 	line += strspn(line, " \t");
 	line += strcspn(line, " \t=");
-	line += strspn(line, " \t");
-	if (*line == '=')
-		line++;
 
-	return line + strspn(line, " \t");
+	return line + strspn(line, " \t=");
 }
 
 /* Drop blanks and a CR from the end of @s. */
@@ -796,7 +804,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		return err;
 	case S_PROXY_COMMAND:
-		if (!argc)
+		if (!argc || !*rest(l->raw))
 			return fail(c, w, "ProxyCommand needs a command");
 
 		if (!*l->active || c->proxy_command_set)
@@ -804,7 +812,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		c->proxy_command_set = true;
 
-		if (argc == 1 && !strcmp(arg[0], "none"))
+		if (argc == 1 && !strcasecmp(arg[0], "none"))
 			return 0;
 
 		return set_string(&c->proxy_command, rest(l->raw));
@@ -876,6 +884,12 @@ static int take_line(struct config *c, const struct where *w, char *s,
 
 	if (!k) {
 		err = fail(c, w, "unknown keyword %s", argv[0]);
+		goto out;
+	}
+
+	/* A command's words are only counted: the line is taken whole. */
+	if (argc > CONFIG_ARGS_MAX && !is_command(k)) {
+		err = fail(c, w, "too many arguments");
 		goto out;
 	}
 
