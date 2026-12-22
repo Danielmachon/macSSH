@@ -273,6 +273,10 @@ TEST(command_line)
 	compare(text, (const char *const[]){ "-6", "0::1", NULL },
 		"hostname ::1");
 
+	/* Where to connect from. */
+	compare(text, (const char *const[]){ "-b", "x", "-B", "y", "-b",
+		"127.0.0.2", "a", NULL }, "bindaddress 127.0.0.2");
+
 	/* What OpenSSH's scp and sftp pass. */
 	compare(text, (const char *const[]){
 		"-x", "-oPermitLocalCommand=no", "-oClearAllForwardings=yes",

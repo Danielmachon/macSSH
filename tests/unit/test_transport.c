@@ -6,16 +6,20 @@
  * suite moves data through it with small and large reads and writes.
  */
 
-#define _GNU_SOURCE	/* pipe2, accept4 */
+#define _GNU_SOURCE	/* pipe2, accept4, unshare */
 
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sched.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -24,6 +28,11 @@
 #include "transport/transport.h"
 #include "util/mem.h"
 #include "../../src/transport/internal.h"
+
+/* The tool that sets up interfaces, wherever it is. */
+#define IP		"PATH=/usr/sbin:/sbin:/usr/bin:/bin ip "
+/* A child's exit status where it cannot make a namespace. */
+#define NO_NAMESPACE	77
 
 #define NO_CLOSE	SIZE_MAX
 
@@ -886,6 +895,202 @@ TEST(tcp_family)
 	transport_close(t);
 }
 
+/* Where a connection made as @opts say comes from. */
+static void source(const struct tcp_opts *opts, char *from, size_t len)
+{
+	struct sockaddr_storage peer;
+	socklen_t sl = sizeof(peer);
+	struct transport *t;
+	struct pollfd pfd;
+	int fd;
+
+	if (listen_fd < 0)
+		listen_fd = tcp_listen(listen_port, sizeof(listen_port), 8);
+
+	CHECK_EQ(tcp_try("127.0.0.1", listen_port, opts, &t), 0);
+	pfd = (struct pollfd){ listen_fd, POLLIN, 0 };
+	CHECK_EQ(poll(&pfd, 1, 5000), 1);
+	fd = accept4(listen_fd, (struct sockaddr *)&peer, &sl, SOCK_CLOEXEC);
+	CHECK(fd >= 0);
+	CHECK_EQ(getnameinfo((struct sockaddr *)&peer, sl, from, len, NULL, 0,
+			     NI_NUMERICHOST), 0);
+	close(fd);
+	transport_close(t);
+}
+
+/*
+ * From lo: 127.0.0.1, unless it has another address too, which is then
+ * preferred as it may reach further.
+ */
+TEST(interface)
+{
+	const struct tcp_opts opts = { .bind_interface = "lo" };
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	in_addr_t want = htonl(INADDR_LOOPBACK);
+	struct sockaddr_in got = { 0 };
+	socklen_t len = sizeof(got);
+	struct ifaddrs *all;
+
+	CHECK_EQ(getifaddrs(&all), 0);
+
+	for (struct ifaddrs *p = all; p; p = p->ifa_next) {
+		const struct sockaddr_in *sin = (void *)p->ifa_addr;
+
+		if (!strcmp(p->ifa_name, "lo") && sin &&
+		    sin->sin_family == AF_INET &&
+		    want == htonl(INADDR_LOOPBACK))
+			want = sin->sin_addr.s_addr;
+	}
+
+	freeifaddrs(all);
+	CHECK_EQ(tcp_bind_source(fd, AF_INET, &opts), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&got, &len), 0);
+	CHECK_EQ(got.sin_addr.s_addr, want);
+	close(fd);
+}
+
+/* The source tcp_bind_source() gives a socket of @family on @name. */
+static int source_on(const char *name, int family, char *from, size_t len)
+{
+	const struct tcp_opts opts = { .bind_interface = name };
+	int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_storage got = { 0 };
+	socklen_t sl = sizeof(got);
+	int err;
+
+	from[0] = '\0';
+	err = tcp_bind_source(fd, family, &opts);
+	if (!err && (getsockname(fd, (struct sockaddr *)&got, &sl) ||
+		     getnameinfo((struct sockaddr *)&got, sl, from, len, NULL,
+				 0, NI_NUMERICHOST)))
+		err = -EINVAL;
+
+	close(fd);
+
+	return err;
+}
+
+/* The first IPv6 address the system lists for the interface @name. */
+static void first_on(const char *name, char *addr, size_t len)
+{
+	struct ifaddrs *all, *p;
+
+	addr[0] = '\0';
+	CHECK_EQ(getifaddrs(&all), 0);
+
+	for (p = all; p; p = p->ifa_next) {
+		if (p->ifa_addr && p->ifa_addr->sa_family == AF_INET6 &&
+		    !strcmp(p->ifa_name, name))
+			break;
+	}
+
+	if (p)
+		CHECK_EQ(getnameinfo(p->ifa_addr, sizeof(struct sockaddr_in6),
+				     addr, len, NULL, 0, NI_NUMERICHOST), 0);
+
+	freeifaddrs(all);
+}
+
+/* In a network namespace of our own, with the interfaces to choose from. */
+static void namespace_sources(void)
+{
+	char from[NI_MAXHOST], first[NI_MAXHOST];
+
+	/* A local address only if there is no other. */
+	CHECK_EQ(system(IP "link set lo up && "
+			IP "addr add 10.9.0.1/24 dev lo"), 0);
+	CHECK_EQ(source_on("lo", AF_INET, from, sizeof(from)), 0);
+	CHECK(!strcmp(from, "10.9.0.1"));
+	CHECK_EQ(source_on("lo", AF_INET6, from, sizeof(from)), 0);
+	CHECK(!strcmp(from, "::1"));
+
+	if (system(IP "link add d1 type dummy 2>/dev/null")) {
+		fprintf(stderr, "no dummy interfaces here: not tested\n");
+		return;
+	}
+
+	/* One that is down has none. */
+	CHECK_EQ(system(IP "addr add 10.8.0.1/24 dev d1"), 0);
+	CHECK_EQ(source_on("d1", AF_INET, from, sizeof(from)), -EADDRNOTAVAIL);
+	CHECK_EQ(system(IP "link set d1 up && "
+			IP "addr add fe80::9/64 dev d1 nodad && "
+			IP "addr add fe80::a/64 dev d1 nodad"), 0);
+	CHECK_EQ(source_on("d1", AF_INET, from, sizeof(from)), 0);
+	CHECK(!strcmp(from, "10.8.0.1"));
+	CHECK_EQ(source_on("d1", AF_INET6, from, sizeof(from)), 0);
+	CHECK(!strncmp(from, "fe80:", strlen("fe80:")) && strstr(from, "%d1"));
+
+	/* Of local ones, the first. */
+	first_on("d1", first, sizeof(first));
+	CHECK(!strcmp(from, first));
+}
+
+TEST(interfaces)
+{
+	uid_t uid = getuid();
+	int status = 0;
+	char map[64];
+	pid_t pid;
+	int fd;
+
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+
+	if (!pid) {
+		if (unshare(CLONE_NEWUSER | CLONE_NEWNET))
+			_exit(NO_NAMESPACE);
+
+		/* Root there, which may add interfaces. */
+		snprintf(map, sizeof(map), "0 %u 1", uid);
+		fd = open("/proc/self/uid_map", O_WRONLY | O_CLOEXEC);
+		if (write(fd, map, strlen(map)) < 0 ||
+		    system(IP "link >/dev/null 2>&1"))
+			_exit(NO_NAMESPACE);
+
+		close(fd);
+		namespace_sources();
+		_exit(test_result());
+	}
+
+	CHECK_EQ(waitpid(pid, &status, 0), pid);
+
+	if (WIFEXITED(status) && WEXITSTATUS(status) == NO_NAMESPACE)
+		fprintf(stderr, "interfaces: no network namespace or ip here, "
+			"so sources are not tested\n");
+	else
+		CHECK_EQ(status, 0);
+}
+
+/* From the address, or the interface, asked for. */
+TEST(tcp_source)
+{
+	struct tcp_opts opts = { .bind_address = "127.0.0.2" };
+	static const struct tcp_opts bad[] = {
+		{ .bind_address = "192.0.2.1" },
+		{ .bind_address = "::1" },
+		{ .bind_address = "" },
+		{ .bind_interface = "no-such-if" },
+	};
+	struct transport *t;
+	char from[64];
+
+	source(&opts, from, sizeof(from));
+	CHECK(!strcmp(from, "127.0.0.2"));
+
+	/* The address counts, not the interface too. */
+	opts.bind_interface = "no-such-if";
+	source(&opts, from, sizeof(from));
+	CHECK(!strcmp(from, "127.0.0.2"));
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		CHECK_EQ(tcp_try("127.0.0.1", listen_port, &bad[i], &t),
+			 -EADDRNOTAVAIL);
+		CHECK(strstr(transport_desc(t), "(127.0.0.1) from "));
+		transport_close(t);
+	}
+}
+
 static struct tcp_addr loopback(const char *port)
 {
 	struct tcp_addr a = { .len = sizeof(struct sockaddr_in) };
@@ -1129,6 +1334,9 @@ int main(void)
 	RUN(fd_transport);
 	RUN(tcp_transport);
 	RUN(tcp_family);
+	RUN(interface);
+	RUN(interfaces);
+	RUN(tcp_source);
 	RUN(tcp_fallback);
 	RUN(command_transport);
 	RUN(suite);

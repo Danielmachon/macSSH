@@ -58,12 +58,15 @@ static void tcp_drop_socket(struct tcp_transport *tt)
 /* Name the host, and the address being tried, for messages. */
 static void tcp_describe(struct tcp_transport *tt, const struct tcp_addr *a)
 {
+	const char *from = tt->opts.bind_address ? tt->opts.bind_address :
+						   tt->opts.bind_interface;
 	char addr[ADDR_MAX];
 
 	if (a && !getnameinfo((const struct sockaddr *)&a->addr, a->len, addr,
 			      sizeof(addr), NULL, 0, NI_NUMERICHOST))
-		snprintf(tt->t.desc, sizeof(tt->t.desc), "%s port %s (%s)",
-			 tt->host, tt->port, addr);
+		snprintf(tt->t.desc, sizeof(tt->t.desc), "%s port %s (%s)%s%s",
+			 tt->host, tt->port, addr, from ? " from " : "",
+			 from ? from : "");
 	else
 		snprintf(tt->t.desc, sizeof(tt->t.desc), "%s port %s",
 			 tt->host, tt->port);
@@ -92,7 +95,7 @@ static int tcp_try_next(struct tcp_transport *tt)
 	while (tt->next < tt->naddrs) {
 		const struct tcp_addr *a = &tt->addrs[tt->next++];
 		const struct sockaddr *sa;
-		int fd;
+		int fd, err;
 
 		sa = (const struct sockaddr *)&a->addr;
 
@@ -106,6 +109,13 @@ static int tcp_try_next(struct tcp_transport *tt)
 
 		tt->io.in = fd;
 		tt->io.out = fd;
+
+		err = tcp_bind_source(fd, sa->sa_family, &tt->opts);
+		if (err) {
+			tt->err = err;
+			tcp_drop_socket(tt);
+			continue;
+		}
 
 		if (!connect(fd, sa, a->len))
 			return tcp_opened(tt);

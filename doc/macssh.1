@@ -5,6 +5,10 @@ macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
 .RB [ \-46GqtTvx ]
+.RB [ \-B
+.IR interface ]
+.RB [ \-b
+.IR address ]
 .RB [ \-F
 .IR file ]
 .RB [ \-l
@@ -73,6 +77,20 @@ as it does to OpenSSH.
 Connect to IPv4 addresses only, or to IPv6 addresses only.
 The last one given counts, over any
 .BR AddressFamily .
+.TP
+.BI \-B " interface"
+Connect from an address of
+.IR interface ,
+as
+.B BindInterface
+says, over any value it has.
+.TP
+.BI \-b " address"
+Connect from
+.IR address ,
+as
+.B BindAddress
+says, over any value it has.
 .TP
 .BI \-F " file"
 Read the configuration from
@@ -201,6 +219,18 @@ Which of the host's addresses to connect to: its IPv4 ones with
 its IPv6 ones with
 .BR inet6 .
 Default any.
+.TP
+.BI BindAddress " address"
+Connect from this address of the local host, a name or a number.
+Addresses of the host that are of another family are then not reached.
+.TP
+.BI BindInterface " interface"
+Connect from the first address of this network interface that is of
+the family of the host's address; a loopback or link-local one only if
+it has no other.
+Only the address is chosen, not the way out.
+Not used with
+.BR BindAddress .
 .TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange;

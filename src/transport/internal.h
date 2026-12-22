@@ -40,6 +40,12 @@ struct tcp_addr {
 };
 
 /*
+ * Bind @fd, a socket of @family, to the source address @opts asks for, if
+ * any. -EADDRNOTAVAIL if it is not one of this host's, or of @family.
+ */
+int tcp_bind_source(int fd, int family, const struct tcp_opts *opts);
+
+/*
  * A TCP transport to the @n addresses at @addrs, tried in order without
  * resolving a name, for tests.
  */

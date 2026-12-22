@@ -202,7 +202,7 @@ TEST(usage)
 
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
-	has(r.err, "usage: macssh [-46GqtTvx]");
+	has(r.err, "usage: macssh [-46GqtTvx] [-B interface]");
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
@@ -294,6 +294,12 @@ TEST(dump)
 	has(r.out, "\naddressfamily inet6\n");
 	MACSSH(&r, "-F", "none", "-G", "-64", "h");
 	has(r.out, "\naddressfamily inet\n");
+
+	/* So do the last -b and -B. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "BindAddress=a", "-b", "b", "-B",
+	       "c", "-B", "d", "-b", "e", "h");
+	has(r.out, "\nbindaddress e\n");
+	has(r.out, "\nbindinterface d\n");
 
 	/* RefuseConnection ends it, as OpenSSH's does, -G or not. */
 	MACSSH(&r, "-F", "none", "-G", "-o", "RefuseConnection=closed", "h");
@@ -541,6 +547,10 @@ TEST(address)
 	snprintf(text, sizeof(text), "error: 127.0.0.1 port %s: ", port);
 	has(r.err, text);
 	CHECK(!strstr(r.err, "route"));
+
+	MACSSH(&r, "-F", "none", "-p", port, "-b", "192.0.2.1", "127.0.0.1");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "(127.0.0.1) from 192.0.2.1: Cannot assign requested");
 	close(fd);
 }
 

@@ -92,6 +92,7 @@ struct config {
 	bool proxy_command_set;
 	/* Numbers, yes or no (1, 0) and choices: CONFIG_UNSET until set. */
 	int address_family;		/* AF_INET, AF_INET6 or AF_UNSPEC */
+	char *bind_address, *bind_interface;	/* NULL for any */
 	int connect_timeout;		/* seconds; unset or 0 for none */
 	struct config_files user_known_hosts, global_known_hosts;
 	int strict;			/* an enum config_strict */

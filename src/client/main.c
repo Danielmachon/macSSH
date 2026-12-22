@@ -37,7 +37,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:46F:Ghl:o:p:qtTvVx"
+#define SHORT_OPTS	"+:46B:b:F:Ghl:o:p:qtTvVx"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -78,7 +78,8 @@ struct args {
 	bool help, version, selftest, probe, dump, no_x11;
 	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
-	const char *family;	/* AddressFamily's value for -4 or -6 */
+	/* The last of -4 and -6, as AddressFamily has them; of -b; of -B */
+	const char *family, *bind_address, *bind_interface;
 	const char *user;	/* -l or user@, whichever came first */
 	char *host;
 	char **command;		/* NULL-terminated, maybe empty */
@@ -90,8 +91,10 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-46GqtTvx] [-F file] [-l user] [-o option] "
-		"[-p port] [--probe] [user@]host [command]\n"
+	fprintf(f, "usage: macssh [-46GqtTvx] [-B interface] [-b address] "
+		"[-F file]\n"
+		"              [-l user] [-o option] [-p port] [--probe]\n"
+		"              [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
 
@@ -225,6 +228,12 @@ static int parse_opts(int argc, char **argv, struct args *a)
 			break;
 		case '6':
 			a->family = FAMILY_IPV6;
+			break;
+		case 'B':
+			a->bind_interface = optarg;
+			break;
+		case 'b':
+			a->bind_address = optarg;
 			break;
 		case 'F':
 			a->config = optarg;
@@ -436,13 +445,25 @@ static int read_config(struct config *cfg, const struct args *a,
 static int setup(struct config *cfg, const struct args *a, const char *home,
 		 const char *login)
 {
+	/* As OpenSSH: these count over -o and the files. */
+	const struct {
+		const char *keyword, *value;
+	} first[] = {
+		{ "AddressFamily", a->family },
+		{ "BindAddress", a->bind_address },
+		{ "BindInterface", a->bind_interface },
+	};
 	int err;
 
-	/* As OpenSSH: the last of -4 and -6, over any AddressFamily. */
-	if (a->family) {
-		err = config_set(cfg, "AddressFamily", a->family);
-		if (err)
+	for (size_t i = 0; i < ARRAY_SIZE(first); i++) {
+		if (!first[i].value)
+			continue;
+
+		err = config_set(cfg, first[i].keyword, first[i].value);
+		if (err) {
+			say_config_error(cfg, err, NULL);
 			return err;
+		}
 	}
 
 	for (size_t i = 0; i < a->n_opts; i++) {

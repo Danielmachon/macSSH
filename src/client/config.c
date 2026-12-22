@@ -210,6 +210,8 @@ struct keyword {
 static const struct keyword keywords[] = {
 	CHOICE("AddressFamily", address_family, families, AF_UNSPEC),
 	FLAG("BatchMode", batch_mode, 0),
+	STRING("BindAddress", bind_address),
+	STRING("BindInterface", bind_interface),
 	FIXED("CASignatureAlgorithms", NULL),
 	FIXED("Ciphers", KEX_AES256_GCM "," KEX_CHACHA20),
 	FLAG("ClearAllForwardings", clear_forwardings, 0),

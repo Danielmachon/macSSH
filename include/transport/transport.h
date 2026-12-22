@@ -108,10 +108,15 @@ int transport_wait(struct transport *t, bool want_write,
  */
 int transport_fd_new(struct transport **t, int in, int out);
 
-/* How a TCP transport connects; all zero is as the system does it. */
+/*
+ * How a TCP transport connects; all zero is as the system does it. The
+ * strings are only read while it connects.
+ */
 struct tcp_opts {
 	int family;	/* AF_INET or AF_INET6 for that one only */
 	int timeout_ms;	/* the most for each address, if above 0 */
+	/* Where from: a name or number, or else an interface; or NULL. */
+	const char *bind_address, *bind_interface;
 };
 
 /*
