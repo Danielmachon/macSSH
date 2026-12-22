@@ -13,7 +13,9 @@
  * send. The end of input, or an error reading it, is our EOF, sent once
  * the buffer is empty. Output waits in buffers until it is written: our
  * window bounds them. What is written, or dropped because its reader is
- * gone, is given back to the server's window.
+ * gone, is given back to the server's window. A terminal is left alone
+ * while a question is out on it: the answer is not the channel's input,
+ * nor may its output alter what the person sees they answer.
  *
  * The pump does not own the channel: its owner gives it every event of
  * the channel with pump_event(). After CHANNEL_CLOSED or CHANNEL_REFUSED
@@ -59,6 +61,7 @@ struct pump {
 	bool out_gone, err_gone;
 	bool out_shut;
 	bool out_socket, err_socket;
+	bool in_tty, out_tty, err_tty;
 };
 
 /* Bind @ch to the descriptors @o names, as a part of @l. */

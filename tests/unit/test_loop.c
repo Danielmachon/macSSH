@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pty.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -19,6 +20,7 @@
 #include "client/conn.h"
 #include "client/loop.h"
 #include "client/pump.h"
+#include "client/tty.h"
 #include "core/ssh.h"
 #include "util/log.h"
 #include "util/mem.h"
@@ -34,6 +36,8 @@
 #define DONE_REQ	"done@x"
 #define DONE_REQ_HEX	"00000006 646f6e654078"
 #define EVENTS_MAX	32
+/* A test that waits for what does not come is ended. */
+#define ALARM_S		20
 
 static char peer_path[4096], dir[TEST_DIR_MAX], known[TEST_DIR_MAX + 16];
 
@@ -640,6 +644,271 @@ static int run_pump(struct run *r, struct pumped *u, const struct pump_opts *o,
 	return err;
 }
 
+/* Someone who answers once the first data has come. */
+struct answerer {
+	struct loop_owner own;
+	int master, calls;
+	bool data;
+};
+
+static int answer_event(struct loop *l, void *arg, struct channel *ch, int ev)
+{
+	struct answerer *a = arg;
+
+	if (ev == CHANNEL_DATA) {
+		CHECK_EQ(a->calls, 0);
+		a->data = true;
+		CHECK_EQ(write(a->master, "yes\n", 4), 4);
+	}
+
+	return 0;
+}
+
+static const struct loop_owner_ops answer_ops = { .event = answer_event };
+static struct loop *answered_loop;
+
+static int answered(void *arg, int err, const char *answer, size_t len)
+{
+	struct answerer *a = arg;
+
+	a->calls++;
+	CHECK(!err && !strcmp(answer, "yes"));
+	loop_release(answered_loop);
+
+	return 0;
+}
+
+/* The loop goes on while a question is out, and brings its answer. */
+TEST(question)
+{
+	const struct prompt_question q = { .text = "well? ", .echo = true };
+	struct answerer a = { 0 };
+	struct channel *ch;
+	char name[256];
+	struct run r;
+	int slave;
+
+	CHECK_EQ(openpty(&a.master, &slave, name, NULL, NULL), 0);
+	CHECK_EQ(start(&r, KEXED
+		"expect 90 " SESSION_HEX " 00000000\n"
+		"packet 5b 00000000 00000005 00001000 00001000\n"
+		"sleep 200\n"
+		"packet 5e 00000000 00000001 78\n"
+		"sleep 3000\n"), 0);
+	prompt_init(&r.c.prompt, name);
+	CHECK_EQ(conn_ask(&r.c, &q, answered, &a), 0);
+	CHECK_EQ(channel_open_session(&r.c.chans, &ch), 0);
+	a.own = (struct loop_owner){ &answer_ops, &a };
+	loop_own(ch, &a.own);
+	answered_loop = &r.l;
+	loop_hold(&r.l);
+	CHECK_EQ(loop_run(&r.l), 0);
+	CHECK(a.data && a.calls == 1);
+	CHECK(r.l.turns < 20);
+	stop(&r);
+	close(slave);
+	close(a.master);
+}
+
+/* A terminal with a pump on it, and a question while that is there. */
+struct ask_run {
+	struct loop_owner own;
+	struct loop_part part;
+	struct pump pump;
+	struct run *r;
+	int master, data, answers;
+	bool asked;
+};
+
+/* The pump's channel: what to type once the server sent something. */
+static int ask_event(struct loop *l, void *arg, struct channel *ch, int ev)
+{
+	static const char *const typed[] = { "yes\r", "go" };
+	struct ask_run *a = arg;
+	int err;
+
+	if (ev == CHANNEL_DATA && a->data < (int)ARRAY_SIZE(typed)) {
+		const char *s = typed[a->data++];
+
+		/* The answer while asked, and input once answered. */
+		CHECK_EQ(tty_asking(), a->data == 1);
+		CHECK_EQ(write(a->master, s, strlen(s)), (ssize_t)strlen(s));
+	}
+
+	err = pump_event(&a->pump, ev);
+
+	if (ev == CHANNEL_CLOSED)
+		loop_release(l);
+
+	return err;
+}
+
+static const struct loop_owner_ops ask_owner_ops = { .event = ask_event };
+
+static int word_told(void *arg, int err, const char *answer, size_t len)
+{
+	struct ask_run *a = arg;
+
+	a->answers++;
+	CHECK(!err && !strcmp(answer, "yes"));
+
+	return 0;
+}
+
+/* Before the pump's turn: asked when it was told that it may read. */
+static int ask_work(struct loop *l, void *arg)
+{
+	const struct prompt_question q = { .text = "word: " };
+	struct ask_run *a = arg;
+
+	if (a->asked || !a->pump.in_ready)
+		return 0;
+
+	a->asked = true;
+
+	return conn_ask(&a->r->c, &q, word_told, a);
+}
+
+static void ask_pollfds(struct loop *l, void *arg, struct pollfd *fds,
+			size_t n, int *timeout_ms)
+{
+}
+
+static int ask_process(struct loop *l, void *arg, const struct pollfd *fds,
+		       size_t n)
+{
+	return 0;
+}
+
+static const struct loop_part_ops ask_part_ops = {
+	.work = ask_work,
+	.pollfds = ask_pollfds,
+	.process = ask_process,
+};
+
+/*
+ * While a question is out on a session's terminal, the pump does not
+ * take the answer as input, nor write among the question; and it does
+ * not read what the question dropped, which would block.
+ */
+TEST(question_and_pump)
+{
+	struct pump_opts o = { 0 };
+	char name[256], shown[64];
+	struct ask_run a = { 0 };
+	struct channel *ch;
+	struct run r;
+	ssize_t n;
+	int slave;
+
+	CHECK_EQ(openpty(&a.master, &slave, name, NULL, NULL), 0);
+	tty_enter_raw(slave);
+	CHECK_EQ(write(a.master, "x", 1), 1);
+	CHECK_EQ(start(&r, KEXED
+		"expect 90 " SESSION_HEX " 00000000\n"
+		"packet 5b 00000000 00000005 00001000 00001000\n"
+		"sleep 300\n"
+		"packet 5f 00000000 00000001 00000002 6f6f\n"
+		"packet 5e 00000000 00000004 6c617465\n"
+		"sleep 300\n"
+		"packet 5e 00000000 00000001 21\n"
+		"expect 94 00000005 00000002 676f\n"
+		"packet 61 00000000\n"
+		"expect 97 00000005\n"
+		"sleep 300\n"), 0);
+	prompt_init(&r.c.prompt, name);
+	a.r = &r;
+	a.part = (struct loop_part){ .ops = &ask_part_ops, .arg = &a };
+	CHECK_EQ(loop_add(&r.l, &a.part), 0);
+	CHECK_EQ(channel_open_session(&r.c.chans, &ch), 0);
+	a.own = (struct loop_owner){ &ask_owner_ops, &a };
+	loop_own(ch, &a.own);
+	o.in = slave;
+	o.out = slave;
+	o.err = slave;
+	CHECK_EQ(pump_init(&a.pump, &r.l, ch, &o), 0);
+	pump_start(&a.pump);
+	loop_hold(&r.l);
+
+	/* A read that blocks would last for ever. */
+	alarm(ALARM_S);
+	CHECK_EQ(loop_run(&r.l), 0);
+	alarm(0);
+	CHECK(a.data == 2 && a.answers == 1);
+	n = read(a.master, shown, sizeof(shown) - 1);
+	shown[n > 0 ? n : 0] = '\0';
+	CHECK(!strcmp(shown, "word: \r\nlateoo!"));
+	pump_fini(&a.pump);
+	loop_remove(&r.l, &a.part);
+	tty_restore();
+	stop(&r);
+	close(slave);
+	close(a.master);
+}
+
+static int never_told(void *arg, int err, const char *answer, size_t len)
+{
+	CHECK_EQ(err, -ECANCELED);
+
+	return 0;
+}
+
+/* A session that is not on the terminal goes on beside the question. */
+TEST(question_beside_pump)
+{
+	const struct prompt_question q = { .text = "word: " };
+	struct ask_run a = { .data = EVENTS_MAX };
+	int master, slave, in[2], out[2], err[2];
+	struct pump_opts o = { 0 };
+	char name[256], got[8];
+	struct channel *ch;
+	struct run r;
+
+	CHECK_EQ(openpty(&master, &slave, name, NULL, NULL), 0);
+	CHECK(!pipe(in) && !pipe(out) && !pipe(err));
+	CHECK_EQ(write(in[1], "go", 2), 2);
+	CHECK_EQ(start(&r, KEXED
+		"expect 90 " SESSION_HEX " 00000000\n"
+		"packet 5b 00000000 00000005 00001000 00001000\n"
+		"expect 94 00000005 00000002 676f\n"
+		"packet 5f 00000000 00000001 00000002 6f6f\n"
+		"packet 5e 00000000 00000004 6c617465\n"
+		"sleep 300\n"
+		"packet 61 00000000\n"
+		"expect 97 00000005\n"
+		"sleep 300\n"), 0);
+	prompt_init(&r.c.prompt, name);
+	CHECK_EQ(conn_ask(&r.c, &q, never_told, NULL), 0);
+	CHECK_EQ(channel_open_session(&r.c.chans, &ch), 0);
+	a.own = (struct loop_owner){ &ask_owner_ops, &a };
+	loop_own(ch, &a.own);
+	o.in = in[0];
+	o.out = out[1];
+	o.err = err[1];
+	CHECK_EQ(pump_init(&a.pump, &r.l, ch, &o), 0);
+	pump_start(&a.pump);
+	loop_hold(&r.l);
+	alarm(ALARM_S);
+	CHECK_EQ(loop_run(&r.l), 0);
+	alarm(0);
+	CHECK(prompt_asking(&r.c.prompt));
+	CHECK(pump_drained(&a.pump));
+	CHECK(read(out[0], got, sizeof(got)) == 4 && !memcmp(got, "late", 4));
+	CHECK(read(err[0], got, sizeof(got)) == 2 && !memcmp(got, "oo", 2));
+	pump_fini(&a.pump);
+	stop(&r);
+	CHECK(!tty_asking());
+
+	for (int i = 0; i < 2; i++) {
+		close(in[i]);
+		close(out[i]);
+		close(err[i]);
+	}
+
+	close(slave);
+	close(master);
+}
+
 /* What @fd has, up to its end, into @buf. */
 static size_t slurp(int fd, char *buf, size_t size)
 {
@@ -1173,6 +1442,9 @@ int main(int argc, char **argv)
 	RUN(no_owner);
 	RUN(parts);
 	RUN(idle);
+	RUN(question);
+	RUN(question_and_pump);
+	RUN(question_beside_pump);
 	RUN(pump_both_ways);
 	RUN(pump_gone);
 	RUN(pump_socket);

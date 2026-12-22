@@ -23,6 +23,9 @@
  *			and what follows it must start with HEX
  *	hostkey HEX	use the host key with these 64 bytes of seeds
  *			(ML-DSA then Ed25519), not a fresh one
+ *	ignores N	in the next kex, send N IGNOREs of 1000 bytes right
+ *			after our NEWKEYS, before the other side's has come
+ *	leave		in the next kex, end right after our NEWKEYS
  *	kex [FAULT]	run a key exchange as the server, with a fresh
  *			host key: the first, or a rekey. With a FAULT,
  *			our KEXINIT or reply is changed as it goes out:
@@ -71,6 +74,8 @@ struct peer {
 	long flip;		/* bit to flip in it, or -1 */
 	size_t chunk;
 	long chunk_ms;
+	long ignores;		/* still to send after our NEWKEYS */
+	bool leave;		/* once they are sent */
 	unsigned int lineno;
 	struct kex k;
 	struct crypto_sig_key *key;	/* NULL until the first kex */
@@ -515,6 +520,34 @@ static void kex_out(struct peer *pr, enum fault fault)
 	flush(pr);
 }
 
+/* The messages to ignore, once, right after our first NEWKEYS. */
+static void send_ignores(struct peer *pr)
+{
+	static uint8_t msg[1000] = { SSH_MSG_IGNORE };
+	size_t text;
+
+	text = sizeof(msg) - 1 - sizeof(uint32_t);
+
+	msg[3] = text >> 8;
+	msg[4] = text & 0xff;
+
+	while (pr->ignores) {
+		const uint8_t *data;
+		size_t len;
+
+		if (packet_send(&pr->p, msg, sizeof(msg)))
+			die(2, pr, "ignores not sent");
+
+		packet_out(&pr->p, &data, &len);
+		if (buf_put_bytes(&pr->send, data, len) ||
+		    packet_out_done(&pr->p, len))
+			die(2, pr, "ignores not sent");
+
+		flush(pr);
+		pr->ignores--;
+	}
+}
+
 static void run_kex(struct peer *pr, const char *arg)
 {
 	uint8_t priv[CRYPTO_SIG_PRIV_LEN];
@@ -569,6 +602,13 @@ static void run_kex(struct peer *pr, const char *arg)
 			    kex_refusal_str(pr->k.why));
 
 		kex_out(pr, fault);
+
+		if (pr->p.send_aead) {
+			send_ignores(pr);
+
+			if (pr->leave)
+				peer_exit(pr, 0);
+		}
 	}
 }
 
@@ -653,6 +693,10 @@ static void run_action(struct peer *pr, char *s)
 		expect_packet(pr, type, end);
 	} else if (!strcmp(s, "hostkey")) {
 		set_host_key(pr, arg);
+	} else if (!strcmp(s, "ignores")) {
+		pr->ignores = parse_number(pr, arg, &end);
+	} else if (!strcmp(s, "leave")) {
+		pr->leave = true;
 	} else if (!strcmp(s, "kex")) {
 		run_kex(pr, arg);
 	} else {

@@ -346,7 +346,7 @@ static bool over(const struct loop *l)
 /* Each part's descriptors after the connection's, and the timeout. */
 static int gather(struct loop *l, size_t *n, int *timeout_ms)
 {
-	size_t total = TRANSPORT_POLLFDS_MAX;
+	size_t total = TRANSPORT_POLLFDS_MAX + 1;
 	int err;
 
 	for (size_t i = 0; i < l->n_parts; i++)
@@ -360,7 +360,9 @@ static int gather(struct loop *l, size_t *n, int *timeout_ms)
 	if (err)
 		return err;
 
+	/* The connection's, and its question's. */
 	*n = TRANSPORT_POLLFDS_MAX;
+	l->fds[(*n)++] = prompt_pollfd(&l->c->prompt);
 
 	for (size_t i = 0; i < l->n_parts; i++) {
 		struct loop_part *p = l->parts[i];
@@ -384,9 +386,14 @@ static int gather(struct loop *l, size_t *n, int *timeout_ms)
 /* The results, to the parts that were in the wait and are still in. */
 static int results(struct loop *l)
 {
+	int err;
+
+	err = prompt_process(&l->c->prompt, &l->fds[TRANSPORT_POLLFDS_MAX]);
+	if (err)
+		return err;
+
 	for (size_t i = 0; i < l->n_parts; i++) {
 		struct loop_part *p = l->parts[i];
-		int err;
 
 		if (!p || !p->polled)
 			continue;

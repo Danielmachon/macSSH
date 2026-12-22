@@ -81,6 +81,15 @@ wait, and polls the connection and every part's descriptors in one
 channel and local descriptors, such as the session's stdin, stdout
 and stderr.
 
+A question to the person at the terminal (`client/prompt.h`) belongs
+to a connection and stops nothing: it is written, and its answer read,
+as the poll that waits for the connection allows. The key exchange
+stands still meanwhile, if the question is about the host key. The
+terminal is the question's until it is answered (`client/tty.h`): a
+session on it leaves raw mode and neither reads nor writes there, and
+if we are stopped (^Z) the shell gets it as it was, and the question
+is asked anew once we go on.
+
 ## Conventions
 
 - Linux kernel coding style, C11 with GNU extensions.
