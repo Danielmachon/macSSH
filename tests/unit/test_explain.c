@@ -11,6 +11,7 @@
 #include "core/ssh.h"
 #include "util/log.h"
 #include "util/mem.h"
+#include "util/spawn.h"
 
 #define DIR_SIZE	TEST_DIR_MAX
 #define PATH_SIZE	(DIR_SIZE + 32)
@@ -427,11 +428,11 @@ TEST(errors)
 		struct state s;
 
 		setup(&s, NULL);
-		CHECK_EQ(setenv(TRANSPORT_DEPTH_ENV, "", 1), 0);
+		CHECK_EQ(setenv(SPAWN_DEPTH_ENV, "", 1), 0);
 		explain(&s.c, -EMLINK);
 		has("example.org: ProxyCommand not run: SSH_PROXY_DEPTH is "
 		    "\"\", not a number below 32: ");
-		CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV), 0);
+		CHECK_EQ(unsetenv(SPAWN_DEPTH_ENV), 0);
 		teardown(&s);
 	}
 

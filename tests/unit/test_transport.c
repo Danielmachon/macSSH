@@ -23,6 +23,7 @@
 #include "../lib/tmpdir.h"
 #include "transport/transport.h"
 #include "util/mem.h"
+#include "util/spawn.h"
 #include "../../src/transport/internal.h"
 
 #define NO_CLOSE	SIZE_MAX
@@ -1052,15 +1053,15 @@ TEST(command_depth)
 	struct transport *t;
 
 	/* A longer name that begins with the same is another variable. */
-	CHECK_EQ(setenv(TRANSPORT_DEPTH_ENV "X", "kept", 1), 0);
+	CHECK_EQ(setenv(SPAWN_DEPTH_ENV "X", "kept", 1), 0);
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
 		const char *ours = cases[i].ours;
 
 		if (ours)
-			CHECK_EQ(setenv(TRANSPORT_DEPTH_ENV, ours, 1), 0);
+			CHECK_EQ(setenv(SPAWN_DEPTH_ENV, ours, 1), 0);
 		else
-			CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV), 0);
+			CHECK_EQ(unsetenv(SPAWN_DEPTH_ENV), 0);
 
 		if (!cases[i].theirs) {
 			CHECK_EQ(transport_command_new(&t, "true"), 0);
@@ -1082,12 +1083,12 @@ TEST(command_depth)
 		transport_close(t);
 
 		/* Ours stays: other programs are not run for a proxy. */
-		CHECK(ours ? !strcmp(getenv(TRANSPORT_DEPTH_ENV), ours) :
-		      !getenv(TRANSPORT_DEPTH_ENV));
+		CHECK(ours ? !strcmp(getenv(SPAWN_DEPTH_ENV), ours) :
+		      !getenv(SPAWN_DEPTH_ENV));
 	}
 
-	CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV), 0);
-	CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV "X"), 0);
+	CHECK_EQ(unsetenv(SPAWN_DEPTH_ENV), 0);
+	CHECK_EQ(unsetenv(SPAWN_DEPTH_ENV "X"), 0);
 }
 
 /* The command transport on its own terms. */

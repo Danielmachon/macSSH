@@ -10,6 +10,7 @@
 #include "core/ssh.h"
 #include "util/log.h"
 #include "util/mem.h"
+#include "util/spawn.h"
 
 /* The names of the post-quantum method OpenSSH 8.5 to 9.8 has. */
 #define SNTRUP_OPENSSH	"sntrup761x25519-sha512@openssh.com"
@@ -268,8 +269,8 @@ void conn_explain(const struct conn *c, int err)
 	case -EMLINK:
 		log_err("%s: ProxyCommand not run: %s is \"%s\", not a "
 			"number below %d: does the configuration lead back to "
-			"itself?", c->name, TRANSPORT_DEPTH_ENV,
-			getenv(TRANSPORT_DEPTH_ENV), TRANSPORT_DEPTH_MAX);
+			"itself?", c->name, SPAWN_DEPTH_ENV,
+			getenv(SPAWN_DEPTH_ENV), SPAWN_DEPTH_MAX);
 		break;
 	case -EPROTONOSUPPORT:
 		log_err("%s does not speak SSH 2.0", c->name);

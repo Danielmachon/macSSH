@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <ctype.h>
 #include <errno.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,9 +12,7 @@
 #include <unistd.h>
 
 #include "internal.h"
-#include "util/mem.h"
-
-extern char **environ;
+#include "util/spawn.h"
 
 /*
  * How long a closed program may take to end by itself, and to be torn
@@ -28,16 +24,9 @@ extern char **environ;
 #define MS_PER_SEC		1000
 #define NS_PER_MS		1000000
 
-#define DECIMAL			10
-/* Room for the depth as a variable: its name, '=' and any int. */
-#define DEPTH_VAR_SIZE		(sizeof(TRANSPORT_DEPTH_ENV) + 12)
-/* What an environment may need beside ours: the depth, and its end. */
-#define ENV_MORE		2
-
-/* Signals the program must get with their default action. */
-static const int default_signals[] = {
-	SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD,
-};
+#define SHELL			"/bin/sh"
+/* What a ProxyCommand counts of SPAWN_DEPTH_MAX. */
+#define PROXY_LEVELS		1
 
 struct command_transport {
 	struct transport t;
@@ -51,129 +40,21 @@ static struct command_transport *to_cmd(const struct transport *t)
 	return (struct command_transport *)t;
 }
 
-/* How many proxy commands we run inside of, or -EMLINK. */
-static int cmd_depth(void)
-{
-	const char *s = getenv(TRANSPORT_DEPTH_ENV);
-	unsigned long depth;
-	char *end;
-
-	if (!s)
-		return 0;
-
-	if (!isdigit((unsigned char)*s))
-		return -EMLINK;
-
-	depth = strtoul(s, &end, DECIMAL);
-	if (*end || depth >= TRANSPORT_DEPTH_MAX)
-		return -EMLINK;
-
-	return depth;
-}
-
-/* Our environment with @depth in place of ours, or NULL; to free(). */
-static char **cmd_environ(const char *depth)
-{
-	size_t name = strlen(TRANSPORT_DEPTH_ENV "="), n = 0;
-	char **env;
-
-	while (environ[n])
-		n++;
-
-	env = calloc(n + ENV_MORE, sizeof(*env));
-	if (!env)
-		return NULL;
-
-	n = 0;
-
-	for (char **e = environ; *e; e++) {
-		if (strncmp(*e, depth, name))
-			env[n++] = *e;
-	}
-
-	env[n] = (char *)depth;
-
-	return env;
-}
-
-/*
- * Run /bin/sh -c "exec command" with stdin and stdout on @fd, so that
- * the shell becomes the program, as with OpenSSH's ProxyCommand, and
- * the signals on close reach it. Its stderr is ours, so its messages
- * reach the user. Its environment is @env.
- */
-static int cmd_spawn(struct command_transport *ct, int fd, char **env)
-{
-	char *const argv[] = { "sh", "-c", ct->command, NULL };
-	posix_spawn_file_actions_t fa;
-	sigset_t none, defaults;
-	posix_spawnattr_t attr;
-	int err;
-
-	sigemptyset(&none);
-	sigemptyset(&defaults);
-
-	for (size_t i = 0; i < ARRAY_SIZE(default_signals); i++)
-		sigaddset(&defaults, default_signals[i]);
-
-	err = posix_spawn_file_actions_init(&fa);
-	if (err)
-		return -err;
-
-	err = posix_spawnattr_init(&attr);
-	if (err) {
-		posix_spawn_file_actions_destroy(&fa);
-		return -err;
-	}
-
-	err = posix_spawn_file_actions_adddup2(&fa, fd, STDIN_FILENO);
-	if (!err)
-		err = posix_spawn_file_actions_adddup2(&fa, fd, STDOUT_FILENO);
-
-	if (!err)
-		err = posix_spawnattr_setsigmask(&attr, &none);
-
-	if (!err)
-		err = posix_spawnattr_setsigdefault(&attr, &defaults);
-
-	if (!err)
-		err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK |
-						      POSIX_SPAWN_SETSIGDEF);
-
-	if (!err)
-		err = posix_spawn(&ct->pid, "/bin/sh", &fa, &attr, argv, env);
-
-	posix_spawnattr_destroy(&attr);
-	posix_spawn_file_actions_destroy(&fa);
-
-	return -err;
-}
-
 static int cmd_connect(struct transport *t)
 {
 	struct command_transport *ct = to_cmd(t);
-	char var[DEPTH_VAR_SIZE];
 	int sv[2], err;
-	char **env;
-	int depth;
 
-	depth = cmd_depth();
-	if (depth < 0)
-		return depth;
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0)
+		return -errno;
 
-	snprintf(var, sizeof(var), TRANSPORT_DEPTH_ENV "=%d", depth + 1);
-	env = cmd_environ(var);
-	if (!env)
-		return -ENOMEM;
-
-	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) < 0) {
-		err = -errno;
-		free(env);
-		return err;
-	}
-
-	err = cmd_spawn(ct, sv[1], env);
-	free(env);
+	/*
+	 * Of "exec command", so that the shell becomes the program, as with
+	 * OpenSSH's ProxyCommand, and the signals on close reach it. Its
+	 * messages reach the user, on our stderr.
+	 */
+	err = spawn_shell(SHELL, ct->command, sv[1], PROXY_LEVELS,
+			  &ct->pid);
 	close(sv[1]);
 
 	if (!err)
