@@ -288,6 +288,14 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 	return err;
 }
 
+void conn_mark(struct conn *c, bool interactive)
+{
+	int tos = interactive ? c->cfg->tos_interactive : c->cfg->tos_bulk;
+
+	if (tos != CONFIG_TOS_NONE && transport_set_tos(c->t, tos))
+		log_debug("packets are marked 0x%02x", tos);
+}
+
 static int start_transport(struct conn *c)
 {
 	const struct config *cfg = c->cfg;
@@ -308,10 +316,12 @@ static int start_transport(struct conn *c)
 		err = transport_tcp_new(&c->t, cfg->host_name, port, &opts);
 	}
 
-	if (!err)
-		err = transport_connect(c->t);
+	if (err)
+		return err;
 
-	return err;
+	conn_mark(c, true);
+
+	return transport_connect(c->t);
 }
 
 int conn_open(struct conn *c, const struct config *cfg,

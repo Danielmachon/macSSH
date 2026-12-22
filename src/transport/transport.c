@@ -109,6 +109,16 @@ int transport_process(struct transport *t, const struct pollfd *fds,
 	return err;
 }
 
+bool transport_set_tos(struct transport *t, int tos)
+{
+	if (!t->ops->set_tos)
+		return false;
+
+	t->ops->set_tos(t, tos);
+
+	return true;
+}
+
 void transport_close(struct transport *t)
 {
 	if (t)

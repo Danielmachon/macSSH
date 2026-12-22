@@ -923,6 +923,47 @@ TEST(not_yet)
 	config_free(&c);
 }
 
+/* IPQoS: DSCPs by name, or the whole byte as a number. */
+TEST(ipqos)
+{
+	static const char *const bad[] = {
+		"IPQoS", "IPQoS ef cs0 cs1", "IPQoS 256", "IPQoS 0x10",
+		"IPQoS ef af14", "IPQoS -1",
+	};
+	static const struct {
+		const char *line;
+		int interactive, bulk;
+	} good[] = {
+		{ "", 46 << 2, 0 },
+		{ "IPQoS none", CONFIG_TOS_NONE, CONFIG_TOS_NONE },
+		{ "IPQoS AF43 cs7\nIPQoS le", 38 << 2, 56 << 2 },
+		{ "IPQoS le va", 1 << 2, 44 << 2 },
+		{ "Host other\nIPQoS none\nHost h\nIPQoS le", 1 << 2, 1 << 2 },
+		{ "IPQoS 0 255", 0, 255 },
+		{ "IPQoS none 7", CONFIG_TOS_NONE, 7 },
+		{ "IPQoS lowdelay throughput", CONFIG_TOS_NONE,
+		  CONFIG_TOS_NONE },
+	};
+	struct config c;
+
+	for (size_t i = 0; i < ARRAY_SIZE(good); i++) {
+		config_init(&c);
+		parse(&c, good[i].line, "h", 0, NULL);
+		CHECK_EQ(finish(&c, "h"), 0);
+		CHECK_EQ(c.tos_interactive, good[i].interactive);
+		CHECK_EQ(c.tos_bulk, good[i].bulk);
+		config_free(&c);
+	}
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		config_init(&c);
+		CHECK_EQ(config_option(&c, bad[i]), -EINVAL);
+		CHECK(strstr(c.err, "IPQoS takes ") ||
+		      strstr(c.err, "IPQoS must be "));
+		config_free(&c);
+	}
+}
+
 /* A value from an option of its own: as it is, before others count. */
 TEST(set)
 {
@@ -990,6 +1031,7 @@ TEST(dump)
 		"sendenv LC_*\n"
 		"forwardagent no\n"
 		"connecttimeout 10\n"
+		"ipqos ef cs0\n"
 		"proxycommand nc real 2222\n";
 	struct config c;
 	char out[2048];
@@ -1221,6 +1263,7 @@ int main(void)
 	RUN(not_options);
 	RUN(read);
 	RUN(session);
+	RUN(ipqos);
 	RUN(set);
 	RUN(dump);
 	RUN(log_levels);

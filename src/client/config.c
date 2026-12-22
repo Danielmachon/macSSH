@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <netdb.h>
+#include <netinet/ip.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -26,7 +27,9 @@
 /* Who besides us may write to the file. */
 #define WRITABLE_BY_OTHERS	0022
 /* The most names a keyword takes; a NULL name ends a shorter list. */
-#define CHOICES_MAX	12
+#define CHOICES_MAX	32
+/* For interactive traffic, and for bulk. */
+#define TOS_ARGS_MAX	2
 /* The value of a name that macSSH refuses, saying why. */
 #define REFUSED		INT_MIN
 /* What -G says of a value with no name, as OpenSSH says it. */
@@ -55,6 +58,7 @@ enum special {
 	S_HOST,
 	S_IDENTITY_AGENT,
 	S_IDENTITY_FILE,
+	S_IPQOS,
 	S_PORT,
 	S_PROXY_COMMAND,
 	S_REFUSE_CONNECTION,
@@ -122,6 +126,40 @@ static const struct choices control_masters = {
 		{ "auto", REFUSED },
 		{ "ask", REFUSED },
 		{ "autoask", REFUSED },
+	},
+};
+
+/* IPQoS: none first, as what -G calls it, and what OpenSSH once took. */
+static const struct choices tos_names = {
+	"a DSCP's name (af11 to af43, cs0 to cs7, ef, le, va), none or a "
+	"number from 0 to 255", NULL, {
+		{ "none", CONFIG_TOS_NONE },
+		{ "af11", IPTOS_DSCP_AF11 },
+		{ "af12", IPTOS_DSCP_AF12 },
+		{ "af13", IPTOS_DSCP_AF13 },
+		{ "af21", IPTOS_DSCP_AF21 },
+		{ "af22", IPTOS_DSCP_AF22 },
+		{ "af23", IPTOS_DSCP_AF23 },
+		{ "af31", IPTOS_DSCP_AF31 },
+		{ "af32", IPTOS_DSCP_AF32 },
+		{ "af33", IPTOS_DSCP_AF33 },
+		{ "af41", IPTOS_DSCP_AF41 },
+		{ "af42", IPTOS_DSCP_AF42 },
+		{ "af43", IPTOS_DSCP_AF43 },
+		{ "cs0", IPTOS_CLASS_CS0 },
+		{ "cs1", IPTOS_CLASS_CS1 },
+		{ "cs2", IPTOS_CLASS_CS2 },
+		{ "cs3", IPTOS_CLASS_CS3 },
+		{ "cs4", IPTOS_CLASS_CS4 },
+		{ "cs5", IPTOS_CLASS_CS5 },
+		{ "cs6", IPTOS_CLASS_CS6 },
+		{ "cs7", IPTOS_CLASS_CS7 },
+		{ "ef", IPTOS_DSCP_EF },
+		{ "le", IPTOS_DSCP_LE },
+		{ "va", IPTOS_DSCP_VA },
+		{ "lowdelay", CONFIG_TOS_NONE },
+		{ "throughput", CONFIG_TOS_NONE },
+		{ "reliability", CONFIG_TOS_NONE },
 	},
 };
 
@@ -243,6 +281,7 @@ static const struct keyword keywords[] = {
 	SPECIAL("IdentityFile", S_IDENTITY_FILE),
 	STRING("IgnoreUnknown", ignore_unknown),
 	LATER("Include"),
+	SPECIAL("IPQoS", S_IPQOS),
 	FIXED("KexAlgorithms", KEX_METHOD),
 	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
 	FIXED("MACs", NULL),
@@ -410,6 +449,8 @@ void config_init(struct config *c)
 		if (in_int(&keywords[i]))
 			*int_field(c, &keywords[i]) = CONFIG_UNSET;
 	}
+
+	c->tos_interactive = CONFIG_UNSET;
 }
 
 enum log_level config_log_level(int level)
@@ -819,6 +860,35 @@ static int typed(struct config *c, const struct keyword *k,
 	return err;
 }
 
+static int get_tos(struct config *c, const struct where *w, const char *name,
+		   const char *s, int *v)
+{
+	if (*s >= '0' && *s <= '9')
+		return get_number(c, w, name, s, 0, CONFIG_TOS_MAX, v);
+
+	return choose(c, w, name, &tos_names, s, v);
+}
+
+/* IPQoS: a value for interactive traffic and one for bulk, or for both. */
+static int set_tos(struct config *c, const struct line *l)
+{
+	int interactive, bulk, err;
+
+	if (l->argc < 1 || l->argc > TOS_ARGS_MAX)
+		return fail(c, l->w, "IPQoS takes one value or two");
+
+	err = get_tos(c, l->w, "IPQoS", l->arg[0], &interactive);
+	if (!err)
+		err = get_tos(c, l->w, "IPQoS", l->arg[l->argc - 1], &bulk);
+
+	if (!err && *l->active && c->tos_interactive == CONFIG_UNSET) {
+		c->tos_interactive = interactive;
+		c->tos_bulk = bulk;
+	}
+
+	return err;
+}
+
 /* A keyword with a case of its own. */
 static int special(struct config *c, const struct keyword *k,
 		   const struct line *l)
@@ -865,6 +935,8 @@ static int special(struct config *c, const struct keyword *k,
 			err = add_item(c, w, &c->identities, k->name, arg[0]);
 
 		return err;
+	case S_IPQOS:
+		return set_tos(c, l);
 	case S_PORT:
 		err = one_arg(c, w, k->name, argc);
 		if (!err)
@@ -1371,6 +1443,12 @@ int config_finish(struct config *c, const char *host, const char *user,
 	if (!c->port)
 		c->port = CONFIG_DEFAULT_PORT;
 
+	/* As OpenSSH's: quick on its way for keystrokes, best effort else. */
+	if (c->tos_interactive == CONFIG_UNSET) {
+		c->tos_interactive = IPTOS_DSCP_EF;
+		c->tos_bulk = IPTOS_CLASS_CS0;
+	}
+
 	/* Only a HostName given is expanded: a host may hold a %. */
 	if (c->host_name)
 		err = expand(c, "HostName", &c->host_name, &t);
@@ -1488,6 +1566,16 @@ static void dump_list(FILE *f, const char *name, const struct config_list *l)
 		fprintf(f, "%s %s\n", name, l->item[i]);
 }
 
+static void dump_tos(FILE *f, int v)
+{
+	const char *name = choice_name(&tos_names, v);
+
+	if (!strcmp(name, UNKNOWN))
+		fprintf(f, " 0x%02x", v);
+	else
+		fprintf(f, " %s", name);
+}
+
 static void dump_special(FILE *f, const char *name, const struct config *c,
 			 const struct keyword *k)
 {
@@ -1501,6 +1589,12 @@ static void dump_special(FILE *f, const char *name, const struct config *c,
 		break;
 	case S_IDENTITY_FILE:
 		dump_list(f, name, &c->identities);
+		break;
+	case S_IPQOS:
+		fputs(name, f);
+		dump_tos(f, c->tos_interactive);
+		dump_tos(f, c->tos_bulk);
+		fputc('\n', f);
 		break;
 	case S_PORT:
 		fprintf(f, "%s %u\n", name, c->port);

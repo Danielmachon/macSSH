@@ -41,6 +41,9 @@
 /* IdentityAgent's value for the agent $SSH_AUTH_SOCK names. */
 #define CONFIG_AGENT_FROM_ENV	"SSH_AUTH_SOCK"
 #define CONFIG_ALIVE_COUNT_DEFAULT	3
+/* The largest byte IPQoS takes, and what none is. */
+#define CONFIG_TOS_MAX		255
+#define CONFIG_TOS_NONE		256
 /* A number, a yes or no, or a choice that no line has given yet. */
 #define CONFIG_UNSET		(-1)
 
@@ -111,6 +114,8 @@ struct config {
 	char *identity_agent;
 	bool identity_agent_set;
 	int request_tty;		/* an enum config_tty */
+	/* IPQoS: TOS bytes, or CONFIG_TOS_NONE to leave it to the system. */
+	int tos_interactive, tos_bulk;
 	int tcp_keep_alive;		/* an enum config_keepalive */
 	int alive_interval;		/* seconds, 0 for none */
 	int alive_count_max;

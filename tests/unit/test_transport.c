@@ -1062,6 +1062,49 @@ TEST(interfaces)
 		CHECK_EQ(status, 0);
 }
 
+/* Marks of IPv6 packets are an option of their own. */
+TEST(tcp_tos)
+{
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
+	const struct tcp_opts opts = { 0 };
+	struct sockaddr_in6 sin6 = {
+		.sin6_family = AF_INET6,
+		.sin6_addr = IN6ADDR_LOOPBACK_INIT,
+	};
+	struct transport *t;
+	int fd, tos = 0;
+	socklen_t len;
+	char port[16];
+
+	len = sizeof(sin6);
+
+	fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0 || bind(fd, (struct sockaddr *)&sin6, len)) {
+		printf("no IPv6 here: not tested\n");
+		close(fd);
+		return;
+	}
+
+	CHECK_EQ(listen(fd, 1), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin6, &len), 0);
+	snprintf(port, sizeof(port), "%u", ntohs(sin6.sin6_port));
+	CHECK_EQ(transport_tcp_new(&t, "::1", port, &opts), 0);
+	transport_set_tos(t, 8 << 2);
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(wait_open(t), 0);
+	CHECK_EQ(transport_pollfds(t, false, fds, ARRAY_SIZE(fds)), 1);
+	len = sizeof(tos);
+	CHECK_EQ(getsockopt(fds[0].fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, &len),
+		 0);
+	CHECK_EQ(tos, 8 << 2);
+	transport_set_tos(t, 0);
+	CHECK_EQ(getsockopt(fds[0].fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, &len),
+		 0);
+	CHECK_EQ(tos, 0);
+	transport_close(t);
+	close(fd);
+}
+
 /* From the address, or the interface, asked for. */
 TEST(tcp_source)
 {
@@ -1336,6 +1379,7 @@ int main(void)
 	RUN(tcp_family);
 	RUN(interface);
 	RUN(interfaces);
+	RUN(tcp_tos);
 	RUN(tcp_source);
 	RUN(tcp_fallback);
 	RUN(command_transport);

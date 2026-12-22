@@ -100,6 +100,12 @@ int conn_open(struct conn *c, const struct config *cfg,
 int conn_keyed(struct conn *c);
 
 /*
+ * Mark what is sent from now on as IPQoS has it for traffic that is
+ * @interactive, or bulk. Until then it is marked as interactive.
+ */
+void conn_mark(struct conn *c, bool interactive);
+
+/*
  * The next message for the session once keyed: 0, with it at @pl and
  * @len until the next call, or -EAGAIN when none has come. Messages of
  * the key exchange, IGNORE, DEBUG and UNIMPLEMENTED are taken here, as

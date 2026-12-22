@@ -278,6 +278,18 @@ TEST(command_line)
 	compare(text, (const char *const[]){ "-oTCPKeepAlive=no", "a",
 		NULL }, "tcpkeepalive false");
 
+	compare(text, (const char *const[]){ "-oIPQoS=EF none", "a", NULL },
+		"ipqos ef none");
+
+	/* Every DSCP, by number: named as OpenSSH names it, or not. */
+	for (int i = 0; i < 64; i++) {
+		char opt[32];
+
+		snprintf(opt, sizeof(opt), "-oIPQoS=%d %d", i << 2, i);
+		compare(text, (const char *const[]){ opt, "a", NULL },
+			"port 2222");
+	}
+
 	/* Where to connect from. */
 	compare(text, (const char *const[]){ "-b", "x", "-B", "y", "-b",
 		"127.0.0.2", "a", NULL }, "bindaddress 127.0.0.2");

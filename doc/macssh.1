@@ -349,6 +349,22 @@ and
 .BR auto ,
 the default, asks for a pseudo-terminal for a shell on a terminal.
 .TP
+.BI IPQoS " interactive " \fR[ bulk \fR]
+How to mark the packets sent, so that networks that care can treat
+them apart: the first value for sessions with a terminal, and until a
+session starts, the second for others; one value is for both.
+A value is the name of a DSCP,
+.BR af11 " to " af43 ", " cs0 " to " cs7 ", " ef ", " le " or " va ,
+a number from 0 to 255 for the whole byte in the IP header, or
+.B none
+to leave it as it is: as the system has it, or for the second value as
+the first has set it.
+Default
+.BR "ef cs0" .
+Not with
+.BR ProxyCommand ,
+which makes its own connection.
+.TP
 .BR TCPKeepAlive " yes | no | transport | all"
 Have the system find out, after two hours without traffic as Linux is
 set up, that the server's host is gone, so that a session does not hang

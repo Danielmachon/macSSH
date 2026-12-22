@@ -9,6 +9,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pty.h>
 #include <signal.h>
@@ -767,6 +768,62 @@ TEST(session)
 }
 
 /*
+ * Over TCP: a listener that runs sshd -i for one connection. IPQoS marks
+ * a session with a terminal as interactive, others as bulk.
+ */
+TEST(tcp)
+{
+	char log[PATH_SIZE], port[16], files[3 * PATH_SIZE];
+	const char *cmd;
+
+	cmd = strchr(proxy("tcp", NULL, log), ' ') + 1;
+
+	snprintf(files, sizeof(files), "UserKnownHostsFile %s/known_tcp",
+		 run_dir);
+
+	for (int tty = 0; tty < 2; tty++) {
+		struct sockaddr_in sin = { .sin_family = AF_INET };
+		socklen_t len = sizeof(sin);
+		struct result r;
+		pid_t pid;
+		int fd;
+
+		fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		CHECK_EQ(bind(fd, (struct sockaddr *)&sin, len), 0);
+		CHECK_EQ(listen(fd, 1), 0);
+		CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin, &len), 0);
+		snprintf(port, sizeof(port), "%u", ntohs(sin.sin_port));
+		pid = fork();
+		CHECK(pid >= 0);
+
+		if (!pid) {
+			int c = accept(fd, NULL, NULL);
+
+			dup2(c, STDIN_FILENO);
+			dup2(c, STDOUT_FILENO);
+			execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+			_exit(EXIT_FAILURE);
+		}
+
+		close(fd);
+		unlink(strchr(files, '/'));
+		MACSSH(&r, "-vvv", "-p", port, "-o", files, "-o",
+		       "StrictHostKeyChecking accept-new", "-o", identity,
+		       tty ? "-tt" : "-T", "127.0.0.1", "echo over tcp");
+		CHECK_EQ(waitpid(pid, NULL, 0), pid);
+		CHECK_EQ(r.status, 0);
+		has(r.out, "over tcp");
+
+		/* EF from the start, and CS0 for bulk. */
+		has(r.err, "packets are marked 0xb8\n");
+		CHECK_EQ(!strstr(r.err, "packets are marked 0x00\n"), tty);
+	}
+
+	unlink(strchr(files, '/'));
+}
+
+/*
  * The pty starts with the modes our terminal had before macssh made it
  * raw, as OpenSSH sends them: else ^C is no signal there, nothing is
  * echoed and lines end without CR.
@@ -1444,6 +1501,7 @@ int main(int argc, char **argv)
 	RUN(probe);
 	RUN(login);
 	RUN(session);
+	RUN(tcp);
 	RUN(pty_modes);
 	RUN(bulk);
 	RUN(keepalive);

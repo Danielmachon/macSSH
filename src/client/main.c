@@ -625,6 +625,9 @@ static int session(struct conn *c, const struct args *a)
 
 	o.command = command ? command : c->cfg->remote_command;
 	o.tty = want_tty(mode, o.command);
+
+	/* As OpenSSH: a session is interactive with a terminal. */
+	conn_mark(c, o.tty);
 	ret = session_run(c, &o);
 	free(command);
 

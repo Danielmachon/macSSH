@@ -173,6 +173,9 @@ TEST(known)
 	done(&r);
 }
 
+/* Whether tcp_option() makes the connection one for bulk traffic. */
+static bool bulk;
+
 /*
  * What a TCP connection to a listener here is like with @opt, if any:
  * the option @name of its socket, and its own address in @from.
@@ -207,6 +210,10 @@ static int tcp_option(const char *opt, int level, int name,
 	CHECK_EQ(transport_wait(r.c.t, true, NULL, 0, WAIT_MS), 0);
 	CHECK_EQ(transport_state(r.c.t), TRANSPORT_OPEN);
 	CHECK_EQ(transport_pollfds(r.c.t, true, fds, ARRAY_SIZE(fds)), 1);
+
+	if (bulk)
+		conn_mark(&r.c, false);
+
 	len = sizeof(value);
 	CHECK_EQ(getsockopt(fds[0].fd, level, name, &value, &len), 0);
 	len = sizeof(*from);
@@ -228,6 +235,20 @@ TEST(tcp_options)
 		 0);
 	CHECK_EQ(tcp_option("TCPKeepAlive all", SOL_SOCKET, SO_KEEPALIVE,
 			    &from), 1);
+
+	/* EF, and cs0 for bulk; none leaves what there was. */
+	CHECK_EQ(tcp_option(NULL, IPPROTO_IP, IP_TOS, &from), 46 << 2);
+	CHECK_EQ(tcp_option("IPQoS cs1 af11", IPPROTO_IP, IP_TOS, &from),
+		 8 << 2);
+	CHECK_EQ(tcp_option("IPQoS none", IPPROTO_IP, IP_TOS, &from), 0);
+	bulk = true;
+	CHECK_EQ(tcp_option(NULL, IPPROTO_IP, IP_TOS, &from), 0);
+	CHECK_EQ(tcp_option("IPQoS cs1 af11", IPPROTO_IP, IP_TOS, &from),
+		 10 << 2);
+	CHECK_EQ(tcp_option("IPQoS cs1 none", IPPROTO_IP, IP_TOS, &from),
+		 8 << 2);
+	bulk = false;
+
 	tcp_option("BindAddress 127.0.0.2", SOL_SOCKET, SO_KEEPALIVE, &from);
 	CHECK_EQ(from.sin_addr.s_addr, htonl(INADDR_LOOPBACK + 1));
 }

@@ -37,6 +37,8 @@ struct transport_ops {
 	int (*process)(struct transport *t, const struct pollfd *fds,
 		       size_t n);
 	void (*close)(struct transport *t);
+	/* Only for those that send IP packets of their own. */
+	void (*set_tos)(struct transport *t, int tos);
 };
 
 enum transport_state {
@@ -89,6 +91,15 @@ int transport_timeout(const struct transport *t);
  */
 int transport_process(struct transport *t, const struct pollfd *fds,
 		      size_t n);
+
+/*
+ * Mark the IP packets sent from now on, those of the connection attempts
+ * too, with @tos: the byte IPv4 calls type of service and IPv6 traffic
+ * class, whose upper six bits are the DSCP (RFC 2474). The system keeps
+ * the lower two to itself. Best effort: nothing depends on it. Returns
+ * whether there are such packets, as over TCP.
+ */
+bool transport_set_tos(struct transport *t, int tos);
 
 /* Close and free; accepts NULL. */
 void transport_close(struct transport *t);

@@ -24,6 +24,7 @@ struct tcp_transport {
 	struct fdio io;
 	char *host, *port;
 	struct tcp_opts opts;
+	int tos;		/* what packets are marked with; -1 for none */
 	struct tcp_addr *addrs;	/* to try, in order */
 	size_t naddrs, next;
 	uint64_t deadline;	/* of this attempt, 0 for none */
@@ -53,6 +54,30 @@ static void tcp_drop_socket(struct tcp_transport *tt)
 
 	tt->io.in = -1;
 	tt->io.out = -1;
+}
+
+/* Mark what the socket sends. An address family has its own option. */
+static void tcp_mark(const struct tcp_transport *tt)
+{
+	int fd = tt->io.in, family;
+	socklen_t len;
+
+	len = sizeof(family);
+	if (fd < 0 || tt->tos < 0 ||
+	    getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &family, &len))
+		return;
+
+	if (family == AF_INET6)
+		setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tt->tos,
+			   sizeof(tt->tos));
+	else
+		setsockopt(fd, IPPROTO_IP, IP_TOS, &tt->tos, sizeof(tt->tos));
+}
+
+static void tcp_set_tos(struct transport *t, int tos)
+{
+	to_tcp(t)->tos = tos;
+	tcp_mark(to_tcp(t));
 }
 
 /* Name the host, and the address being tried, for messages. */
@@ -114,6 +139,7 @@ static int tcp_try_next(struct tcp_transport *tt)
 
 		tt->io.in = fd;
 		tt->io.out = fd;
+		tcp_mark(tt);
 
 		err = tcp_bind_source(fd, sa->sa_family, &tt->opts);
 		if (err) {
@@ -300,6 +326,7 @@ static const struct transport_ops tcp_ops = {
 	.timeout = tcp_timeout,
 	.process = tcp_process,
 	.close = tcp_close,
+	.set_tos = tcp_set_tos,
 };
 
 int transport_tcp_new_addrs(struct transport **tp,
@@ -349,6 +376,7 @@ int transport_tcp_new(struct transport **tp, const char *host,
 	tt->io.in = -1;
 	tt->io.out = -1;
 	tt->opts = *opts;
+	tt->tos = -1;
 	tt->host = strdup(host);
 	tt->port = strdup(port);
 	if (!tt->host || !tt->port) {
