@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * The session loop against the scripted peer, without a login, which
- * the peer does not ask for: a command's input, output and exit status,
- * and our key exchange running across the server's messages.
+ * What runs once logged in, against the scripted peer, without a login,
+ * which the peer does not ask for: a session's input, output and exit
+ * status, our key exchange running across the server's messages, and
+ * -W, which has no session.
  */
 
 #include <errno.h>
@@ -15,10 +16,13 @@
 #include "../lib/tmpdir.h"
 #include "client/conn.h"
 #include "client/session.h"
+#include "client/stdiofwd.h"
 #include "core/ssh.h"
 #include "util/log.h"
 
 #define SCRIPT_MAX	8192
+/* The most of an output that is looked at. */
+#define SLURP_MAX	64
 #define KEXED		"version\nexpect-version\nkex\n"
 #define SESSION_HEX	"00000007 73657373696f6e"
 /* exec, wanting a reply. */
@@ -232,6 +236,162 @@ TEST(rekey_across_close)
 	close(null);
 }
 
+/* direct-tcpip to "h" port 7, from 127.0.0.1 port 65535, as OpenSSH. */
+#define TCPIP_HEX	"0000000c 6469726563742d7463706970 00000000 00200000 " \
+			"00008000 00000001 68 00000007 " ORIGIN_HEX
+#define ORIGIN_HEX	"00000009 3132372e302e302e31 0000ffff"
+/* direct-streamlocal@openssh.com to "/s". */
+#define UNIX_HEX	"0000001e 6469726563742d73747265616d6c6f63616c" \
+			"406f70656e7373682e636f6d 00000000 00200000 " \
+			"00008000 00000002 2f73 " ORIGIN_HEX
+#define OPENED		"packet 5b 00000000 00000005 00001000 00001000\n"
+
+/* -W to @to, with "in" and no end of it as stdin: the exit status. */
+static int forward(const struct fwdspec_end *to, const char *script,
+		   bool in_ends, char *got, size_t *n)
+{
+	int in[2], out[2], null = open("/dev/null", O_RDWR), ret;
+	struct stdiofwd_opts o = { .to = to, .err = null };
+	struct run r;
+
+	CHECK(!pipe(in) && !pipe(out));
+	CHECK_EQ(write(in[1], "in", 2), 2);
+
+	if (in_ends)
+		close(in[1]);
+
+	o.in = in[0];
+	o.out = out[1];
+	CHECK_EQ(start(&r, script), 0);
+	ret = stdiofwd_run(&r.c, &o);
+	CHECK_EQ(r.c.chans.n, 0);
+	stop(&r);
+	close(out[1]);
+	*n = slurp(out[0], got, SLURP_MAX);
+	close(in[0]);
+	close(out[0]);
+	close(null);
+
+	if (!in_ends)
+		close(in[1]);
+
+	return ret;
+}
+
+/* -W: no session, and what is sent and written is what goes through. */
+TEST(stdio_forward)
+{
+	const struct fwdspec_end host = { .has_host = true, .host = "h",
+					  .port = 7 };
+	const struct fwdspec_end path = { .path = "/s" };
+	char got[SLURP_MAX];
+	size_t n;
+
+	/* Our input ends first; an OpenSSH server is told as for sessions. */
+	CHECK_EQ(forward(&host, "version " OPENSSH_HEX "\nexpect-version\n"
+		"kex\n"
+		"expect 90 " TCPIP_HEX "\n" OPENED
+		"expect 80 " NO_MORE_HEX "\n"
+		"expect 94 00000005 00000002 696e\n"
+		"expect 96 00000005\n"
+		"packet 5e 00000000 00000002 6869\n"
+		"packet 60 00000000\n"
+		"expect 97 00000005\n"
+		"packet 61 00000000\n"
+		"sleep 300\n", true, got, &n), 0);
+	CHECK(!access(ok_path, F_OK));
+	CHECK(n == 2 && !memcmp(got, "hi", 2));
+
+	/* The server's end ends ours, though our input goes on. */
+	CHECK_EQ(forward(&path, KEXED
+		"expect 90 " UNIX_HEX "\n" OPENED
+		"expect 94 00000005 00000002 696e\n"
+		"packet 5e 00000000 00000002 6869\n"
+		"packet 60 00000000\n"
+		"expect 96 00000005\n"
+		"expect 97 00000005\n"
+		"packet 61 00000000\n"
+		"sleep 300\n", false, got, &n), 0);
+	CHECK(!access(ok_path, F_OK));
+	CHECK(n == 2 && !memcmp(got, "hi", 2));
+
+	/* What was read before that end still goes: there was no window. */
+	CHECK_EQ(forward(&host, KEXED
+		"expect 90 " TCPIP_HEX "\n"
+		"packet 5b 00000000 00000005 00000000 00001000\n"
+		"sleep 300\n"
+		"packet 60 00000000\n"
+		"sleep 300\n"
+		"packet 5d 00000000 00000010\n"
+		"expect 94 00000005 00000002 696e\n"
+		"expect 96 00000005\n"
+		"expect 97 00000005\n"
+		"packet 61 00000000\n"
+		"sleep 300\n", false, got, &n), 0);
+	CHECK(!access(ok_path, F_OK));
+	CHECK_EQ(n, 0);
+
+	/* Refused: nothing of our input goes, only our DISCONNECT. */
+	CHECK_EQ(forward(&host, KEXED
+		"expect 90 " TCPIP_HEX "\n"
+		"packet 5c 00000000 00000002 00000002 6e6f 00000000\n"
+		"expect 1\n", true, got, &n), SESSION_EXIT_ERROR);
+	CHECK(!access(ok_path, F_OK));
+	CHECK_EQ(n, 0);
+}
+
+/* The server's host keys are listened for, as in a session. */
+TEST(stdio_forward_host_keys)
+{
+	const struct fwdspec_end host = { .has_host = true, .host = "h",
+					  .port = 7 };
+	struct stdiofwd_opts o = { .to = &host };
+	int null = open("/dev/null", O_RDWR);
+	struct run r;
+
+	o.in = null;
+	o.out = null;
+	o.err = null;
+	CHECK_EQ(start(&r, KEXED
+		"expect 90 " TCPIP_HEX "\n" OPENED
+		"expect 96 00000005\n"
+		LISTED), 0);
+	CHECK_EQ(stdiofwd_run(&r.c, &o), SESSION_EXIT_ERROR);
+	stop(&r);
+	CHECK(!access(ok_path, F_OK));
+	close(null);
+}
+
+/* -W whose output cannot be written did not do its work. */
+TEST(stdio_forward_full)
+{
+	const struct fwdspec_end host = { .has_host = true, .host = "h",
+					  .port = 7 };
+	struct stdiofwd_opts o = { .to = &host };
+	int null = open("/dev/null", O_RDWR);
+	struct run r;
+	int full;
+
+	full = open("/dev/full", O_WRONLY);
+
+	o.in = null;
+	o.out = full;
+	o.err = null;
+	CHECK(null >= 0 && full >= 0);
+	CHECK_EQ(start(&r, KEXED
+		"expect 90 " TCPIP_HEX "\n" OPENED
+		"expect 96 00000005\n"
+		"packet 5e 00000000 00000002 6869\n"
+		"expect 97 00000005\n"
+		"packet 61 00000000\n"
+		"sleep 300\n"), 0);
+	CHECK_EQ(stdiofwd_run(&r.c, &o), SESSION_EXIT_ERROR);
+	stop(&r);
+	CHECK(!access(ok_path, F_OK));
+	close(null);
+	close(full);
+}
+
 /* Fill the pipe @fd until it takes no more: how much went. */
 static size_t fill(int fd)
 {
@@ -336,6 +496,9 @@ int main(int argc, char **argv)
 	RUN(no_more_sessions);
 	RUN(rekey_across_close);
 	RUN(late_reader);
+	RUN(stdio_forward);
+	RUN(stdio_forward_host_keys);
+	RUN(stdio_forward_full);
 	crypto_exit();
 
 	return test_result();

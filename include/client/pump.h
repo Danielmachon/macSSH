@@ -39,6 +39,11 @@ struct pump_opts {
 	const char *out_name, *err_name;
 	/* A socket out is shut down once the server's EOF came, all written. */
 	bool shut_out;
+	/*
+	 * The server's EOF ends the input too: what was read by then goes,
+	 * and our EOF after it.
+	 */
+	bool end_together;
 	/* CLOSE once both ways have ended and all is written. */
 	bool close_at_end;
 	/* CLOSE once out can no longer be written. */

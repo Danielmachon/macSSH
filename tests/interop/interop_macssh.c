@@ -9,6 +9,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pty.h>
 #include <signal.h>
@@ -17,7 +18,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1348,6 +1351,169 @@ TEST(reader_gone)
 	CHECK(!strcmp(buf, ""));
 }
 
+/* A listener on @addr which runs @cmd on each connection, until killed. */
+static pid_t serve(struct sockaddr *addr, socklen_t *len, const char *cmd)
+{
+	int fd = socket(addr->sa_family, SOCK_STREAM, 0);
+	pid_t pid;
+
+	CHECK(fd >= 0);
+	CHECK_EQ(bind(fd, addr, *len), 0);
+	CHECK_EQ(listen(fd, SOMAXCONN), 0);
+	CHECK_EQ(getsockname(fd, addr, len), 0);
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+
+	if (!pid) {
+		signal(SIGCHLD, SIG_IGN);
+
+		for (;;) {
+			int s = accept(fd, NULL, NULL);
+
+			if (s < 0)
+				_exit(EXIT_FAILURE);
+
+			if (!fork()) {
+				signal(SIGCHLD, SIG_DFL);
+				dup2(s, STDIN_FILENO);
+				dup2(s, STDOUT_FILENO);
+				close(s);
+				close(fd);
+				execl("/bin/sh", "sh", "-c", cmd, NULL);
+				_exit(EXIT_FAILURE);
+			}
+
+			close(s);
+		}
+	}
+
+	close(fd);
+
+	return pid;
+}
+
+static pid_t serve_tcp(unsigned int *port, const char *cmd)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET };
+	socklen_t len = sizeof(a);
+	pid_t pid;
+
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	pid = serve((struct sockaddr *)&a, &len, cmd);
+	*port = ntohs(a.sin_port);
+
+	return pid;
+}
+
+static void stop_serving(pid_t pid)
+{
+	kill(pid, SIGKILL);
+	waitpid(pid, NULL, 0);
+}
+
+/* What -W passes on, and that sshd saw no session. */
+TEST(stdio_forward)
+{
+	char log[PATH_SIZE], to[PATH_SIZE], path[2 * PATH_SIZE];
+	struct sockaddr_un un = { .sun_family = AF_UNIX };
+	static char sshd_log[OUT_MAX];
+	socklen_t len = sizeof(un);
+	unsigned int port;
+	struct result r;
+	pid_t pid;
+	FILE *f;
+
+	line_with_newline(sshd_log, sizeof(sshd_log));
+	put_known(sshd_log);
+
+	/* What reads to the end of our input, and answers then. */
+	snprintf(path, sizeof(path), "%s/upload", run_dir);
+	f = fopen(path, "w");
+	CHECK(f && !ftruncate(fileno(f), 3000000));
+
+	if (f)
+		fclose(f);
+
+	stdin_path = path;
+	pid = serve_tcp(&port, "wc -c");
+	snprintf(to, sizeof(to), "localhost:%u", port);
+	MACSSH(&r, "-o", proxy("stdio", "RekeyLimit 256K\n", log), "-o",
+	       identity, "-o", "RequestTTY force", "-W", to, HOST);
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "3000000\n"));
+	read_log(log, sshd_log, sizeof(sshd_log));
+	snprintf(to, sizeof(to), "originator 127.0.0.1 port 65535, target "
+		 "localhost port %u", port);
+	has(sshd_log, to);
+	has(sshd_log, "rtype no-more-sessions@openssh.com want_reply 0");
+	CHECK_EQ(count(sshd_log, "ctype session"), 0);
+	stop_serving(pid);
+
+	/* Nobody listens there any more. */
+	snprintf(to, sizeof(to), "127.0.0.1:%u", port);
+	MACSSH(&r, "-o", proxy("stdio-refused", NULL, log), "-o", identity,
+	       "-W", to, HOST);
+	CHECK_EQ(r.status, 255);
+	snprintf(to, sizeof(to), "%s would not connect to 127.0.0.1 port %u: ",
+		 HOST, port);
+	has(r.err, to);
+
+	/* A Unix socket. */
+	CHECK((size_t)snprintf(un.sun_path, sizeof(un.sun_path),
+			       "%s/stdio.sock", run_dir) <
+	      sizeof(un.sun_path));
+	unlink(un.sun_path);
+	pid = serve((struct sockaddr *)&un, &len, "wc -c");
+	MACSSH(&r, "-o", proxy("stdio-unix", NULL, log), "-o", identity,
+	       "-W", un.sun_path, HOST);
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "3000000\n"));
+	stop_serving(pid);
+	unlink(un.sun_path);
+	stdin_path = NULL;
+}
+
+/*
+ * -W as a ProxyCommand: the server is a jump host. The argument is
+ * written as in the manual, in quotes, or the shell would put the name
+ * of a file here that the brackets match in its place.
+ */
+TEST(jump_by_command)
+{
+	char log[PATH_SIZE], first[3 * PATH_SIZE], cmd[8 * PATH_SIZE];
+	char port_opt[32], match[32];
+	unsigned int port;
+	const char *sshd;
+	struct result r;
+	pid_t pid;
+	int fd;
+
+	put_known("");
+
+	/* The far sshd, as a server for each connection to it. */
+	sshd = proxy("stdio-far", NULL, log) + strlen("ProxyCommand ");
+	pid = serve_tcp(&port, sshd);
+	snprintf(first, sizeof(first), "%s", proxy("stdio-jump", NULL, log));
+	snprintf(cmd, sizeof(cmd), "ProxyCommand %s -F none -o "
+		 "'GlobalKnownHostsFile none' -o 'StrictHostKeyChecking "
+		 "accept-new' -o '%s' -o '%s' -W \"[%%h]:%%p\" jump-host",
+		 macssh_path, first, identity);
+	snprintf(port_opt, sizeof(port_opt), "%u", port);
+	snprintf(match, sizeof(match), "1:%u", port);
+	fd = open(match, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+	CHECK(fd >= 0);
+	close(fd);
+	MACSSH(&r, "-o", cmd, "-o", "StrictHostKeyChecking accept-new", "-o",
+	       identity, "-p", port_opt, "-o", "HostName 127.0.0.1", "-o",
+	       "ConnectTimeout 30", HOST, "echo through; exit 3");
+	unlink(match);
+	CHECK_EQ(r.status, 3);
+	CHECK(!strcmp(r.out, "through\n"));
+	has(r.err, "jump-host");
+	stop_serving(pid);
+}
+
 TEST(probe)
 {
 	static char want[OUT_MAX];
@@ -1407,6 +1573,8 @@ int main(int argc, char **argv)
 	RUN(hashed);
 	RUN(changed_and_revoked);
 	RUN(refusals);
+	RUN(stdio_forward);
+	RUN(jump_by_command);
 	RUN(probe);
 	RUN(login);
 	RUN(session);

@@ -66,6 +66,11 @@ macSSH 0.1 is the first release. Its supported features are below.
 - stdin, stdout and stderr are passed through, with EOF; the exit
   status is the remote command's, and a signal that ended it is named.
 - SendEnv, for example git's GIT_PROTOCOL.
+- `-W host:port`, or `-W path` for a Unix socket: stdin and stdout go
+  there from the server, with no session. As another's ProxyCommand it
+  makes the server a jump host (see Use).
+- An OpenSSH server is told to open no more sessions on the connection
+  than ours.
 - Keepalives: ServerAliveInterval and ServerAliveCountMax
   (keepalive@openssh.com).
 - git over macSSH: clone, fetch and push, protocol version 2 (see Use).
@@ -86,11 +91,11 @@ macSSH 0.1 is the first release. Its supported features are below.
 
 Classical algorithms of any kind (curve25519, Ed25519, ECDSA, RSA,
 sntrup761); password and keyboard-interactive login; port, agent and
-X11 forwarding; jump hosts (`-J`); escape sequences (`~.`); connection
-sharing; sftp and scp; OpenSSH certificates; compression; rekeying
-after a time; `-G`; `ssh://` addresses; reading key files with a
-passphrase. Most of these are planned after 0.1, each within the
-post-quantum rule.
+X11 forwarding; jump hosts by `-J` (see Use for one by ProxyCommand);
+escape sequences (`~.`); connection sharing; sftp and scp; OpenSSH
+certificates; compression; rekeying after a time; `-G`; `ssh://`
+addresses; reading key files with a passphrase. Most of these are
+planned after 0.1, each within the post-quantum rule.
 
 ## Servers
 
@@ -122,6 +127,8 @@ contributions.
 
     macssh [-qtTv] [-F file] [-l user] [-o option] [-p port] [--probe]
            [user@]host [command]
+    macssh [-qvT] [-F file] [-l user] [-o option] [-p port]
+           -W host:port [user@]host
 
 As with `ssh`: a command is run, or a shell on a pseudo-terminal;
 stdin, stdout, stderr and the exit status are the command's. git works
@@ -129,6 +136,12 @@ over it with `GIT_SSH_COMMAND=macssh` and `GIT_SSH_VARIANT=ssh` (or
 `git config ssh.variant ssh`), so that git passes ports and protocol
 version 2 as it does to OpenSSH: macssh has no `-G` for git to probe
 with yet.
+
+To reach a host through another, a jump host, let the one connection
+carry the other. Each is checked and protected on its own, and the jump
+host sees only the inner one's encrypted bytes:
+
+    macssh -o 'ProxyCommand macssh -W "[%h]:%p" jump-host' host
 
 You log in with an `ssh-mldsa44-ed25519` key, made by OpenSSH 10.6's
 `ssh-keygen -t mldsa44-ed25519`: from ssh-agent, or from

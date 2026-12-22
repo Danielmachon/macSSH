@@ -332,6 +332,9 @@ int pump_event(struct pump *p, int ev)
 	if (ev == CHANNEL_STDERR)
 		return keep(p, &p->err, p->o.err, p->err_gone);
 
+	if (ev == CHANNEL_EOF && p->o.end_together)
+		p->in_eof = true;
+
 	/* Its owner may free it now, before the pump works again. */
 	if (ev == CHANNEL_CLOSED || ev == CHANNEL_REFUSED)
 		p->ch = NULL;
