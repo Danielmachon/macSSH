@@ -391,6 +391,13 @@ only
 and
 .BR %r .
 What they stand for is not quoted for the shell that runs a command.
+.PP
+All of these but
+.B HostName
+and the two commands also take
+.BR ${ \fIVARIABLE\fP } ,
+the value of a variable of the environment.
+It is an error if the variable is not set.
 .SH PROTOCOL
 macssh offers these algorithms and extensions, and no others:
 .TP

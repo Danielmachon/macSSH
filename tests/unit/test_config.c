@@ -1001,6 +1001,57 @@ TEST(tokens)
 	}
 }
 
+/* ${VARIABLE}: not in commands, where the shell has its own. */
+TEST(variables)
+{
+	static const struct {
+		const char *line, *want;
+	} bad[] = {
+		{ "User ${MACSSH_NONE}", "User: the variable MACSSH_NONE" },
+		{ "User ${", "User: ${ is not ${VARIABLE}" },
+		{ "IdentityAgent /${}", "IdentityAgent: ${} is not ${VAR" },
+		{ "IdentityFile ~/${MACSSH_A", "IdentityFile: ${MACSSH_A is" },
+		{ "IdentityFile /${MACSSH_A}%", "IdentityFile: unknown" },
+		{ "User ${MACSSH_A}\\", "not a user name" },
+	};
+	struct config c;
+
+	CHECK_EQ(setenv("MACSSH_A", "a%h${B}", 1), 0);
+	CHECK_EQ(setenv("MACSSH_EMPTY", "", 1), 0);
+	unsetenv("MACSSH_NONE");
+
+	/* What it holds is not expanded again. */
+	config_init(&c);
+	parse(&c, "IdentityFile ~/${MACSSH_A}/%u$x$\n"
+		  "IdentityAgent /${MACSSH_EMPTY}.sock\n"
+		  "UserKnownHostsFile /${MACSSH_A}${MACSSH_A}\n"
+		  "RemoteCommand echo ${HOME}\nProxyCommand nc ${HOME}\n"
+		  "HostName ${home}\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK(!strcmp(c.identities.item[0], "/home/u/a%h${B}/u$x$"));
+	CHECK(!strcmp(c.identity_agent, "/.sock"));
+	CHECK(!strcmp(c.user_known_hosts.path[0], "/a%h${B}a%h${B}"));
+	CHECK(!strcmp(c.remote_command, "echo ${HOME}"));
+	CHECK(!strcmp(c.proxy_command, "nc ${HOME}"));
+	CHECK(!strcmp(c.host_name, "${home}"));
+	config_free(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		config_init(&c);
+		parse(&c, bad[i].line, "h", 0, NULL);
+		CHECK_EQ(finish(&c, "h"), -EINVAL);
+
+		if (!strstr(c.err, bad[i].want))
+			fprintf(stderr, "%s: %s\n", bad[i].line, c.err);
+
+		CHECK(strstr(c.err, bad[i].want));
+		config_free(&c);
+	}
+
+	unsetenv("MACSSH_A");
+	unsetenv("MACSSH_EMPTY");
+}
+
 /*
  * What OpenSSH has and macSSH not yet, where passing over a line would
  * change which lines apply or where macssh connects, is refused even
@@ -1317,6 +1368,7 @@ int main(void)
 	RUN(remote_command);
 	RUN(machine_name);
 	RUN(tokens);
+	RUN(variables);
 
 	return test_result();
 }

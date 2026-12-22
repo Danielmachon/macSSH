@@ -237,8 +237,8 @@ TEST(tokens)
 		"  HostName %h.Example.org\n"
 		"  User %u-%k-%n\n"
 		"  Port 2222\n"
-		"  RemoteCommand %C %h %i %j %k %L %l %n %p %r %u %%\n"
-		"  UserKnownHostsFile /kh/%C /%l/%u\n"
+		"  RemoteCommand %C %h %i %j %k %L %l %n %p %r %u %% ${HOME}\n"
+		"  UserKnownHostsFile /kh/%C /%l/%u ${HOME}/${PATH}\n"
 		COMMON;
 
 	compare(text, (const char *const[]){ "a", NULL },

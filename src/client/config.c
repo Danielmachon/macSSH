@@ -1192,12 +1192,14 @@ static int one_spelling(char **name)
 	return 0;
 }
 
-/* The User of the configuration, checked if tokens or -o made it. */
+/* The User of the configuration, checked if expanded or from -o. */
 static int expand_user(struct config *c, struct tokens *t)
 {
-	bool check = c->user_from_option || strchr(c->user, '%');
-	int err = expand(c, "User", &c->user, t, TOKENS_USER);
+	bool check = c->user_from_option || strchr(c->user, '%') ||
+		     strstr(c->user, VARIABLE_START);
+	int err;
 
+	err = expand(c, "User", &c->user, t, TOKENS_USER, true);
 	if (err)
 		return err;
 
@@ -1238,7 +1240,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 	/* Only a HostName given is expanded: a host may hold a %. */
 	if (c->host_name)
 		err = expand(c, "HostName", &c->host_name, &t,
-			     TOKENS_HOST);
+			     TOKENS_HOST, false);
 	else
 		err = set_string(&c->host_name, host);
 
@@ -1273,11 +1275,11 @@ int config_finish(struct config *c, const char *host, const char *user,
 
 	if (!err && c->proxy_command)
 		err = expand(c, "ProxyCommand", &c->proxy_command, &t,
-			     TOKENS_PROXY);
+			     TOKENS_PROXY, false);
 
 	if (!err && c->remote_command)
 		err = expand(c, "RemoteCommand", &c->remote_command, &t,
-			     TOKENS_ALL);
+			     TOKENS_ALL, false);
 
 	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
 	if (c->update_host_keys < 0)

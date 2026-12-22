@@ -92,8 +92,41 @@ static int put_token(struct config *c, const char *what, FILE *f,
 	return 0;
 }
 
+/*
+ * Write the value of the ${VARIABLE} at *@s, and move *@s to its }. One
+ * that is not set is an error, as with OpenSSH: a file or a user's name
+ * with a part missing is none that was meant.
+ */
+static int put_variable(struct config *c, const char *what, FILE *f,
+			const char **s)
+{
+	const char *name = *s + strlen(VARIABLE_START), *value;
+	size_t n = strcspn(name, "}");
+	int err = 0;
+	char *copy;
+
+	if (!n || !name[n])
+		return config_error(c, "%s: %s is not ${VARIABLE}", what, *s);
+
+	copy = strndup(name, n);
+	if (!copy)
+		return -ENOMEM;
+
+	value = getenv(copy);
+	if (value)
+		fputs(value, f);
+	else
+		err = config_error(c, "%s: the variable %s is not set", what,
+				   copy);
+
+	free(copy);
+	*s = name + n;
+
+	return err;
+}
+
 int expand(struct config *c, const char *what, char **s, struct tokens *t,
-	   const char *allowed)
+	   const char *allowed, bool env)
 {
 	char *out = NULL;
 	int err = 0;
@@ -107,6 +140,9 @@ int expand(struct config *c, const char *what, char **s, struct tokens *t,
 	for (const char *p = *s; !err && *p; p++) {
 		if (*p == '%')
 			err = put_token(c, what, f, t, allowed, *++p);
+		else if (env && !strncmp(p, VARIABLE_START,
+					 strlen(VARIABLE_START)))
+			err = put_variable(c, what, f, &p);
 		else
 			fputc(*p, f);
 	}
@@ -152,5 +188,5 @@ int expand_path(struct config *c, const char *what, char **path,
 {
 	int err = expand_home(c, path, t->value['d']);
 
-	return err ? err : expand(c, what, path, t, TOKENS_ALL);
+	return err ? err : expand(c, what, path, t, TOKENS_ALL, true);
 }
