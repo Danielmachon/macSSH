@@ -128,9 +128,14 @@ int transport_poll(struct transport *t, bool want_write, struct pollfd *fds,
 		   size_t nextra, int timeout_ms)
 {
 	size_t all = TRANSPORT_POLLFDS_MAX + nextra;
-	int n, ret;
+	int n = 0, ret;
 
-	n = transport_pollfds(t, want_write, fds, TRANSPORT_POLLFDS_MAX);
+	if (t) {
+		n = transport_pollfds(t, want_write, fds,
+				      TRANSPORT_POLLFDS_MAX);
+		timeout_ms = sooner(timeout_ms, transport_timeout(t));
+	}
+
 	if (n < 0) {
 		t->state = TRANSPORT_FAILED;
 		return n;
@@ -140,7 +145,7 @@ int transport_poll(struct transport *t, bool want_write, struct pollfd *fds,
 	for (size_t i = n; i < TRANSPORT_POLLFDS_MAX; i++)
 		fds[i] = (struct pollfd){ .fd = -1 };
 
-	ret = poll(fds, all, sooner(timeout_ms, transport_timeout(t)));
+	ret = poll(fds, all, timeout_ms);
 	if (ret < 0 && errno != EINTR)
 		return -errno;
 
@@ -148,7 +153,7 @@ int transport_poll(struct transport *t, bool want_write, struct pollfd *fds,
 	for (size_t i = 0; ret <= 0 && i < all; i++)
 		fds[i].revents = 0;
 
-	return transport_process(t, fds, n);
+	return t ? transport_process(t, fds, n) : 0;
 }
 
 int transport_wait(struct transport *t, bool want_write,

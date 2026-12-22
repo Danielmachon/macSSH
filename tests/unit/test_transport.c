@@ -1146,6 +1146,15 @@ TEST(poll_many)
 	close(ready[0]);
 	close(ready[1]);
 
+	/* With no transport, the others alone. */
+	CHECK_EQ(write(pipes[7][1], "x", 1), 1);
+	CHECK_EQ(transport_poll(NULL, true, fds, POLL_PIPES, 1000), 0);
+
+	for (int i = 0; i < POLL_PIPES; i++)
+		CHECK_EQ(extra[i].revents, i == 7 ? POLLIN : 0);
+
+	CHECK_EQ(read(pipes[7][0], &c, 1), 1);
+
 	/* transport_wait() takes only a few. */
 	CHECK_EQ(transport_wait(t, false, extra, TRANSPORT_WAIT_EXTRA_MAX + 1,
 				0), -EINVAL);

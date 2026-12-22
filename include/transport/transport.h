@@ -107,7 +107,8 @@ int transport_wait(struct transport *t, bool want_write,
 /*
  * The same for any number of descriptors, as an event loop has: @fds
  * holds TRANSPORT_POLLFDS_MAX entries for @t's, filled here, then the
- * @nextra of the caller, whose revents are set on return.
+ * @nextra of the caller, whose revents are set on return. @t may be
+ * NULL, to wait for the others alone.
  */
 int transport_poll(struct transport *t, bool want_write, struct pollfd *fds,
 		   size_t nextra, int timeout_ms);
