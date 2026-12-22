@@ -23,7 +23,7 @@ struct tcp_transport {
 	struct transport t;
 	struct fdio io;
 	char *host, *port;
-	int timeout_ms;
+	struct tcp_opts opts;
 	struct tcp_addr *addrs;	/* to try, in order */
 	size_t naddrs, next;
 	uint64_t deadline;	/* of this attempt, 0 for none */
@@ -112,8 +112,8 @@ static int tcp_try_next(struct tcp_transport *tt)
 
 		if (errno == EINPROGRESS) {
 			tt->t.state = TRANSPORT_CONNECTING;
-			tt->deadline = tt->timeout_ms > 0 ?
-				       now_ms() + tt->timeout_ms : 0;
+			tt->deadline = tt->opts.timeout_ms > 0 ?
+				       now_ms() + tt->opts.timeout_ms : 0;
 			return 0;
 		}
 
@@ -164,7 +164,7 @@ static int tcp_connect(struct transport *t)
 {
 	struct tcp_transport *tt = to_tcp(t);
 	const struct addrinfo hints = {
-		.ai_family = AF_UNSPEC,
+		.ai_family = tt->opts.family,
 		.ai_socktype = SOCK_STREAM,
 	};
 	struct addrinfo *ai;
@@ -286,7 +286,7 @@ static const struct transport_ops tcp_ops = {
 
 int transport_tcp_new_addrs(struct transport **tp,
 			    const struct tcp_addr *addrs, size_t n,
-			    int timeout_ms)
+			    const struct tcp_opts *opts)
 {
 	struct tcp_transport *tt;
 	int err;
@@ -294,7 +294,7 @@ int transport_tcp_new_addrs(struct transport **tp,
 	if (!n)
 		return -EINVAL;
 
-	err = transport_tcp_new(tp, "test", "0", timeout_ms);
+	err = transport_tcp_new(tp, "test", "0", opts);
 	if (err)
 		return err;
 
@@ -313,7 +313,7 @@ int transport_tcp_new_addrs(struct transport **tp,
 }
 
 int transport_tcp_new(struct transport **tp, const char *host,
-		      const char *port, int timeout_ms)
+		      const char *port, const struct tcp_opts *opts)
 {
 	struct tcp_transport *tt;
 
@@ -330,7 +330,7 @@ int transport_tcp_new(struct transport **tp, const char *host,
 	tt->t.state = TRANSPORT_NEW;
 	tt->io.in = -1;
 	tt->io.out = -1;
-	tt->timeout_ms = timeout_ms;
+	tt->opts = *opts;
 	tt->host = strdup(host);
 	tt->port = strdup(port);
 	if (!tt->host || !tt->port) {

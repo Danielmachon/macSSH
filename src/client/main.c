@@ -25,6 +25,7 @@
 #include "client/session.h"
 #include "crypto/crypto.h"
 #include "util/log.h"
+#include "util/mem.h"
 
 /* As OpenSSH, 255 for macssh's own failures; 1 is a refusal. */
 #define EXIT_REACHED	0
@@ -36,7 +37,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:Ghl:o:p:qtTvVx"
+#define SHORT_OPTS	"+:46F:Ghl:o:p:qtTvVx"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -47,6 +48,9 @@
 #define SSH_DIR		".ssh"
 /* What -x stands for. */
 #define NO_X11_OPT	"ForwardX11 no"
+/* What -4 and -6 are for AddressFamily. */
+#define FAMILY_IPV4	"inet"
+#define FAMILY_IPV6	"inet6"
 /* "Port " and a port number. */
 #define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
 
@@ -74,6 +78,7 @@ struct args {
 	bool help, version, selftest, probe, dump, no_x11;
 	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
+	const char *family;	/* AddressFamily's value for -4 or -6 */
 	const char *user;	/* -l or user@, whichever came first */
 	char *host;
 	char **command;		/* NULL-terminated, maybe empty */
@@ -85,7 +90,7 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-GqtTvx] [-F file] [-l user] [-o option] "
+	fprintf(f, "usage: macssh [-46GqtTvx] [-F file] [-l user] [-o option] "
 		"[-p port] [--probe] [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
@@ -215,6 +220,12 @@ static int parse_opts(int argc, char **argv, struct args *a)
 	while ((c = getopt_long(argc, argv, SHORT_OPTS, long_opts, NULL)) !=
 	       -1) {
 		switch (c) {
+		case '4':
+			a->family = FAMILY_IPV4;
+			break;
+		case '6':
+			a->family = FAMILY_IPV6;
+			break;
 		case 'F':
 			a->config = optarg;
 			break;
@@ -426,6 +437,13 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 		 const char *login)
 {
 	int err;
+
+	/* As OpenSSH: the last of -4 and -6, over any AddressFamily. */
+	if (a->family) {
+		err = config_set(cfg, "AddressFamily", a->family);
+		if (err)
+			return err;
+	}
 
 	for (size_t i = 0; i < a->n_opts; i++) {
 		const char *text = a->opts[i].text;

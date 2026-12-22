@@ -201,7 +201,7 @@ TEST(usage)
 
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
-	has(r.err, "usage: macssh [-GqtTvx]");
+	has(r.err, "usage: macssh [-46GqtTvx]");
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
@@ -285,6 +285,14 @@ TEST(dump)
 	has(r.out, "\npermitlocalcommand no\n");
 	has(r.out, "\nrequesttty false\n");
 	has(r.out, "\nforwardagent no\n");
+
+	/* The last of -4 and -6 counts, over -o. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "AddressFamily=inet6", "-4", "h");
+	has(r.out, "\naddressfamily inet\n");
+	MACSSH(&r, "-F", "none", "-G", "-46", "h");
+	has(r.out, "\naddressfamily inet6\n");
+	MACSSH(&r, "-F", "none", "-G", "-64", "h");
+	has(r.out, "\naddressfamily inet\n");
 
 	/* RefuseConnection ends it, as OpenSSH's does, -G or not. */
 	MACSSH(&r, "-F", "none", "-G", "-o", "RefuseConnection=closed", "h");

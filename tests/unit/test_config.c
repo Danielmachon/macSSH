@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -922,6 +923,35 @@ TEST(not_yet)
 	config_free(&c);
 }
 
+/* A value from an option of its own: as it is, before others count. */
+TEST(set)
+{
+	struct config c;
+
+	config_init(&c);
+	CHECK_EQ(config_set(&c, "AddressFamily", "INET"), 0);
+	CHECK_EQ(config_option(&c, "AddressFamily=inet6"), 0);
+	CHECK_EQ(config_set(&c, "IgnoreUnknown", "a \"b#= "), 0);
+	CHECK(!strcmp(c.ignore_unknown, "a \"b#= "));
+	CHECK_EQ(config_set(&c, "AddressFamily", "ipx"), -EINVAL);
+	CHECK(strstr(c.err, "AddressFamily"));
+	CHECK_EQ(config_set(&c, "NoSuchKeyword", "x"), -EINVAL);
+	CHECK_EQ(config_set(&c, "ProxyCommand", "x"), -EINVAL);
+	CHECK_EQ(config_set(&c, "RemoteCommand", "x"), -EINVAL);
+
+	/* An address of the other family is no address: as typed. */
+	CHECK_EQ(finish(&c, "0::1"), 0);
+	CHECK_EQ(c.address_family, AF_INET);
+	CHECK(!strcmp(c.host_name, "0::1"));
+	config_free(&c);
+
+	config_init(&c);
+	CHECK_EQ(finish(&c, "0::1"), 0);
+	CHECK_EQ(c.address_family, AF_UNSPEC);
+	CHECK(!strcmp(c.host_name, "::1"));
+	config_free(&c);
+}
+
 /* -G's lines, in OpenSSH's order and words, for a finished config. */
 TEST(dump)
 {
@@ -930,6 +960,7 @@ TEST(dump)
 		"user someone\n"
 		"hostname real\n"
 		"port 2222\n"
+		"addressfamily any\n"
 		"batchmode no\n"
 		"compression no\n"
 		"controlmaster false\n"
@@ -1189,6 +1220,7 @@ int main(void)
 	RUN(not_options);
 	RUN(read);
 	RUN(session);
+	RUN(set);
 	RUN(dump);
 	RUN(log_levels);
 	RUN(ignore_unknown);

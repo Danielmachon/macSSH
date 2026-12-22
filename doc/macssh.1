@@ -4,7 +4,7 @@
 macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
-.RB [ \-GqtTvx ]
+.RB [ \-46GqtTvx ]
 .RB [ \-F
 .IR file ]
 .RB [ \-l
@@ -68,6 +68,11 @@ to learn that it takes OpenSSH's options, and then passes ports and
 .B "\-o SendEnv=GIT_PROTOCOL"
 as it does to OpenSSH.
 .SH OPTIONS
+.TP
+.BR \-4 ", " \-6
+Connect to IPv4 addresses only, or to IPv6 addresses only.
+The last one given counts, over any
+.BR AddressFamily .
 .TP
 .BI \-F " file"
 Read the configuration from
@@ -189,6 +194,13 @@ for TCP.
 .BR BatchMode " yes | no"
 Never ask anything: a host key that is not known is then refused, as
 if there were no terminal to ask on. Default no.
+.TP
+.BR AddressFamily " any | inet | inet6"
+Which of the host's addresses to connect to: its IPv4 ones with
+.BR inet ,
+its IPv6 ones with
+.BR inet6 .
+Default any.
 .TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange;

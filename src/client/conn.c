@@ -291,6 +291,10 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 static int start_transport(struct conn *c)
 {
 	const struct config *cfg = c->cfg;
+	const struct tcp_opts opts = {
+		.family = cfg->address_family,
+		.timeout_ms = cfg->connect_timeout * MS_PER_SEC,
+	};
 	char port[CONFIG_PORT_SIZE];
 	int err;
 
@@ -298,8 +302,7 @@ static int start_transport(struct conn *c)
 		err = transport_command_new(&c->t, cfg->proxy_command);
 	} else {
 		snprintf(port, sizeof(port), "%u", cfg->port);
-		err = transport_tcp_new(&c->t, cfg->host_name, port,
-					cfg->connect_timeout * MS_PER_SEC);
+		err = transport_tcp_new(&c->t, cfg->host_name, port, &opts);
 	}
 
 	if (!err)

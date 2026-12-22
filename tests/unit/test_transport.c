@@ -290,6 +290,7 @@ static int wait_open(struct transport *t)
 
 static int tcp_setup_host(struct fixture *f, const char *host)
 {
+	const struct tcp_opts opts = { .timeout_ms = 5000 };
 	struct pollfd pfd;
 	uint64_t deadline;
 	int err, fd;
@@ -300,7 +301,7 @@ static int tcp_setup_host(struct fixture *f, const char *host)
 	if (listen_fd < 0)
 		return listen_fd;
 
-	err = transport_tcp_new(&f->t, host, listen_port, 5000);
+	err = transport_tcp_new(&f->t, host, listen_port, &opts);
 	if (!err)
 		err = transport_connect(f->t);
 
@@ -796,10 +797,10 @@ static void closed_port(char *port, size_t len)
 }
 
 /* Connect, then run until it is open or fails; the error, or 0. */
-static int tcp_try(const char *host, const char *port, int timeout_ms,
-		   struct transport **tp)
+static int tcp_try(const char *host, const char *port,
+		   const struct tcp_opts *opts, struct transport **tp)
 {
-	int err = transport_tcp_new(tp, host, port, timeout_ms);
+	int err = transport_tcp_new(tp, host, port, opts);
 
 	if (!err)
 		err = transport_connect(*tp);
@@ -813,6 +814,7 @@ static int tcp_try(const char *host, const char *port, int timeout_ms,
 /* The TCP transport on its own terms. */
 TEST(tcp_transport)
 {
+	const struct tcp_opts opts = { .timeout_ms = 1000 };
 	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
 	socklen_t sl = sizeof(int);
 	struct transport *t;
@@ -820,18 +822,18 @@ TEST(tcp_transport)
 	char port[16];
 	int on = 0;
 
-	CHECK_EQ(transport_tcp_new(&t, "", "22", 0), -EINVAL);
+	CHECK_EQ(transport_tcp_new(&t, "", "22", &opts), -EINVAL);
 	CHECK(!t);
 
 	/* Nobody listening. */
 	closed_port(port, sizeof(port));
-	CHECK_EQ(tcp_try("127.0.0.1", port, 1000, &t), -ECONNREFUSED);
+	CHECK_EQ(tcp_try("127.0.0.1", port, &opts, &t), -ECONNREFUSED);
 	CHECK_EQ(transport_state(t), TRANSPORT_FAILED);
 	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
 	transport_close(t);
 
 	/* An unknown service is found out without asking the network. */
-	CHECK_EQ(tcp_try("127.0.0.1", "no-such-service-x", 0, &t),
+	CHECK_EQ(tcp_try("127.0.0.1", "no-such-service-x", &opts, &t),
 		 -EHOSTUNREACH);
 	CHECK(strstr(transport_desc(t), "no-such-service-x: "));
 	transport_close(t);
@@ -852,6 +854,37 @@ TEST(tcp_transport)
 	CHECK_EQ(tcp_setup_host(&f, "localhost"), 0);
 	CHECK(strstr(transport_desc(f.t), "localhost port"));
 	fixture_teardown(&f);
+}
+
+/* Only addresses of the family asked for. */
+TEST(tcp_family)
+{
+	struct tcp_opts opts = { .family = AF_INET };
+	static const struct {
+		int family;
+		const char *host;
+	} other[] = {
+		{ AF_INET, "::1" },
+		{ AF_INET6, "127.0.0.1" },
+	};
+	struct transport *t;
+	char port[16];
+
+	closed_port(port, sizeof(port));
+
+	for (size_t i = 0; i < ARRAY_SIZE(other); i++) {
+		opts.family = other[i].family;
+		CHECK_EQ(tcp_try(other[i].host, port, &opts, &t),
+			 -EHOSTUNREACH);
+		CHECK(strstr(transport_desc(t), other[i].host));
+		CHECK(!strstr(transport_desc(t), "("));
+		transport_close(t);
+	}
+
+	opts.family = AF_INET;
+	CHECK_EQ(tcp_try("localhost", port, &opts, &t), -ECONNREFUSED);
+	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
+	transport_close(t);
 }
 
 static struct tcp_addr loopback(const char *port)
@@ -891,6 +924,7 @@ static int full_listener(char *port, size_t len, int *filler)
 /* Each address in turn: refused, then timed out, then the right one. */
 TEST(tcp_fallback)
 {
+	const struct tcp_opts opts = { .timeout_ms = 200 };
 	char closed[16], full[16];
 	struct tcp_addr addrs[3];
 	int full_fd, filler, fd;
@@ -907,7 +941,7 @@ TEST(tcp_fallback)
 
 	/* Only the full one: -ETIMEDOUT after the timeout, not before. */
 	addrs[0] = loopback(full);
-	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 1, 200), 0);
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 1, &opts), 0);
 	t0 = now_ms();
 	CHECK_EQ(transport_connect(t), 0);
 	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
@@ -919,7 +953,7 @@ TEST(tcp_fallback)
 	addrs[0] = loopback(closed);
 	addrs[1] = loopback(full);
 	addrs[2] = loopback(listen_port);
-	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 3, 200), 0);
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 3, &opts), 0);
 	t0 = now_ms();
 	CHECK_EQ(transport_connect(t), 0);
 	CHECK_EQ(wait_open(t), 0);
@@ -1095,6 +1129,7 @@ int main(void)
 	RUN(memory_limits);
 	RUN(fd_transport);
 	RUN(tcp_transport);
+	RUN(tcp_family);
 	RUN(tcp_fallback);
 	RUN(command_transport);
 	RUN(suite);

@@ -108,13 +108,19 @@ int transport_wait(struct transport *t, bool want_write,
  */
 int transport_fd_new(struct transport **t, int in, int out);
 
+/* How a TCP transport connects; all zero is as the system does it. */
+struct tcp_opts {
+	int family;	/* AF_INET or AF_INET6 for that one only */
+	int timeout_ms;	/* the most for each address, if above 0 */
+};
+
 /*
  * TCP transport to @host and @port, a name or number each. Connecting
- * resolves the name, which blocks, then tries each address in turn,
- * each for at most @timeout_ms milliseconds if that is above 0.
+ * resolves the name, which blocks, then tries each address in turn, as
+ * @opts says.
  */
 int transport_tcp_new(struct transport **t, const char *host,
-		      const char *port, int timeout_ms);
+		      const char *port, const struct tcp_opts *opts);
 
 /*
  * Command transport, like OpenSSH's ProxyCommand: /bin/sh -c

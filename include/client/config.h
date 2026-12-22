@@ -91,6 +91,7 @@ struct config {
 	char *proxy_command;		/* NULL for "none" or until set */
 	bool proxy_command_set;
 	/* Numbers, yes or no (1, 0) and choices: CONFIG_UNSET until set. */
+	int address_family;		/* AF_INET, AF_INET6 or AF_UNSPEC */
 	int connect_timeout;		/* seconds; unset or 0 for none */
 	struct config_files user_known_hosts, global_known_hosts;
 	int strict;			/* an enum config_strict */
@@ -129,6 +130,12 @@ const char *config_keyword(size_t i);
 
 /* One option, as given to -o. Host lines are not taken here. */
 int config_option(struct config *c, const char *opt);
+
+/*
+ * The one value of @keyword, which is no command, from an option of its
+ * own, such as -4: @value as it is, whatever is in it.
+ */
+int config_set(struct config *c, const char *keyword, const char *value);
 
 /*
  * Take the @len bytes of @text, named @file in messages, for the host

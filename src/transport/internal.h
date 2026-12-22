@@ -45,6 +45,6 @@ struct tcp_addr {
  */
 int transport_tcp_new_addrs(struct transport **t,
 			    const struct tcp_addr *addrs, size_t n,
-			    int timeout_ms);
+			    const struct tcp_opts *opts);
 
 #endif

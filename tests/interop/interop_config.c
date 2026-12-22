@@ -265,6 +265,14 @@ TEST(command_line)
 	compare(text, (const char *const[]){ "b", NULL },
 		"stricthostkeychecking ask");
 
+	/* Address families, also for an address of the other one. */
+	compare(text, (const char *const[]){ "-4", "-6", "-o",
+		"AddressFamily=any", "a", NULL }, "addressfamily inet6");
+	compare(text, (const char *const[]){ "-4", "0::1", NULL },
+		"hostname 0::1");
+	compare(text, (const char *const[]){ "-6", "0::1", NULL },
+		"hostname ::1");
+
 	/* What OpenSSH's scp and sftp pass. */
 	compare(text, (const char *const[]){
 		"-x", "-oPermitLocalCommand=no", "-oClearAllForwardings=yes",

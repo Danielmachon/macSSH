@@ -86,6 +86,14 @@ static const struct choices flags = {
 	},
 };
 
+static const struct choices families = {
+	"any, inet or inet6", NULL, {
+		{ "inet", AF_INET },
+		{ "inet6", AF_INET6 },
+		{ "any", AF_UNSPEC },
+	},
+};
+
 /* What macSSH does not do yet: only its "no" is taken. */
 static const struct choices only_no = {
 	"no", "not in macSSH yet", {
@@ -200,6 +208,7 @@ struct keyword {
  * and in dump_special().
  */
 static const struct keyword keywords[] = {
+	CHOICE("AddressFamily", address_family, families, AF_UNSPEC),
 	FLAG("BatchMode", batch_mode, 0),
 	FIXED("CASignatureAlgorithms", NULL),
 	FIXED("Ciphers", KEX_AES256_GCM "," KEX_CHACHA20),
@@ -901,6 +910,24 @@ static void say_ignored(const struct where *w, const char *keyword)
 		log_debug("-o: ignoring unknown keyword %s", keyword);
 }
 
+static int take_keyword(struct config *c, const struct keyword *k,
+			const struct line *l)
+{
+	switch (k->type) {
+	case T_FIXED:
+		return fail(c, l->w, "%s: macSSH's algorithms are fixed "
+			    "(mlkem768x25519-sha256, ssh-mldsa44-ed25519, "
+			    "AES-256-GCM or ChaCha20-Poly1305), there is no "
+			    "choice to make", k->name);
+	case T_LATER:
+		return fail(c, l->w, "%s: not in macSSH yet", k->name);
+	case T_SPECIAL:
+		return special(c, k, l);
+	default:
+		return typed(c, k, l);
+	}
+}
+
 /*
  * One line, which may be changed. *@active says whether the lines apply
  * to the host, and a Host line changes it; @host is NULL for -o.
@@ -952,17 +979,7 @@ static int take_line(struct config *c, const struct where *w, char *s,
 	l.arg = argv + 1;
 	l.argc = argc - 1;
 
-	if (k->type == T_FIXED)
-		err = fail(c, w, "%s: macSSH's algorithms are fixed "
-			   "(mlkem768x25519-sha256, ssh-mldsa44-ed25519, "
-			   "AES-256-GCM or ChaCha20-Poly1305), there is no "
-			   "choice to make", k->name);
-	else if (k->type == T_LATER)
-		err = fail(c, w, "%s: not in macSSH yet", k->name);
-	else if (k->type == T_SPECIAL)
-		err = special(c, k, &l);
-	else
-		err = typed(c, k, &l);
+	err = take_keyword(c, k, &l);
 
 out:
 	free(raw);
@@ -987,6 +1004,30 @@ int config_option(struct config *c, const char *opt)
 	trim(s);
 	err = take_line(c, &w, s, NULL, &active);
 	free(s);
+
+	return err;
+}
+
+int config_set(struct config *c, const char *keyword, const char *value)
+{
+	const struct keyword *k = find_keyword(keyword);
+	const struct where w = { 0 };
+	bool active = true;
+	struct line l = { .w = &w, .active = &active, .argc = 1 };
+	char *arg;
+	int err;
+
+	/* A command is taken from its whole line, which this has not. */
+	if (!k || is_command(k))
+		return -EINVAL;
+
+	arg = strdup(value);
+	if (!arg)
+		return -ENOMEM;
+
+	l.arg = &arg;
+	err = take_keyword(c, k, &l);
+	free(arg);
 
 	return err;
 }
@@ -1230,10 +1271,11 @@ static bool shell_safe(const char *s, const char *also)
  * The one address @name writes, in its usual form at @out: false if it
  * writes none. A numeric host is not looked up, so this does not block.
  */
-static bool numeric_address(const char *name, char out[NI_MAXHOST])
+static bool numeric_address(const char *name, int family,
+			    char out[NI_MAXHOST])
 {
 	const struct addrinfo hints = {
-		.ai_family = AF_UNSPEC,
+		.ai_family = family,
 		.ai_socktype = SOCK_STREAM,
 		.ai_flags = AI_NUMERICHOST,
 	};
@@ -1255,13 +1297,13 @@ static bool numeric_address(const char *name, char out[NI_MAXHOST])
  * Give the host name *@name one spelling, as OpenSSH's ssh.c does: an
  * address its usual form, unless only case tells them apart, and a name
  * in lower case. What looks like an address but is none, such as one
- * with a scope unknown here, stays as it is.
+ * with a scope unknown here or not of @family, stays as it is.
  */
-static int one_spelling(char **name)
+static int one_spelling(char **name, int family)
 {
 	char addr[NI_MAXHOST], *s = *name;
 
-	if (numeric_address(s, addr)) {
+	if (numeric_address(s, family, addr)) {
 		if (!strcasecmp(s, addr))
 			return 0;
 
@@ -1304,6 +1346,13 @@ int config_finish(struct config *c, const char *host, const char *user,
 			return -ENOMEM;
 	}
 
+	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
+		const struct keyword *k = &keywords[i];
+
+		if (in_int(k) && *int_field(c, k) == CONFIG_UNSET)
+			*int_field(c, k) = k->def;
+	}
+
 	if (!c->port)
 		c->port = CONFIG_DEFAULT_PORT;
 
@@ -1314,7 +1363,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 		err = set_string(&c->host_name, host);
 
 	if (!err)
-		err = one_spelling(&c->host_name);
+		err = one_spelling(&c->host_name, c->address_family);
 
 	if (!err)
 		err = set_string(&c->user, login);
@@ -1378,13 +1427,6 @@ int config_finish(struct config *c, const char *host, const char *user,
 
 	if (!err && c->identity_agent)
 		err = tilde(c, &c->identity_agent, home);
-
-	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
-		const struct keyword *k = &keywords[i];
-
-		if (in_int(k) && *int_field(c, k) == CONFIG_UNSET)
-			*int_field(c, k) = k->def;
-	}
 
 	return err;
 }
