@@ -353,6 +353,26 @@ TEST(errors)
 		teardown(&s);
 	}
 
+	/* Before anything was sent: what failed, and why. */
+	{
+		const struct tcp_opts opts = { 0 };
+		struct state s;
+
+		setup(&s, NULL);
+		CHECK_EQ(transport_tcp_new(&s.c.t, "h", "23", &opts), 0);
+		explain(&s.c, -ECONNREFUSED);
+		has("error: h port 23: Connection refused\n");
+		explain(&s.c, -ENOENT);
+		has("error: h port 23\n");
+		explain(&s.c, -EAGAIN);
+		has("error: h port 23\n");
+		s.c.out_bytes = 1;
+		explain(&s.c, -ECONNREFUSED);
+		has("error: example.org: Connection refused\n");
+		transport_close(s.c.t);
+		teardown(&s);
+	}
+
 	/* A key exchange message the kex code could not parse. */
 	{
 		struct state s;

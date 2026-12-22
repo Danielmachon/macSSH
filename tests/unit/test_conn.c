@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#define _GNU_SOURCE	/* RTLD_NEXT */
+
+#include <dlfcn.h>
 #include <errno.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <pty.h>
@@ -170,6 +175,85 @@ TEST(known)
 	CHECK_MEM(r.c.host_pub, pub, sizeof(pub));
 	CHECK(r.c.kexinit.len > 0 && r.c.kexinit.data[0] == SSH_MSG_KEXINIT);
 	done(&r);
+}
+
+/* Whether tcp_option() makes the connection one for bulk traffic. */
+static bool bulk;
+
+/*
+ * What a TCP connection to a listener here is like with @opt, if any:
+ * the option @name of its socket, and its own address in @from.
+ */
+static int tcp_option(const char *opt, int level, int name,
+		      struct sockaddr_in *from)
+{
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX] = { 0 };
+	struct conn_opts o = { .ssh_dir = ssh_dir };
+	struct sockaddr_in sin = {
+		.sin_family = AF_INET,
+		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+	};
+	int fd, value = -1;
+	socklen_t len;
+	struct run r;
+
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	len = sizeof(sin);
+	CHECK_EQ(bind(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	CHECK_EQ(listen(fd, 1), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin, &len), 0);
+
+	config_init(&r.cfg);
+
+	if (opt)
+		CHECK_EQ(config_option(&r.cfg, opt), 0);
+
+	r.cfg.port = ntohs(sin.sin_port);
+	CHECK_EQ(config_finish(&r.cfg, "127.0.0.1", NULL, dir, "u"), 0);
+	CHECK_EQ(conn_open(&r.c, &r.cfg, &o), 0);
+	CHECK_EQ(transport_state(r.c.t), TRANSPORT_OPEN);
+	CHECK_EQ(transport_pollfds(r.c.t, true, fds, ARRAY_SIZE(fds)), 1);
+
+	if (bulk)
+		conn_mark(&r.c, false);
+
+	len = sizeof(value);
+	CHECK_EQ(getsockopt(fds[0].fd, level, name, &value, &len), 0);
+	len = sizeof(*from);
+	CHECK_EQ(getsockname(fds[0].fd, (struct sockaddr *)from, &len), 0);
+	done(&r);
+	close(fd);
+
+	return value;
+}
+
+/* The keywords for TCP reach the socket. */
+TEST(tcp_options)
+{
+	struct sockaddr_in from;
+
+	CHECK_EQ(tcp_option(NULL, SOL_SOCKET, SO_KEEPALIVE, &from), 1);
+	CHECK_EQ(from.sin_addr.s_addr, htonl(INADDR_LOOPBACK));
+	CHECK_EQ(tcp_option("TCPKeepAlive no", SOL_SOCKET, SO_KEEPALIVE, &from),
+		 0);
+	CHECK_EQ(tcp_option("TCPKeepAlive all", SOL_SOCKET, SO_KEEPALIVE,
+			    &from), 1);
+
+	/* EF, and cs0 for bulk; none leaves what there was. */
+	CHECK_EQ(tcp_option(NULL, IPPROTO_IP, IP_TOS, &from), 46 << 2);
+	CHECK_EQ(tcp_option("IPQoS cs1 af11", IPPROTO_IP, IP_TOS, &from),
+		 8 << 2);
+	CHECK_EQ(tcp_option("IPQoS none", IPPROTO_IP, IP_TOS, &from), 0);
+	bulk = true;
+	CHECK_EQ(tcp_option(NULL, IPPROTO_IP, IP_TOS, &from), 0);
+	CHECK_EQ(tcp_option("IPQoS cs1 af11", IPPROTO_IP, IP_TOS, &from),
+		 10 << 2);
+	CHECK_EQ(tcp_option("IPQoS cs1 none", IPPROTO_IP, IP_TOS, &from),
+		 8 << 2);
+	bulk = false;
+
+	tcp_option("BindAddress 127.0.0.2", SOL_SOCKET, SO_KEEPALIVE, &from);
+	CHECK_EQ(from.sin_addr.s_addr, htonl(INADDR_LOOPBACK + 1));
 }
 
 /*
@@ -795,6 +879,149 @@ TEST(timeout_not_ours)
 	}
 }
 
+/* How many look-ups are still to fail, and how: as without a network. */
+static int no_network, lookup_error = EAI_AGAIN, lookup_errno;
+
+/* In place of the C library's, which they call. */
+const char *gai_strerror(int error)
+{
+	typeof(gai_strerror) *real;
+
+	real = (typeof(real))dlsym(RTLD_NEXT, "gai_strerror");
+	errno = 0;
+
+	return real(error);
+}
+
+int getaddrinfo(const char *host, const char *port,
+		const struct addrinfo *hints, struct addrinfo **ai)
+{
+	typeof(getaddrinfo) *real;
+
+	if (no_network && !(hints->ai_flags & AI_NUMERICHOST)) {
+		no_network--;
+		errno = lookup_errno;
+		return lookup_error;
+	}
+
+	real = (typeof(real))dlsym(RTLD_NEXT, "getaddrinfo");
+
+	return real(host, port, hints, ai);
+}
+
+static uint64_t ms_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+
+	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* What conn_open() returns for 127.0.0.1's @port, and after how long. */
+static int open_tcp(struct run *r, unsigned int port, const char *const *opts,
+		    uint64_t *ms)
+{
+	struct conn_opts o = { .ssh_dir = ssh_dir };
+	uint64_t start = ms_now();
+
+	config_init(&r->cfg);
+
+	for (; *opts; opts++)
+		CHECK_EQ(config_option(&r->cfg, *opts), 0);
+
+	r->cfg.port = port;
+	CHECK_EQ(config_finish(&r->cfg, "127.0.0.1", NULL, dir, "u"), 0);
+	r->err = conn_open(&r->c, &r->cfg, &o);
+	*ms = ms_now() - start;
+
+	return r->err;
+}
+
+/* Listen on the socket @arg in a while, with room for one connection. */
+static void *listen_later(void *arg)
+{
+	usleep(400 * 1000);
+	CHECK_EQ(listen(*(int *)arg, 0), 0);
+
+	return NULL;
+}
+
+TEST(attempts)
+{
+	static const char *const twice[] = { "ConnectionAttempts 2", NULL };
+	struct sockaddr_in sin = { .sin_family = AF_INET };
+	static const char *const once[] = { NULL };
+	static const char *const limited[] = {
+		"ConnectionAttempts 2", "ConnectTimeout 1", NULL,
+	};
+	static const char *const no_name[] = {
+		"ConnectionAttempts 2", "AddressFamily inet6", NULL,
+	};
+	socklen_t len = sizeof(sin);
+	unsigned int port;
+	pthread_t thread;
+	struct run r, r2;
+	uint64_t ms;
+	int fd;
+
+	/* Nothing listens there yet. */
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK_EQ(bind(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin, &len), 0);
+	port = ntohs(sin.sin_port);
+	CHECK_EQ(open_tcp(&r, port, once, &ms), -ECONNREFUSED);
+	CHECK(ms < 1000);
+	CHECK(!r.c.late);
+	done(&r);
+
+	/* The first try is refused, the second a second later is not. */
+	CHECK_EQ(pthread_create(&thread, NULL, listen_later, &fd), 0);
+	CHECK_EQ(open_tcp(&r, port, twice, &ms), 0);
+	CHECK(ms >= 1000);
+	CHECK_EQ(transport_state(r.c.t), TRANSPORT_OPEN);
+	CHECK_EQ(pthread_join(thread, NULL), 0);
+
+	/* Nor does it end them that the network is not there at first. */
+	no_network = 1;
+	CHECK_EQ(open_tcp(&r2, port, once, &ms), -EAGAIN);
+	CHECK(ms < 1000);
+	CHECK(strstr(transport_desc(r2.c.t), "Temporary failure"));
+	done(&r2);
+
+	/* What the system says of a look-up is passed on. */
+	no_network = 1;
+	lookup_error = EAI_SYSTEM;
+	lookup_errno = EMFILE;
+	CHECK_EQ(open_tcp(&r2, port, once, &ms), -EMFILE);
+	done(&r2);
+	no_network = 1;
+	lookup_error = EAI_MEMORY;
+	CHECK_EQ(open_tcp(&r2, port, once, &ms), -ENOMEM);
+	done(&r2);
+	lookup_error = EAI_AGAIN;
+	no_network = 1;
+	close(accept(fd, NULL, NULL));
+	CHECK_EQ(open_tcp(&r2, port, twice, &ms), 0);
+	CHECK(ms >= 1000);
+	CHECK_EQ(no_network, 0);
+	done(&r2);
+
+	/* No room for another: each try has ConnectTimeout to itself. */
+	CHECK_EQ(open_tcp(&r2, port, limited, &ms), -ETIMEDOUT);
+	CHECK(ms >= 3000);
+	CHECK(r2.c.late);
+	done(&r2);
+	done(&r);
+	close(fd);
+
+	/* A name without an address is not looked up again. */
+	CHECK_EQ(open_tcp(&r, port, no_name, &ms), -ENOENT);
+	CHECK(ms < 1000);
+	done(&r);
+}
+
 TEST(bad_name)
 {
 	static const char *const opts[] = { "HostName a,b", NULL };
@@ -1066,15 +1293,6 @@ TEST(prompt)
 	done(&r);
 }
 
-static uint64_t ms_now(void)
-{
-	struct timespec ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-
-	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
 /* The time the person takes to answer is not the server's. */
 TEST(prompt_deadline)
 {
@@ -1132,6 +1350,7 @@ int main(int argc, char **argv)
 	make_key(NULL, other, other_fp);
 	CHECK_EQ(mkdir(ssh_dir, 0700), 0);
 	RUN(known);
+	RUN(tcp_options);
 	RUN(waits_for_line);
 	RUN(accept_new);
 	RUN(files);
@@ -1148,6 +1367,7 @@ int main(int argc, char **argv)
 	RUN(early_message);
 	RUN(timeout);
 	RUN(timeout_not_ours);
+	RUN(attempts);
 	RUN(bad_name);
 	RUN(bad_server);
 	RUN(prompt);

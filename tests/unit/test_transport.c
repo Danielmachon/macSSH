@@ -6,16 +6,20 @@
  * suite moves data through it with small and large reads and writes.
  */
 
-#define _GNU_SOURCE	/* pipe2, accept4 */
+#define _GNU_SOURCE	/* pipe2, accept4, unshare */
 
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sched.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -24,6 +28,18 @@
 #include "transport/transport.h"
 #include "util/mem.h"
 #include "../../src/transport/internal.h"
+
+/* The tool that sets up interfaces, wherever it is. */
+#define IP		"PATH=/usr/sbin:/sbin:/usr/bin:/bin ip "
+/* A child's exit status where it cannot make a namespace. */
+#define NO_NAMESPACE	77
+
+/* As the TCP transport has them: attempts at once, and between them. */
+#define TRIES_MAX	8
+#define DELAY_MS	250
+#define MIN_DELAY_MS	10
+/* More descriptors than the tests here have open. */
+#define FDS_MAX		256
 
 #define NO_CLOSE	SIZE_MAX
 
@@ -290,6 +306,7 @@ static int wait_open(struct transport *t)
 
 static int tcp_setup_host(struct fixture *f, const char *host)
 {
+	const struct tcp_opts opts = { 0 };
 	struct pollfd pfd;
 	uint64_t deadline;
 	int err, fd;
@@ -300,7 +317,7 @@ static int tcp_setup_host(struct fixture *f, const char *host)
 	if (listen_fd < 0)
 		return listen_fd;
 
-	err = transport_tcp_new(&f->t, host, listen_port, 5000);
+	err = transport_tcp_new(&f->t, host, listen_port, &opts);
 	if (!err)
 		err = transport_connect(f->t);
 
@@ -796,10 +813,10 @@ static void closed_port(char *port, size_t len)
 }
 
 /* Connect, then run until it is open or fails; the error, or 0. */
-static int tcp_try(const char *host, const char *port, int timeout_ms,
-		   struct transport **tp)
+static int tcp_try(const char *host, const char *port,
+		   const struct tcp_opts *opts, struct transport **tp)
 {
-	int err = transport_tcp_new(tp, host, port, timeout_ms);
+	int err = transport_tcp_new(tp, host, port, opts);
 
 	if (!err)
 		err = transport_connect(*tp);
@@ -814,25 +831,26 @@ static int tcp_try(const char *host, const char *port, int timeout_ms,
 TEST(tcp_transport)
 {
 	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
+	const struct tcp_opts opts = { 0 };
 	socklen_t sl = sizeof(int);
 	struct transport *t;
 	struct fixture f;
 	char port[16];
 	int on = 0;
 
-	CHECK_EQ(transport_tcp_new(&t, "", "22", 0), -EINVAL);
+	CHECK_EQ(transport_tcp_new(&t, "", "22", &opts), -EINVAL);
 	CHECK(!t);
 
 	/* Nobody listening. */
 	closed_port(port, sizeof(port));
-	CHECK_EQ(tcp_try("127.0.0.1", port, 1000, &t), -ECONNREFUSED);
+	CHECK_EQ(tcp_try("127.0.0.1", port, &opts, &t), -ECONNREFUSED);
 	CHECK_EQ(transport_state(t), TRANSPORT_FAILED);
 	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
 	transport_close(t);
 
 	/* An unknown service is found out without asking the network. */
-	CHECK_EQ(tcp_try("127.0.0.1", "no-such-service-x", 0, &t),
-		 -EHOSTUNREACH);
+	CHECK_EQ(tcp_try("127.0.0.1", "no-such-service-x", &opts, &t),
+		 -ENOENT);
 	CHECK(strstr(transport_desc(t), "no-such-service-x: "));
 	transport_close(t);
 
@@ -852,6 +870,275 @@ TEST(tcp_transport)
 	CHECK_EQ(tcp_setup_host(&f, "localhost"), 0);
 	CHECK(strstr(transport_desc(f.t), "localhost port"));
 	fixture_teardown(&f);
+}
+
+/* Only addresses of the family asked for. */
+TEST(tcp_family)
+{
+	struct tcp_opts opts = { .family = AF_INET };
+	static const struct {
+		int family;
+		const char *host;
+	} other[] = {
+		{ AF_INET, "::1" },
+		{ AF_INET6, "127.0.0.1" },
+	};
+	struct transport *t;
+	char port[16];
+
+	closed_port(port, sizeof(port));
+
+	for (size_t i = 0; i < ARRAY_SIZE(other); i++) {
+		opts.family = other[i].family;
+		CHECK_EQ(tcp_try(other[i].host, port, &opts, &t), -ENOENT);
+		CHECK(strstr(transport_desc(t), other[i].host));
+		CHECK(!strstr(transport_desc(t), "("));
+		transport_close(t);
+	}
+
+	opts.family = AF_INET;
+	CHECK_EQ(tcp_try("localhost", port, &opts, &t), -ECONNREFUSED);
+	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
+	transport_close(t);
+}
+
+/* Where a connection made as @opts say comes from. */
+static void source(const struct tcp_opts *opts, char *from, size_t len)
+{
+	struct sockaddr_storage peer;
+	socklen_t sl = sizeof(peer);
+	struct transport *t;
+	struct pollfd pfd;
+	int fd;
+
+	if (listen_fd < 0)
+		listen_fd = tcp_listen(listen_port, sizeof(listen_port), 8);
+
+	CHECK_EQ(tcp_try("127.0.0.1", listen_port, opts, &t), 0);
+	pfd = (struct pollfd){ listen_fd, POLLIN, 0 };
+	CHECK_EQ(poll(&pfd, 1, 5000), 1);
+	fd = accept4(listen_fd, (struct sockaddr *)&peer, &sl, SOCK_CLOEXEC);
+	CHECK(fd >= 0);
+	CHECK_EQ(getnameinfo((struct sockaddr *)&peer, sl, from, len, NULL, 0,
+			     NI_NUMERICHOST), 0);
+	close(fd);
+	transport_close(t);
+}
+
+/*
+ * From lo: 127.0.0.1, unless it has another address too, which is then
+ * preferred as it may reach further.
+ */
+TEST(interface)
+{
+	const struct tcp_opts opts = { .bind_interface = "lo" };
+	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	in_addr_t want = htonl(INADDR_LOOPBACK);
+	struct sockaddr_in got = { 0 };
+	socklen_t len = sizeof(got);
+	struct ifaddrs *all;
+
+	CHECK_EQ(getifaddrs(&all), 0);
+
+	for (struct ifaddrs *p = all; p; p = p->ifa_next) {
+		const struct sockaddr_in *sin = (void *)p->ifa_addr;
+
+		if (!strcmp(p->ifa_name, "lo") && sin &&
+		    sin->sin_family == AF_INET &&
+		    want == htonl(INADDR_LOOPBACK))
+			want = sin->sin_addr.s_addr;
+	}
+
+	freeifaddrs(all);
+	CHECK_EQ(tcp_bind_source(fd, AF_INET, &opts), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&got, &len), 0);
+	CHECK_EQ(got.sin_addr.s_addr, want);
+	close(fd);
+}
+
+/* The source tcp_bind_source() gives a socket of @family on @name. */
+static int source_on(const char *name, int family, char *from, size_t len)
+{
+	const struct tcp_opts opts = { .bind_interface = name };
+	int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_storage got = { 0 };
+	socklen_t sl = sizeof(got);
+	int err;
+
+	from[0] = '\0';
+	err = tcp_bind_source(fd, family, &opts);
+	if (!err && (getsockname(fd, (struct sockaddr *)&got, &sl) ||
+		     getnameinfo((struct sockaddr *)&got, sl, from, len, NULL,
+				 0, NI_NUMERICHOST)))
+		err = -EINVAL;
+
+	close(fd);
+
+	return err;
+}
+
+/* The first IPv6 address the system lists for the interface @name. */
+static void first_on(const char *name, char *addr, size_t len)
+{
+	struct ifaddrs *all, *p;
+
+	addr[0] = '\0';
+	CHECK_EQ(getifaddrs(&all), 0);
+
+	for (p = all; p; p = p->ifa_next) {
+		if (p->ifa_addr && p->ifa_addr->sa_family == AF_INET6 &&
+		    !strcmp(p->ifa_name, name))
+			break;
+	}
+
+	if (p)
+		CHECK_EQ(getnameinfo(p->ifa_addr, sizeof(struct sockaddr_in6),
+				     addr, len, NULL, 0, NI_NUMERICHOST), 0);
+
+	freeifaddrs(all);
+}
+
+/* In a network namespace of our own, with the interfaces to choose from. */
+static void namespace_sources(void)
+{
+	char from[NI_MAXHOST], first[NI_MAXHOST];
+
+	/* A local address only if there is no other. */
+	CHECK_EQ(system(IP "link set lo up && "
+			IP "addr add 10.9.0.1/24 dev lo"), 0);
+	CHECK_EQ(source_on("lo", AF_INET, from, sizeof(from)), 0);
+	CHECK(!strcmp(from, "10.9.0.1"));
+	CHECK_EQ(source_on("lo", AF_INET6, from, sizeof(from)), 0);
+	CHECK(!strcmp(from, "::1"));
+
+	if (system(IP "link add d1 type dummy 2>/dev/null")) {
+		fprintf(stderr, "no dummy interfaces here: not tested\n");
+		return;
+	}
+
+	/* One that is down has none. */
+	CHECK_EQ(system(IP "addr add 10.8.0.1/24 dev d1"), 0);
+	CHECK_EQ(source_on("d1", AF_INET, from, sizeof(from)), -EADDRNOTAVAIL);
+	CHECK_EQ(system(IP "link set d1 up && "
+			IP "addr add fe80::9/64 dev d1 nodad && "
+			IP "addr add fe80::a/64 dev d1 nodad"), 0);
+	CHECK_EQ(source_on("d1", AF_INET, from, sizeof(from)), 0);
+	CHECK(!strcmp(from, "10.8.0.1"));
+	CHECK_EQ(source_on("d1", AF_INET6, from, sizeof(from)), 0);
+	CHECK(!strncmp(from, "fe80:", strlen("fe80:")) && strstr(from, "%d1"));
+
+	/* Of local ones, the first. */
+	first_on("d1", first, sizeof(first));
+	CHECK(!strcmp(from, first));
+}
+
+TEST(interfaces)
+{
+	uid_t uid = getuid();
+	int status = 0;
+	char map[64];
+	pid_t pid;
+	int fd;
+
+	fflush(stderr);
+	pid = fork();
+	CHECK(pid >= 0);
+
+	if (!pid) {
+		if (unshare(CLONE_NEWUSER | CLONE_NEWNET))
+			_exit(NO_NAMESPACE);
+
+		/* Root there, which may add interfaces. */
+		snprintf(map, sizeof(map), "0 %u 1", uid);
+		fd = open("/proc/self/uid_map", O_WRONLY | O_CLOEXEC);
+		if (write(fd, map, strlen(map)) < 0 ||
+		    system(IP "link >/dev/null 2>&1"))
+			_exit(NO_NAMESPACE);
+
+		close(fd);
+		namespace_sources();
+		_exit(test_result());
+	}
+
+	CHECK_EQ(waitpid(pid, &status, 0), pid);
+
+	if (WIFEXITED(status) && WEXITSTATUS(status) == NO_NAMESPACE)
+		fprintf(stderr, "interfaces: no network namespace or ip here, "
+			"so sources are not tested\n");
+	else
+		CHECK_EQ(status, 0);
+}
+
+/* Marks of IPv6 packets are an option of their own. */
+TEST(tcp_tos)
+{
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
+	const struct tcp_opts opts = { 0 };
+	struct sockaddr_in6 sin6 = {
+		.sin6_family = AF_INET6,
+		.sin6_addr = IN6ADDR_LOOPBACK_INIT,
+	};
+	struct transport *t;
+	int fd, tos = 0;
+	socklen_t len;
+	char port[16];
+
+	len = sizeof(sin6);
+
+	fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0 || bind(fd, (struct sockaddr *)&sin6, len)) {
+		printf("no IPv6 here: not tested\n");
+		close(fd);
+		return;
+	}
+
+	CHECK_EQ(listen(fd, 1), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin6, &len), 0);
+	snprintf(port, sizeof(port), "%u", ntohs(sin6.sin6_port));
+	CHECK_EQ(transport_tcp_new(&t, "::1", port, &opts), 0);
+	transport_set_tos(t, 8 << 2);
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(wait_open(t), 0);
+	CHECK_EQ(transport_pollfds(t, false, fds, ARRAY_SIZE(fds)), 1);
+	len = sizeof(tos);
+	CHECK_EQ(getsockopt(fds[0].fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, &len),
+		 0);
+	CHECK_EQ(tos, 8 << 2);
+	transport_set_tos(t, 0);
+	CHECK_EQ(getsockopt(fds[0].fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, &len),
+		 0);
+	CHECK_EQ(tos, 0);
+	transport_close(t);
+	close(fd);
+}
+
+/* From the address, or the interface, asked for. */
+TEST(tcp_source)
+{
+	struct tcp_opts opts = { .bind_address = "127.0.0.2" };
+	static const struct tcp_opts bad[] = {
+		{ .bind_address = "192.0.2.1" },
+		{ .bind_address = "::1" },
+		{ .bind_address = "" },
+		{ .bind_interface = "no-such-if" },
+	};
+	struct transport *t;
+	char from[64];
+
+	source(&opts, from, sizeof(from));
+	CHECK(!strcmp(from, "127.0.0.2"));
+
+	/* The address counts, not the interface too. */
+	opts.bind_interface = "no-such-if";
+	source(&opts, from, sizeof(from));
+	CHECK(!strcmp(from, "127.0.0.2"));
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		CHECK_EQ(tcp_try("127.0.0.1", listen_port, &bad[i], &t),
+			 -EADDRNOTAVAIL);
+		CHECK(strstr(transport_desc(t), "(127.0.0.1) from "));
+		transport_close(t);
+	}
 }
 
 static struct tcp_addr loopback(const char *port)
@@ -888,48 +1175,118 @@ static int full_listener(char *port, size_t len, int *filler)
 	return fd;
 }
 
-/* Each address in turn: refused, then timed out, then the right one. */
-TEST(tcp_fallback)
+/* The next connection to listen_fd. */
+static int accept_one(void)
 {
-	char closed[16], full[16];
-	struct tcp_addr addrs[3];
-	int full_fd, filler, fd;
+	struct pollfd pfd = { listen_fd, POLLIN, 0 };
+	int fd;
+
+	CHECK_EQ(poll(&pfd, 1, 5000), 1);
+	fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
+	CHECK(fd >= 0);
+
+	return fd;
+}
+
+/* Race @n addresses, up to the opening or the error, in @ms at most. */
+static int race(const struct tcp_addr *addrs, size_t n, uint64_t *ms,
+		struct transport **t)
+{
+	const struct tcp_opts opts = { 0 };
+	uint64_t t0;
+	int err;
+
+	CHECK_EQ(transport_tcp_new_addrs(t, addrs, n, &opts), 0);
+	t0 = now_ms();
+	err = transport_connect(*t);
+	if (!err)
+		err = wait_open(*t);
+
+	*ms = now_ms() - t0;
+
+	return err;
+}
+
+/* How many descriptors are open. */
+static int open_fds(void)
+{
+	int n = 0;
+
+	for (int fd = 0; fd < FDS_MAX; fd++)
+		n += fcntl(fd, F_GETFD) >= 0;
+
+	return n;
+}
+
+/* Addresses that fail or hang do not keep others from connecting. */
+TEST(tcp_race)
+{
+	struct tcp_addr closed, full, good, addrs[TRIES_MAX + 1];
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
+	int full_fd, filler, fd, fds_before;
+	const struct tcp_opts opts = { 0 };
+	char port[16], closed_at[16];
+	struct sockaddr_in6 sin6 = {
+		.sin6_family = AF_INET6,
+		.sin6_addr = IN6ADDR_LOOPBACK_INIT,
+	};
 	struct transport *t;
 	struct pollfd pfd;
-	uint64_t t0;
+	socklen_t len;
+	uint64_t ms;
 
 	if (listen_fd < 0)
 		listen_fd = tcp_listen(listen_port, sizeof(listen_port), 8);
 
 	CHECK(listen_fd >= 0);
-	closed_port(closed, sizeof(closed));
-	full_fd = full_listener(full, sizeof(full), &filler);
+	good = loopback(listen_port);
+	closed_port(closed_at, sizeof(closed_at));
+	closed = loopback(closed_at);
+	full_fd = full_listener(port, sizeof(port), &filler);
+	full = loopback(port);
 
-	/* Only the full one: -ETIMEDOUT after the timeout, not before. */
-	addrs[0] = loopback(full);
-	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 1, 200), 0);
-	t0 = now_ms();
-	CHECK_EQ(transport_connect(t), 0);
-	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
-	CHECK(transport_timeout(t) > 0 && transport_timeout(t) <= 200);
-	CHECK_EQ(wait_open(t), -ETIMEDOUT);
-	CHECK(now_ms() - t0 >= 200 && now_ms() - t0 < 2000);
+	/* All refused: the error of the last, with no more wait than due. */
+	for (size_t i = 0; i < ARRAY_SIZE(addrs); i++)
+		addrs[i] = closed;
+
+	CHECK_EQ(race(addrs, ARRAY_SIZE(addrs), &ms, &t), -ECONNREFUSED);
+	CHECK(ms >= TRIES_MAX * MIN_DELAY_MS && ms < 2 * DELAY_MS);
 	transport_close(t);
 
-	addrs[0] = loopback(closed);
-	addrs[1] = loopback(full);
-	addrs[2] = loopback(listen_port);
-	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 3, 200), 0);
-	t0 = now_ms();
-	CHECK_EQ(transport_connect(t), 0);
-	CHECK_EQ(wait_open(t), 0);
-	CHECK(now_ms() - t0 >= 200);
-	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
+	/* As well if they fail at once: there is no TCP to a broadcast. */
+	((struct sockaddr_in *)&closed.addr)->sin_addr.s_addr =
+		INADDR_BROADCAST;
 
-	pfd = (struct pollfd){ listen_fd, POLLIN, 0 };
-	CHECK_EQ(poll(&pfd, 1, 5000), 1);
-	fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
-	CHECK(fd >= 0);
+	for (size_t i = 0; i < ARRAY_SIZE(addrs); i++)
+		addrs[i] = closed;
+
+	CHECK_EQ(race(addrs, ARRAY_SIZE(addrs), &ms, &t), -ENETUNREACH);
+	CHECK(ms >= TRIES_MAX * MIN_DELAY_MS && ms < 2 * DELAY_MS);
+	transport_close(t);
+	closed = loopback(closed_at);
+
+	/* One that is refused after another has hung for a while. */
+	addrs[0] = full;
+	addrs[1] = closed;
+	addrs[2] = good;
+	CHECK_EQ(race(addrs, 3, &ms, &t), 0);
+	CHECK(ms >= DELAY_MS + MIN_DELAY_MS && ms < 2 * DELAY_MS);
+	transport_close(t);
+	close(accept_one());
+	addrs[0] = closed;
+
+	/* One that hangs has its time, and is given up for the next. */
+	addrs[1] = full;
+	addrs[2] = good;
+	fds_before = open_fds();
+	CHECK_EQ(race(addrs, 3, &ms, &t), 0);
+	CHECK(ms >= DELAY_MS && ms < 8 * DELAY_MS);
+	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
+	CHECK_EQ(transport_pollfds(t, false, fds, ARRAY_SIZE(fds)), 1);
+	CHECK_EQ(open_fds(), fds_before + 1);
+
+	/* The connection is that to the listener. */
+	fd = accept_one();
 	CHECK_EQ(transport_write(t, "ping", 4), 4);
 
 	if (fd >= 0) {
@@ -943,8 +1300,138 @@ TEST(tcp_fallback)
 	}
 
 	transport_close(t);
+
+	/* One that connects at once has no company. */
+	addrs[0] = good;
+	addrs[1] = full;
+	CHECK_EQ(race(addrs, 2, &ms, &t), 0);
+	CHECK(ms < DELAY_MS);
+	transport_close(t);
+	close(accept_one());
+
+	/* No more at once than there is room for; one more waits. */
+	for (size_t i = 0; i < TRIES_MAX; i++)
+		addrs[i] = full;
+
+	addrs[TRIES_MAX] = good;
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, ARRAY_SIZE(addrs), &opts),
+		 0);
+	CHECK_EQ(transport_connect(t), 0);
+
+	for (int i = 1; i < TRIES_MAX; i++) {
+		CHECK_EQ(transport_pollfds(t, false, fds, ARRAY_SIZE(fds)), i);
+		CHECK(transport_timeout(t) > 0 &&
+		      transport_timeout(t) <= DELAY_MS);
+		CHECK_EQ(transport_wait(t, false, NULL, 0, 5000), 0);
+	}
+
+	CHECK_EQ(transport_pollfds(t, false, fds, ARRAY_SIZE(fds)), TRIES_MAX);
+	CHECK_EQ(transport_pollfds(t, false, fds, 1), -EINVAL);
+	CHECK_EQ(transport_timeout(t), -1);
+
+	/* Also when its time has come. */
+	CHECK_EQ(transport_wait(t, false, NULL, 0, 2 * DELAY_MS), 0);
+	CHECK_EQ(transport_pollfds(t, false, fds, ARRAY_SIZE(fds)), TRIES_MAX);
+	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
+	transport_close(t);
+	CHECK_EQ(open_fds(), fds_before);
+
+	/* Unless it is of the other family, whose turn comes second. */
+	fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	len = sizeof(sin6);
+
+	if (fd < 0 || bind(fd, (struct sockaddr *)&sin6, len)) {
+		fprintf(stderr, "no IPv6 here: the order is not tested\n");
+	} else {
+		CHECK_EQ(listen(fd, 1), 0);
+		CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin6, &len), 0);
+		memcpy(&addrs[TRIES_MAX].addr, &sin6, sizeof(sin6));
+		addrs[TRIES_MAX].len = len;
+		CHECK_EQ(race(addrs, ARRAY_SIZE(addrs), &ms, &t), 0);
+		CHECK(strstr(transport_desc(t), "(::1)"));
+		transport_close(t);
+	}
+
+	close(fd);
 	close(filler);
 	close(full_fd);
+}
+
+/* One that is refused late leaves those after it under way. */
+TEST(tcp_late_refusal)
+{
+	int listeners[2], fillers[2], second, n = 2;
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
+	const struct tcp_opts opts = { 0 };
+	struct tcp_addr addrs[2];
+	struct transport *t;
+	char port[16];
+
+	for (size_t i = 0; i < ARRAY_SIZE(addrs); i++) {
+		listeners[i] = full_listener(port, sizeof(port), &fillers[i]);
+		addrs[i] = loopback(port);
+	}
+
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, ARRAY_SIZE(addrs), &opts),
+		 0);
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(transport_wait(t, false, NULL, 0, 5000), 0);
+	CHECK_EQ(transport_pollfds(t, false, fds, ARRAY_SIZE(fds)), n);
+	second = fds[1].fd;
+
+	/* There is no other to wait for. */
+	CHECK_EQ(transport_timeout(t), -1);
+
+	/* Linux sends the SYN again after a second, and now gets an answer. */
+	close(fillers[0]);
+	close(listeners[0]);
+
+	while (n == 2 && !transport_wait(t, false, NULL, 0, 5000))
+		n = transport_pollfds(t, false, fds, ARRAY_SIZE(fds));
+
+	CHECK_EQ(n, 1);
+	CHECK_EQ(fds[0].fd, second);
+	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
+	transport_close(t);
+	close(fillers[1]);
+	close(listeners[1]);
+}
+
+/* Families take turns, whichever comes first, each in its order. */
+TEST(interleave)
+{
+	static const struct {
+		const char *in, *out;
+	} cases[] = {
+		{ "", "" },
+		{ "a", "a" },
+		{ "abcXY", "aXbYc" },
+		{ "XYab", "XaYb" },
+		{ "aXbYZ", "aXbYZ" },
+		{ "abXcd", "aXbcd" },
+		{ "abc", "abc" },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		size_t n = strlen(cases[i].in);
+		struct tcp_addr a[8] = { 0 };
+		char out[8] = "";
+
+		/* Upper case for IPv4. */
+		for (size_t j = 0; j < n; j++) {
+			bool v6 = cases[i].in[j] >= 'a';
+
+			a[j].addr.ss_family = v6 ? AF_INET6 : AF_INET;
+			a[j].len = cases[i].in[j];
+		}
+
+		tcp_interleave(a, n);
+
+		for (size_t j = 0; j < n; j++)
+			out[j] = a[j].len;
+
+		CHECK(!strcmp(out, cases[i].out));
+	}
 }
 
 /*
@@ -1095,7 +1582,14 @@ int main(void)
 	RUN(memory_limits);
 	RUN(fd_transport);
 	RUN(tcp_transport);
-	RUN(tcp_fallback);
+	RUN(tcp_family);
+	RUN(interface);
+	RUN(interfaces);
+	RUN(tcp_tos);
+	RUN(tcp_source);
+	RUN(tcp_race);
+	RUN(tcp_late_refusal);
+	RUN(interleave);
 	RUN(command_transport);
 	RUN(suite);
 

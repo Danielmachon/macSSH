@@ -41,6 +41,9 @@
 /* IdentityAgent's value for the agent $SSH_AUTH_SOCK names. */
 #define CONFIG_AGENT_FROM_ENV	"SSH_AUTH_SOCK"
 #define CONFIG_ALIVE_COUNT_DEFAULT	3
+/* The largest byte IPQoS takes, and what none is. */
+#define CONFIG_TOS_MAX		255
+#define CONFIG_TOS_NONE		256
 /* A number, a yes or no, or a choice that no line has given yet. */
 #define CONFIG_UNSET		(-1)
 
@@ -60,6 +63,13 @@ enum config_log {
 	CONFIG_LOG_DEBUG1,
 	CONFIG_LOG_DEBUG2,
 	CONFIG_LOG_DEBUG3,
+};
+
+/* TCPKeepAlive. */
+enum config_keepalive {
+	CONFIG_KEEPALIVE_OFF,
+	CONFIG_KEEPALIVE_TRANSPORT,	/* on the connection to the server */
+	CONFIG_KEEPALIVE_ALL,		/* and on those forwarded over it */
 };
 
 /* RequestTTY. */
@@ -91,7 +101,10 @@ struct config {
 	char *proxy_command;		/* NULL for "none" or until set */
 	bool proxy_command_set;
 	/* Numbers, yes or no (1, 0) and choices: CONFIG_UNSET until set. */
+	int address_family;		/* AF_INET, AF_INET6 or AF_UNSPEC */
+	char *bind_address, *bind_interface;	/* NULL for any */
 	int connect_timeout;		/* seconds; unset or 0 for none */
+	int connection_attempts;
 	struct config_files user_known_hosts, global_known_hosts;
 	int strict;			/* an enum config_strict */
 	int hash_known_hosts;
@@ -102,6 +115,9 @@ struct config {
 	char *identity_agent;
 	bool identity_agent_set;
 	int request_tty;		/* an enum config_tty */
+	/* IPQoS: TOS bytes, or CONFIG_TOS_NONE to leave it to the system. */
+	int tos_interactive, tos_bulk;
+	int tcp_keep_alive;		/* an enum config_keepalive */
 	int alive_interval;		/* seconds, 0 for none */
 	int alive_count_max;
 	int update_host_keys;
@@ -129,6 +145,12 @@ const char *config_keyword(size_t i);
 
 /* One option, as given to -o. Host lines are not taken here. */
 int config_option(struct config *c, const char *opt);
+
+/*
+ * The one value of @keyword, which is no command, from an option of its
+ * own, such as -4: @value as it is, whatever is in it.
+ */
+int config_set(struct config *c, const char *keyword, const char *value);
 
 /*
  * Take the @len bytes of @text, named @file in messages, for the host

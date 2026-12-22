@@ -69,6 +69,7 @@ struct conn {
 	bool disconnected, disconnect_keyed;
 	uint32_t disconnect_code;
 	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
+	uint64_t out_bytes;		/* sent so far */
 	uint64_t deadline;		/* in ms, 0 for none */
 	bool late;			/* ConnectTimeout ran out */
 	/* ServerAliveInterval: when the next keepalive is due, in ms. */
@@ -83,9 +84,10 @@ struct conn {
 };
 
 /*
- * Start connecting to the host @cfg names, which must outlive @c:
- * through its ProxyCommand, or over TCP. -EINVAL if the host name is
- * one known_hosts cannot hold.
+ * Connect to the host @cfg names, which must outlive @c: through its
+ * ProxyCommand, or over TCP, trying as often as ConnectionAttempts
+ * says. -EINVAL if the host name is one known_hosts cannot hold,
+ * -ETIMEDOUT as from conn_keyed(), or an error of transport_connect().
  */
 int conn_open(struct conn *c, const struct config *cfg,
 	      const struct conn_opts *opts);
@@ -97,6 +99,12 @@ int conn_open(struct conn *c, const struct config *cfg,
  * gives up.
  */
 int conn_keyed(struct conn *c);
+
+/*
+ * Mark what is sent from now on as IPQoS has it for traffic that is
+ * @interactive, or bulk. Until then it is marked as interactive.
+ */
+void conn_mark(struct conn *c, bool interactive);
 
 /*
  * The next message for the session once keyed: 0, with it at @pl and

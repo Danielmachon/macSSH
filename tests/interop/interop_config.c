@@ -195,6 +195,7 @@ TEST(host_block)
 		"  ServerAliveInterval 30\n"
 		"  ServerAliveCountMax 5\n"
 		"  ConnectTimeout 10\n"
+		"  ConnectionAttempts 3\n"
 		"  UpdateHostKeys no\n"
 		"  SendEnv LANG LC_*\n"
 		"  SendEnv GIT_PROTOCOL\n"
@@ -264,6 +265,35 @@ TEST(command_line)
 		"loglevel QUIET");
 	compare(text, (const char *const[]){ "b", NULL },
 		"stricthostkeychecking ask");
+
+	/* Address families, also for an address of the other one. */
+	compare(text, (const char *const[]){ "-4", "-6", "-o",
+		"AddressFamily=any", "a", NULL }, "addressfamily inet6");
+	compare(text, (const char *const[]){ "-4", "0::1", NULL },
+		"hostname 0::1");
+	compare(text, (const char *const[]){ "-6", "0::1", NULL },
+		"hostname ::1");
+
+	compare(text, (const char *const[]){ "-oTCPKeepAlive=all", "a",
+		NULL }, "tcpkeepalive all");
+	compare(text, (const char *const[]){ "-oTCPKeepAlive=no", "a",
+		NULL }, "tcpkeepalive false");
+
+	compare(text, (const char *const[]){ "-oIPQoS=EF none", "a", NULL },
+		"ipqos ef none");
+
+	/* Every DSCP, by number: named as OpenSSH names it, or not. */
+	for (int i = 0; i < 64; i++) {
+		char opt[32];
+
+		snprintf(opt, sizeof(opt), "-oIPQoS=%d %d", i << 2, i);
+		compare(text, (const char *const[]){ opt, "a", NULL },
+			"port 2222");
+	}
+
+	/* Where to connect from. */
+	compare(text, (const char *const[]){ "-b", "x", "-B", "y", "-b",
+		"127.0.0.2", "a", NULL }, "bindaddress 127.0.0.2");
 
 	/* What OpenSSH's scp and sftp pass. */
 	compare(text, (const char *const[]){

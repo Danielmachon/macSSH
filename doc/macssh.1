@@ -4,7 +4,11 @@
 macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
-.RB [ \-GqtTvx ]
+.RB [ \-46GqtTvx ]
+.RB [ \-B
+.IR interface ]
+.RB [ \-b
+.IR address ]
 .RB [ \-F
 .IR file ]
 .RB [ \-l
@@ -68,6 +72,25 @@ to learn that it takes OpenSSH's options, and then passes ports and
 .B "\-o SendEnv=GIT_PROTOCOL"
 as it does to OpenSSH.
 .SH OPTIONS
+.TP
+.BR \-4 ", " \-6
+Connect to IPv4 addresses only, or to IPv6 addresses only.
+The last one given counts, over any
+.BR AddressFamily .
+.TP
+.BI \-B " interface"
+Connect from an address of
+.IR interface ,
+as
+.B BindInterface
+says, over any value it has.
+.TP
+.BI \-b " address"
+Connect from
+.IR address ,
+as
+.B BindAddress
+says, over any value it has.
 .TP
 .BI \-F " file"
 Read the configuration from
@@ -190,6 +213,25 @@ for TCP.
 Never ask anything: a host key that is not known is then refused, as
 if there were no terminal to ask on. Default no.
 .TP
+.BR AddressFamily " any | inet | inet6"
+Which of the host's addresses to connect to: its IPv4 ones with
+.BR inet ,
+its IPv6 ones with
+.BR inet6 .
+Default any.
+.TP
+.BI BindAddress " address"
+Connect from this address of the local host, a name or a number.
+Addresses of the host that are of another family are then not reached.
+.TP
+.BI BindInterface " interface"
+Connect from the first address of this network interface that is of
+the family of the host's address; a loopback or link-local one only if
+it has no other.
+Only the address is chosen, not the way out.
+Not used with
+.BR BindAddress .
+.TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange;
 .BR none ,
@@ -197,6 +239,15 @@ the default, or 0 for no limit.
 As in OpenSSH,
 .B none
 leaves the value to a later line.
+If the host has several addresses they share this time: IPv6 and IPv4
+take turns, each address joins a quarter of a second after the one
+before it, or once that has failed, and the first to connect is used.
+.TP
+.BI ConnectionAttempts " number"
+How often to try to connect, a second apart, if the host cannot be
+reached; 1 is the default.
+Each try looks the host's name up again and has all of ConnectTimeout.
+A name that is not found is not tried again.
 .TP
 .BI UserKnownHostsFile " file ..."
 Default
@@ -306,6 +357,34 @@ and
 .BR \-T ;
 .BR auto ,
 the default, asks for a pseudo-terminal for a shell on a terminal.
+.TP
+.BI IPQoS " interactive " \fR[ bulk \fR]
+How to mark the packets sent, so that networks that care can treat
+them apart: the first value for sessions with a terminal, and until a
+session starts, the second for others; one value is for both.
+A value is the name of a DSCP,
+.BR af11 " to " af43 ", " cs0 " to " cs7 ", " ef ", " le " or " va ,
+a number from 0 to 255 for the whole byte in the IP header, or
+.B none
+to leave it as it is: as the system has it, or for the second value as
+the first has set it.
+Default
+.BR "ef cs0" .
+Not with
+.BR ProxyCommand ,
+which makes its own connection.
+.TP
+.BR TCPKeepAlive " yes | no | transport | all"
+Have the system find out, after two hours without traffic as Linux is
+set up, that the server's host is gone, so that a session does not hang
+forever.
+.B ServerAliveInterval
+finds out sooner, and inside the encryption.
+.B transport
+is the same as yes, and so is
+.B all
+until macssh forwards connections.
+Default yes.
 .TP
 .BI ServerAliveInterval " seconds"
 After this long with nothing from the server, send it a keepalive

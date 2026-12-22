@@ -21,7 +21,7 @@
 #include <sys/types.h>
 
 /* The most descriptors one transport asks to poll. */
-#define TRANSPORT_POLLFDS_MAX	2
+#define TRANSPORT_POLLFDS_MAX	8
 /* What transport_desc() can hold. */
 #define TRANSPORT_DESC_MAX	128
 
@@ -37,6 +37,8 @@ struct transport_ops {
 	int (*process)(struct transport *t, const struct pollfd *fds,
 		       size_t n);
 	void (*close)(struct transport *t);
+	/* Only for those that send IP packets of their own. */
+	void (*set_tos)(struct transport *t, int tos);
 };
 
 enum transport_state {
@@ -90,6 +92,15 @@ int transport_timeout(const struct transport *t);
 int transport_process(struct transport *t, const struct pollfd *fds,
 		      size_t n);
 
+/*
+ * Mark the IP packets sent from now on, those of the connection attempts
+ * too, with @tos: the byte IPv4 calls type of service and IPv6 traffic
+ * class, whose upper six bits are the DSCP (RFC 2474). The system keeps
+ * the lower two to itself. Best effort: nothing depends on it. Returns
+ * whether there are such packets, as over TCP.
+ */
+bool transport_set_tos(struct transport *t, int tos);
+
 /* Close and free; accepts NULL. */
 void transport_close(struct transport *t);
 
@@ -109,12 +120,28 @@ int transport_wait(struct transport *t, bool want_write,
 int transport_fd_new(struct transport **t, int in, int out);
 
 /*
- * TCP transport to @host and @port, a name or number each. Connecting
- * resolves the name, which blocks, then tries each address in turn,
- * each for at most @timeout_ms milliseconds if that is above 0.
+ * How a TCP transport connects; all zero is as the system does it. The
+ * strings are only read while it connects.
+ */
+struct tcp_opts {
+	int family;	/* AF_INET or AF_INET6 for that one only */
+	/* Where from: a name or number, or else an interface; or NULL. */
+	const char *bind_address, *bind_interface;
+	bool keepalive;	/* find out, in hours, that the peer is gone */
+};
+
+/*
+ * TCP transport to @host and @port, a name or number each, connecting as
+ * @opts says. That resolves the name, which blocks, then races its
+ * addresses as RFC 8305 says: the families take turns, each address has
+ * a quarter of a second, or until it fails, before the next one joins,
+ * and the first to connect is taken. How long to wait in all is the
+ * caller's to say. -ENOENT is a name with no address, and -EAGAIN one
+ * that cannot be looked up for now: transport_desc() says why. For other
+ * errors it names the address that failed last.
  */
 int transport_tcp_new(struct transport **t, const char *host,
-		      const char *port, int timeout_ms);
+		      const char *port, const struct tcp_opts *opts);
 
 /*
  * Command transport, like OpenSSH's ProxyCommand: /bin/sh -c

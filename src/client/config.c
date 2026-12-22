@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <netdb.h>
+#include <netinet/ip.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -26,7 +27,9 @@
 /* Who besides us may write to the file. */
 #define WRITABLE_BY_OTHERS	0022
 /* The most names a keyword takes; a NULL name ends a shorter list. */
-#define CHOICES_MAX	12
+#define CHOICES_MAX	32
+/* For interactive traffic, and for bulk. */
+#define TOS_ARGS_MAX	2
 /* The value of a name that macSSH refuses, saying why. */
 #define REFUSED		INT_MIN
 /* What -G says of a value with no name, as OpenSSH says it. */
@@ -55,6 +58,7 @@ enum special {
 	S_HOST,
 	S_IDENTITY_AGENT,
 	S_IDENTITY_FILE,
+	S_IPQOS,
 	S_PORT,
 	S_PROXY_COMMAND,
 	S_REFUSE_CONNECTION,
@@ -86,6 +90,14 @@ static const struct choices flags = {
 	},
 };
 
+static const struct choices families = {
+	"any, inet or inet6", NULL, {
+		{ "inet", AF_INET },
+		{ "inet6", AF_INET6 },
+		{ "any", AF_UNSPEC },
+	},
+};
+
 /* What macSSH does not do yet: only its "no" is taken. */
 static const struct choices only_no = {
 	"no", "not in macSSH yet", {
@@ -114,6 +126,51 @@ static const struct choices control_masters = {
 		{ "auto", REFUSED },
 		{ "ask", REFUSED },
 		{ "autoask", REFUSED },
+	},
+};
+
+/* IPQoS: none first, as what -G calls it, and what OpenSSH once took. */
+static const struct choices tos_names = {
+	"a DSCP's name (af11 to af43, cs0 to cs7, ef, le, va), none or a "
+	"number from 0 to 255", NULL, {
+		{ "none", CONFIG_TOS_NONE },
+		{ "af11", IPTOS_DSCP_AF11 },
+		{ "af12", IPTOS_DSCP_AF12 },
+		{ "af13", IPTOS_DSCP_AF13 },
+		{ "af21", IPTOS_DSCP_AF21 },
+		{ "af22", IPTOS_DSCP_AF22 },
+		{ "af23", IPTOS_DSCP_AF23 },
+		{ "af31", IPTOS_DSCP_AF31 },
+		{ "af32", IPTOS_DSCP_AF32 },
+		{ "af33", IPTOS_DSCP_AF33 },
+		{ "af41", IPTOS_DSCP_AF41 },
+		{ "af42", IPTOS_DSCP_AF42 },
+		{ "af43", IPTOS_DSCP_AF43 },
+		{ "cs0", IPTOS_CLASS_CS0 },
+		{ "cs1", IPTOS_CLASS_CS1 },
+		{ "cs2", IPTOS_CLASS_CS2 },
+		{ "cs3", IPTOS_CLASS_CS3 },
+		{ "cs4", IPTOS_CLASS_CS4 },
+		{ "cs5", IPTOS_CLASS_CS5 },
+		{ "cs6", IPTOS_CLASS_CS6 },
+		{ "cs7", IPTOS_CLASS_CS7 },
+		{ "ef", IPTOS_DSCP_EF },
+		{ "le", IPTOS_DSCP_LE },
+		{ "va", IPTOS_DSCP_VA },
+		{ "lowdelay", CONFIG_TOS_NONE },
+		{ "throughput", CONFIG_TOS_NONE },
+		{ "reliability", CONFIG_TOS_NONE },
+	},
+};
+
+static const struct choices keepalives = {
+	"yes, no, transport or all", NULL, {
+		{ "true", CONFIG_KEEPALIVE_TRANSPORT },
+		{ "false", CONFIG_KEEPALIVE_OFF },
+		{ "yes", CONFIG_KEEPALIVE_TRANSPORT },
+		{ "no", CONFIG_KEEPALIVE_OFF },
+		{ "transport", CONFIG_KEEPALIVE_TRANSPORT },
+		{ "all", CONFIG_KEEPALIVE_ALL },
 	},
 };
 
@@ -200,11 +257,15 @@ struct keyword {
  * and in dump_special().
  */
 static const struct keyword keywords[] = {
+	CHOICE("AddressFamily", address_family, families, AF_UNSPEC),
 	FLAG("BatchMode", batch_mode, 0),
+	STRING("BindAddress", bind_address),
+	STRING("BindInterface", bind_interface),
 	FIXED("CASignatureAlgorithms", NULL),
 	FIXED("Ciphers", KEX_AES256_GCM "," KEX_CHACHA20),
 	FLAG("ClearAllForwardings", clear_forwardings, 0),
 	CHOICE("Compression", compression, compressions, 0),
+	NUMBER("ConnectionAttempts", connection_attempts, 1, INT_MAX, 1),
 	SECONDS("ConnectTimeout", connect_timeout, CONFIG_UNSET),
 	CHOICE("ControlMaster", control_master, control_masters, 0),
 	FIXED("FingerprintHash", "SHA256"),
@@ -221,6 +282,7 @@ static const struct keyword keywords[] = {
 	SPECIAL("IdentityFile", S_IDENTITY_FILE),
 	STRING("IgnoreUnknown", ignore_unknown),
 	LATER("Include"),
+	SPECIAL("IPQoS", S_IPQOS),
 	FIXED("KexAlgorithms", KEX_METHOD),
 	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
 	FIXED("MACs", NULL),
@@ -240,6 +302,8 @@ static const struct keyword keywords[] = {
 	       CONFIG_ALIVE_COUNT_DEFAULT),
 	NUMBER("ServerAliveInterval", alive_interval, 0, CONFIG_TIMEOUT_MAX, 0),
 	CHOICE("StrictHostKeyChecking", strict, strictness, CONFIG_STRICT_ASK),
+	CHOICE("TCPKeepAlive", tcp_keep_alive, keepalives,
+	       CONFIG_KEEPALIVE_TRANSPORT),
 	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
 	SPECIAL("User", S_USER),
 	SPECIAL("UserKnownHostsFile", S_USER_KNOWN_HOSTS),
@@ -386,6 +450,8 @@ void config_init(struct config *c)
 		if (in_int(&keywords[i]))
 			*int_field(c, &keywords[i]) = CONFIG_UNSET;
 	}
+
+	c->tos_interactive = CONFIG_UNSET;
 }
 
 enum log_level config_log_level(int level)
@@ -795,6 +861,35 @@ static int typed(struct config *c, const struct keyword *k,
 	return err;
 }
 
+static int get_tos(struct config *c, const struct where *w, const char *name,
+		   const char *s, int *v)
+{
+	if (*s >= '0' && *s <= '9')
+		return get_number(c, w, name, s, 0, CONFIG_TOS_MAX, v);
+
+	return choose(c, w, name, &tos_names, s, v);
+}
+
+/* IPQoS: a value for interactive traffic and one for bulk, or for both. */
+static int set_tos(struct config *c, const struct line *l)
+{
+	int interactive, bulk, err;
+
+	if (l->argc < 1 || l->argc > TOS_ARGS_MAX)
+		return fail(c, l->w, "IPQoS takes one value or two");
+
+	err = get_tos(c, l->w, "IPQoS", l->arg[0], &interactive);
+	if (!err)
+		err = get_tos(c, l->w, "IPQoS", l->arg[l->argc - 1], &bulk);
+
+	if (!err && *l->active && c->tos_interactive == CONFIG_UNSET) {
+		c->tos_interactive = interactive;
+		c->tos_bulk = bulk;
+	}
+
+	return err;
+}
+
 /* A keyword with a case of its own. */
 static int special(struct config *c, const struct keyword *k,
 		   const struct line *l)
@@ -841,6 +936,8 @@ static int special(struct config *c, const struct keyword *k,
 			err = add_item(c, w, &c->identities, k->name, arg[0]);
 
 		return err;
+	case S_IPQOS:
+		return set_tos(c, l);
 	case S_PORT:
 		err = one_arg(c, w, k->name, argc);
 		if (!err)
@@ -901,6 +998,24 @@ static void say_ignored(const struct where *w, const char *keyword)
 		log_debug("-o: ignoring unknown keyword %s", keyword);
 }
 
+static int take_keyword(struct config *c, const struct keyword *k,
+			const struct line *l)
+{
+	switch (k->type) {
+	case T_FIXED:
+		return fail(c, l->w, "%s: macSSH's algorithms are fixed "
+			    "(mlkem768x25519-sha256, ssh-mldsa44-ed25519, "
+			    "AES-256-GCM or ChaCha20-Poly1305), there is no "
+			    "choice to make", k->name);
+	case T_LATER:
+		return fail(c, l->w, "%s: not in macSSH yet", k->name);
+	case T_SPECIAL:
+		return special(c, k, l);
+	default:
+		return typed(c, k, l);
+	}
+}
+
 /*
  * One line, which may be changed. *@active says whether the lines apply
  * to the host, and a Host line changes it; @host is NULL for -o.
@@ -952,17 +1067,7 @@ static int take_line(struct config *c, const struct where *w, char *s,
 	l.arg = argv + 1;
 	l.argc = argc - 1;
 
-	if (k->type == T_FIXED)
-		err = fail(c, w, "%s: macSSH's algorithms are fixed "
-			   "(mlkem768x25519-sha256, ssh-mldsa44-ed25519, "
-			   "AES-256-GCM or ChaCha20-Poly1305), there is no "
-			   "choice to make", k->name);
-	else if (k->type == T_LATER)
-		err = fail(c, w, "%s: not in macSSH yet", k->name);
-	else if (k->type == T_SPECIAL)
-		err = special(c, k, &l);
-	else
-		err = typed(c, k, &l);
+	err = take_keyword(c, k, &l);
 
 out:
 	free(raw);
@@ -987,6 +1092,30 @@ int config_option(struct config *c, const char *opt)
 	trim(s);
 	err = take_line(c, &w, s, NULL, &active);
 	free(s);
+
+	return err;
+}
+
+int config_set(struct config *c, const char *keyword, const char *value)
+{
+	const struct keyword *k = find_keyword(keyword);
+	const struct where w = { 0 };
+	bool active = true;
+	struct line l = { .w = &w, .active = &active, .argc = 1 };
+	char *arg;
+	int err;
+
+	/* A command is taken from its whole line, which this has not. */
+	if (!k || is_command(k))
+		return -EINVAL;
+
+	arg = strdup(value);
+	if (!arg)
+		return -ENOMEM;
+
+	l.arg = &arg;
+	err = take_keyword(c, k, &l);
+	free(arg);
 
 	return err;
 }
@@ -1230,10 +1359,11 @@ static bool shell_safe(const char *s, const char *also)
  * The one address @name writes, in its usual form at @out: false if it
  * writes none. A numeric host is not looked up, so this does not block.
  */
-static bool numeric_address(const char *name, char out[NI_MAXHOST])
+static bool numeric_address(const char *name, int family,
+			    char out[NI_MAXHOST])
 {
 	const struct addrinfo hints = {
-		.ai_family = AF_UNSPEC,
+		.ai_family = family,
 		.ai_socktype = SOCK_STREAM,
 		.ai_flags = AI_NUMERICHOST,
 	};
@@ -1255,13 +1385,13 @@ static bool numeric_address(const char *name, char out[NI_MAXHOST])
  * Give the host name *@name one spelling, as OpenSSH's ssh.c does: an
  * address its usual form, unless only case tells them apart, and a name
  * in lower case. What looks like an address but is none, such as one
- * with a scope unknown here, stays as it is.
+ * with a scope unknown here or not of @family, stays as it is.
  */
-static int one_spelling(char **name)
+static int one_spelling(char **name, int family)
 {
 	char addr[NI_MAXHOST], *s = *name;
 
-	if (numeric_address(s, addr)) {
+	if (numeric_address(s, family, addr)) {
 		if (!strcasecmp(s, addr))
 			return 0;
 
@@ -1304,8 +1434,21 @@ int config_finish(struct config *c, const char *host, const char *user,
 			return -ENOMEM;
 	}
 
+	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
+		const struct keyword *k = &keywords[i];
+
+		if (in_int(k) && *int_field(c, k) == CONFIG_UNSET)
+			*int_field(c, k) = k->def;
+	}
+
 	if (!c->port)
 		c->port = CONFIG_DEFAULT_PORT;
+
+	/* As OpenSSH's: quick on its way for keystrokes, best effort else. */
+	if (c->tos_interactive == CONFIG_UNSET) {
+		c->tos_interactive = IPTOS_DSCP_EF;
+		c->tos_bulk = IPTOS_CLASS_CS0;
+	}
 
 	/* Only a HostName given is expanded: a host may hold a %. */
 	if (c->host_name)
@@ -1314,7 +1457,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 		err = set_string(&c->host_name, host);
 
 	if (!err)
-		err = one_spelling(&c->host_name);
+		err = one_spelling(&c->host_name, c->address_family);
 
 	if (!err)
 		err = set_string(&c->user, login);
@@ -1379,13 +1522,6 @@ int config_finish(struct config *c, const char *host, const char *user,
 	if (!err && c->identity_agent)
 		err = tilde(c, &c->identity_agent, home);
 
-	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
-		const struct keyword *k = &keywords[i];
-
-		if (in_int(k) && *int_field(c, k) == CONFIG_UNSET)
-			*int_field(c, k) = k->def;
-	}
-
 	return err;
 }
 
@@ -1431,6 +1567,16 @@ static void dump_list(FILE *f, const char *name, const struct config_list *l)
 		fprintf(f, "%s %s\n", name, l->item[i]);
 }
 
+static void dump_tos(FILE *f, int v)
+{
+	const char *name = choice_name(&tos_names, v);
+
+	if (!strcmp(name, UNKNOWN))
+		fprintf(f, " 0x%02x", v);
+	else
+		fprintf(f, " %s", name);
+}
+
 static void dump_special(FILE *f, const char *name, const struct config *c,
 			 const struct keyword *k)
 {
@@ -1444,6 +1590,12 @@ static void dump_special(FILE *f, const char *name, const struct config *c,
 		break;
 	case S_IDENTITY_FILE:
 		dump_list(f, name, &c->identities);
+		break;
+	case S_IPQOS:
+		fputs(name, f);
+		dump_tos(f, c->tos_interactive);
+		dump_tos(f, c->tos_bulk);
+		fputc('\n', f);
 		break;
 	case S_PORT:
 		fprintf(f, "%s %u\n", name, c->port);

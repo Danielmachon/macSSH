@@ -25,6 +25,7 @@
 #include "client/session.h"
 #include "crypto/crypto.h"
 #include "util/log.h"
+#include "util/mem.h"
 
 /* As OpenSSH, 255 for macssh's own failures; 1 is a refusal. */
 #define EXIT_REACHED	0
@@ -36,7 +37,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:Ghl:o:p:qtTvVx"
+#define SHORT_OPTS	"+:46B:b:F:Ghl:o:p:qtTvVx"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -47,6 +48,9 @@
 #define SSH_DIR		".ssh"
 /* What -x stands for. */
 #define NO_X11_OPT	"ForwardX11 no"
+/* What -4 and -6 are for AddressFamily. */
+#define FAMILY_IPV4	"inet"
+#define FAMILY_IPV6	"inet6"
 /* "Port " and a port number. */
 #define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
 
@@ -74,6 +78,8 @@ struct args {
 	bool help, version, selftest, probe, dump, no_x11;
 	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
+	/* The last of -4 and -6, as AddressFamily has them; of -b; of -B */
+	const char *family, *bind_address, *bind_interface;
 	const char *user;	/* -l or user@, whichever came first */
 	char *host;
 	char **command;		/* NULL-terminated, maybe empty */
@@ -85,8 +91,10 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-GqtTvx] [-F file] [-l user] [-o option] "
-		"[-p port] [--probe] [user@]host [command]\n"
+	fprintf(f, "usage: macssh [-46GqtTvx] [-B interface] [-b address] "
+		"[-F file]\n"
+		"              [-l user] [-o option] [-p port] [--probe]\n"
+		"              [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
 
@@ -215,6 +223,18 @@ static int parse_opts(int argc, char **argv, struct args *a)
 	while ((c = getopt_long(argc, argv, SHORT_OPTS, long_opts, NULL)) !=
 	       -1) {
 		switch (c) {
+		case '4':
+			a->family = FAMILY_IPV4;
+			break;
+		case '6':
+			a->family = FAMILY_IPV6;
+			break;
+		case 'B':
+			a->bind_interface = optarg;
+			break;
+		case 'b':
+			a->bind_address = optarg;
+			break;
 		case 'F':
 			a->config = optarg;
 			break;
@@ -425,7 +445,26 @@ static int read_config(struct config *cfg, const struct args *a,
 static int setup(struct config *cfg, const struct args *a, const char *home,
 		 const char *login)
 {
+	/* As OpenSSH: these count over -o and the files. */
+	const struct {
+		const char *keyword, *value;
+	} first[] = {
+		{ "AddressFamily", a->family },
+		{ "BindAddress", a->bind_address },
+		{ "BindInterface", a->bind_interface },
+	};
 	int err;
+
+	for (size_t i = 0; i < ARRAY_SIZE(first); i++) {
+		if (!first[i].value)
+			continue;
+
+		err = config_set(cfg, first[i].keyword, first[i].value);
+		if (err) {
+			say_config_error(cfg, err, NULL);
+			return err;
+		}
+	}
 
 	for (size_t i = 0; i < a->n_opts; i++) {
 		const char *text = a->opts[i].text;
@@ -586,6 +625,9 @@ static int session(struct conn *c, const struct args *a)
 
 	o.command = command ? command : c->cfg->remote_command;
 	o.tty = want_tty(mode, o.command);
+
+	/* As OpenSSH: a session is interactive with a terminal. */
+	conn_mark(c, o.tty);
 	ret = session_run(c, &o);
 	free(command);
 

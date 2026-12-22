@@ -40,11 +40,23 @@ struct tcp_addr {
 };
 
 /*
- * A TCP transport to the @n addresses at @addrs, tried in order without
- * resolving a name, for tests.
+ * Bind @fd, a socket of @family, to the source address @opts asks for, if
+ * any. -EADDRNOTAVAIL if it is not one of this host's, or of @family.
+ */
+int tcp_bind_source(int fd, int family, const struct tcp_opts *opts);
+
+/*
+ * Have the address families among the @n addresses at @a take turns, as
+ * RFC 8305 section 4 says, each in the order it has.
+ */
+void tcp_interleave(struct tcp_addr *a, size_t n);
+
+/*
+ * A TCP transport to the @n addresses at @addrs, raced as those of a name
+ * are, for tests.
  */
 int transport_tcp_new_addrs(struct transport **t,
 			    const struct tcp_addr *addrs, size_t n,
-			    int timeout_ms);
+			    const struct tcp_opts *opts);
 
 #endif
