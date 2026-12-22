@@ -8,7 +8,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -47,6 +49,8 @@ static const char *locale_env;
 /* Run without HOME, or with this one; with stdout on /dev/full. */
 static bool no_home, full_stdout;
 static const char *home_env;
+/* What macssh is run under, if anything: a program and its arguments. */
+static const char *const *wrap;
 
 struct result {
 	int status;	/* the exit status, or -1 */
@@ -73,6 +77,10 @@ static void run(struct result *res, const char *const *args)
 	pid_t pid;
 
 	CHECK(out && err);
+
+	for (const char *const *w = wrap; w && *w; w++)
+		argv[n++] = (char *)*w;
+
 	argv[n++] = macssh_path;
 
 	/* Whatever this machine has there is not the test's. */
@@ -112,7 +120,7 @@ static void run(struct result *res, const char *const *args)
 		dup2(full_stdout ? open("/dev/full", O_WRONLY) : fileno(out),
 		     STDOUT_FILENO);
 		dup2(fileno(err), STDERR_FILENO);
-		execve(macssh_path, argv, envp);
+		execve(argv[0], argv, envp);
 		_exit(EXIT_FAILURE);
 	}
 
@@ -201,7 +209,7 @@ TEST(usage)
 
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
-	has(r.err, "usage: macssh [-GqtTvx]");
+	has(r.err, "usage: macssh [-GqtTvxy] [-E log_file]");
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
@@ -323,6 +331,159 @@ TEST(dump)
 	CHECK_EQ(r.status, 255);
 	has(r.err, "cannot print the configuration");
 	unlink(path);
+}
+
+/*
+ * Write what comes to the socket @fd to the file @path, a datagram a
+ * line, up to an empty one. A program of its own does, as the queue is
+ * short and a sender waits for room.
+ */
+static pid_t keep_datagrams(int fd, const char *path)
+{
+	pid_t pid = fork();
+	char msg[OUT_MAX];
+	ssize_t n;
+	FILE *f;
+
+	CHECK(pid >= 0);
+
+	if (pid)
+		return pid;
+
+	f = fopen(path, "w");
+
+	while (f && (n = recv(fd, msg, sizeof(msg), 0)) > 0) {
+		fwrite(msg, 1, n, f);
+		fputc('\n', f);
+	}
+
+	_exit(!f || fclose(f));
+}
+
+/*
+ * -y: the messages go to the system log, at SyslogFacility, and not to
+ * stderr. macssh runs in a user and mount namespace where a socket of
+ * the test's is bound over /dev/log.
+ */
+TEST(syslog)
+{
+	static char got[1 << 17];	/* a trace of it all fits */
+	struct sockaddr_un sun = { .sun_family = AF_UNIX };
+	static const char *const ns[] = {
+		"/usr/bin/unshare", "-Urm", "/bin/sh", "-c",
+		"mount --bind \"$1\" \"$(readlink -f /dev/log)\" && shift && "
+		"exec \"$@\"", "sh", NULL, NULL,
+	};
+	const char *args[ARRAY_SIZE(ns)];
+	static const struct {
+		const char *name;
+		int number;
+	} names[] = {
+		{ "USER", 1 }, { "DAEMON", 3 }, { "AUTH", 4 },
+		{ "AUTHPRIV", 10 }, { "LOCAL0", 16 }, { "LOCAL1", 17 },
+		{ "LOCAL2", 18 }, { "LOCAL4", 20 }, { "LOCAL5", 21 },
+		{ "LOCAL6", 22 }, { "LOCAL7", 23 },
+	};
+	char path[PATH_SIZE];
+	char opt[64], *end;
+	struct result r;
+	pid_t pid;
+	int fd, n;
+
+	if (system("/usr/bin/unshare -Urm /bin/true 2>/dev/null") ||
+	    access("/dev/log", F_OK)) {
+		fprintf(stderr, "syslog: no user namespace or /dev/log here, "
+			"so -y is not tested\n");
+		return;
+	}
+
+	/* AF_UNIX takes short names only. */
+	n = snprintf(sun.sun_path, sizeof(sun.sun_path), "%s/log.sock", dir);
+	CHECK((size_t)n < sizeof(sun.sun_path));
+
+	if ((size_t)n >= sizeof(sun.sun_path)) {
+		fprintf(stderr, "%s is too long for a socket's name: set "
+			"TMPDIR shorter\n", dir);
+		return;
+	}
+
+	fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+	CHECK(fd >= 0);
+	CHECK_EQ(bind(fd, (struct sockaddr *)&sun, sizeof(sun)), 0);
+	memcpy(args, ns, sizeof(ns));
+	args[ARRAY_SIZE(ns) - 2] = sun.sun_path;
+	snprintf(path, sizeof(path), "%s/syslog", dir);
+	pid = keep_datagrams(fd, path);
+	wrap = args;
+	MACSSH(&r, "-F", "none", "-o", proxy, "-y", "-o",
+	       "SyslogFacility=LOCAL3", "--probe", "testhost");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strstr(r.err, "mlkem768x25519-sha256"));
+
+	/* An error, after a warning, with all there is to debug. */
+	MACSSH(&r, "-F", "none", "-o", proxy, "-y", "-vvv", "-o",
+	       "SyslogFacility=LOCAL3", "-o",
+	       "StrictHostKeyChecking accept-new", "-o",
+	       "UserKnownHostsFile /proc/none/known_hosts", "testhost");
+	wrap = NULL;
+	CHECK_EQ(r.status, 255);
+	CHECK(!r.err[0]);
+
+	/* Each facility, by its number in RFC 5424, as an INFO message. */
+	wrap = args;
+
+	for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
+		snprintf(opt, sizeof(opt), "SyslogFacility=%s", names[i].name);
+		MACSSH(&r, "-F", "none", "-o", proxy, "-y", "-o", opt,
+		       "--probe", "testhost");
+		CHECK_EQ(r.status, 0);
+	}
+
+	wrap = NULL;
+
+	/* An empty datagram ends it. */
+	CHECK_EQ(sendto(fd, "", 0, 0, (struct sockaddr *)&sun, sizeof(sun)),
+		 0);
+	CHECK_EQ(waitpid(pid, NULL, 0), pid);
+	read_file(path, got, sizeof(got));
+	unlink(path);
+	has(got, "macssh[");
+	has(got, "mlkem768x25519-sha256");
+	has(got, "]: warning: cannot add");
+	has(got, "]: error: ");
+	has(got, "]: debug1: ");
+	has(got, "]: debug3: packet sent #0: 20 KEXINIT, ");
+
+	/* One message each, after those of LOCAL3. */
+	end = got + strlen(got);
+
+	for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
+		char *at;
+
+		snprintf(opt, sizeof(opt), "\n<%d>", names[i].number * 8 + 6);
+		at = strstr(got, opt);
+		CHECK(at && strstr(at, "mlkem768x25519-sha256"));
+		end = at && at < end ? at : end;
+	}
+
+	*end = '\0';
+
+	/* LOCAL3 is 19; error is 3, warning 4, info 6 and debug 7. */
+	for (char *s = strtok(got, "\n"); s; s = strtok(NULL, "\n")) {
+		const char *pri = "<158>";
+
+		if (strstr(s, "]: error: "))
+			pri = "<155>";
+		else if (strstr(s, "]: warning: "))
+			pri = "<156>";
+		else if (strstr(s, "]: debug"))
+			pri = "<159>";
+
+		CHECK(!strncmp(s, pri, strlen(pri)));
+	}
+
+	close(fd);
+	unlink(sun.sun_path);
 }
 
 TEST(config_errors)
@@ -611,16 +772,63 @@ TEST(user)
 /* -q hides warnings, -v shows debug messages. */
 TEST(levels)
 {
+	char path[2 * PATH_SIZE], text[OUT_MAX];
 	struct result r;
 
 	put_file(known, "garbage\n");
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "testhost");
-	CHECK(!strstr(r.err, "debug:"));
+	CHECK(!strstr(r.err, "debug1:"));
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-v", "testhost");
-	has(r.err, "debug: ");
+	has(r.err, "debug1: ");
 	has(r.err, "known_hosts:1: malformed, skipped");
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-vv", "testhost");
 	has(r.err, "known_hosts:1: malformed, skipped");
+
+	/* LogVerbose: from where it names, without -v, saying where. */
+	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-o",
+	       "LogVerbose knownhosts.c:*", "testhost");
+	has(r.err, "debug1: knownhosts.c:");
+	has(r.err, "known_hosts:1: malformed, skipped");
+
+	/* The trace of messages too, which -v does not reach. */
+	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-o",
+	       "LogVerbose trace.c:*", "testhost");
+	has(r.err, "debug3: trace.c:trace_packet():");
+	has(r.err, "packet sent #0: 20 KEXINIT, ");
+	has(r.err, "packet taken #0: 20 KEXINIT, ");
+
+	/* -E: all of it in the file, none on stderr. */
+	snprintf(path, sizeof(path), "%s/log", dir);
+	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-v", "-E", path,
+	       "testhost");
+	CHECK_EQ(r.status, 0);
+	CHECK(!r.err[0]);
+	read_file(path, text, sizeof(text));
+	has(text, "debug1: ");
+	has(text, "known_hosts:1: malformed, skipped");
+	has(text, "mlkem768x25519-sha256");
+
+	/* Programs we start do not get the log's descriptor. */
+	snprintf(text, sizeof(text),
+		 "ProxyCommand ls -l /proc/self/fd >%s/fds 2>&1", dir);
+	MACSSH(&r, "-F", "none", "-o", text, "-E", path, "testhost");
+	CHECK_EQ(r.status, 255);
+	snprintf(text, sizeof(text), "%s/fds", dir);
+	read_file(text, r.out, sizeof(r.out));
+	unlink(text);
+	has(r.out, "/fds");
+	CHECK(!strstr(r.out, path));
+
+	/* To a file or to syslog, not both. */
+	MACSSH(&r, "-F", "none", "-y", "-E", path, "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "-E and -y: ");
+	MACSSH(&r, "-F", "none", "-E", "/nonexistent/log", "-o", proxy,
+	       "--probe", "testhost");
+	CHECK_EQ(r.status, 255);
+	CHECK(!strstr(r.err, "mlkem768x25519-sha256"));
+	has(r.err, "cannot open /nonexistent/log for the log");
+	unlink(path);
 
 	/* Taken, but it cannot be added. */
 	put_file(known, "");
@@ -708,6 +916,7 @@ int main(int argc, char **argv)
 
 	RUN(usage);
 	RUN(config_errors);
+	RUN(syslog);
 	RUN(dump);
 	RUN(probe);
 	RUN(outcomes);

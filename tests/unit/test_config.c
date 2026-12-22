@@ -225,6 +225,10 @@ TEST(errors)
 		{ "MACs hmac-sha2-256\n", "MACs: macSSH's" },
 		{ "HostKeyAlgorithms ssh-ed25519\n", "HostKeyAlgorithms:" },
 		{ "PubkeyAcceptedAlgorithms x\n", "PubkeyAcceptedAlgorithms:" },
+		/* A full list of names, each passed over. */
+		{ "SyslogFacility bogus\n",
+		  "SyslogFacility takes DAEMON, USER, AUTH, AUTHPRIV or LOCAL0 "
+		  "to LOCAL7, not bogus" },
 		{ "Compression yes\n",
 		  "macSSH does not compress: Compression takes no" },
 		/* Also where the line does not apply. */
@@ -707,7 +711,7 @@ TEST(not_options)
 	config_free(&c);
 }
 
-/* What each LogLevel shows: macSSH has fewer levels than OpenSSH. */
+/* What each LogLevel shows: QUIET and FATAL show errors, as ERROR. */
 TEST(log_levels)
 {
 	static const enum log_level want[] = {
@@ -715,10 +719,10 @@ TEST(log_levels)
 		[CONFIG_LOG_FATAL] = LOG_ERR,
 		[CONFIG_LOG_ERROR] = LOG_ERR,
 		[CONFIG_LOG_INFO] = LOG_INFO,
-		[CONFIG_LOG_VERBOSE] = LOG_DEBUG,
+		[CONFIG_LOG_VERBOSE] = LOG_VERBOSE,
 		[CONFIG_LOG_DEBUG1] = LOG_DEBUG,
-		[CONFIG_LOG_DEBUG2] = LOG_TRACE,
-		[CONFIG_LOG_DEBUG3] = LOG_TRACE,
+		[CONFIG_LOG_DEBUG2] = LOG_DEBUG2,
+		[CONFIG_LOG_DEBUG3] = LOG_DEBUG3,
 	};
 
 	for (size_t i = 0; i < ARRAY_SIZE(want); i++)
@@ -922,6 +926,30 @@ TEST(not_yet)
 	config_free(&c);
 }
 
+/* LogVerbose: the words of the first line that applies, or none. */
+TEST(log_verbose)
+{
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "Host other\nLogVerbose o\nHost *\n"
+		  "LogVerbose kex.c:*:100,*:conn_*():* packet.c:*\n"
+		  "LogVerbose later\n", "h", 0, NULL);
+	CHECK_EQ(c.log_verbose.n, 2);
+	CHECK(!strcmp(c.log_verbose.item[0], "kex.c:*:100,*:conn_*():*"));
+	CHECK(!strcmp(c.log_verbose.item[1], "packet.c:*"));
+	config_free(&c);
+	config_init(&c);
+	parse(&c, "LogVerbose None\nLogVerbose x\n", "h", 0, NULL);
+	CHECK(c.log_verbose.set);
+	CHECK_EQ(c.log_verbose.n, 0);
+	parse(&c, "LogVerbose a none\n", "h", -EINVAL, "none must stand alone");
+	parse(&c, "LogVerbose none a\n", "h", -EINVAL, "none must stand alone");
+	parse(&c, "LogVerbose a \"\"\n", "h", -EINVAL, "an empty argument");
+	parse(&c, "LogVerbose\n", "h", -EINVAL, "LogVerbose needs an");
+	config_free(&c);
+}
+
 /* -G's lines, in OpenSSH's order and words, for a finished config. */
 TEST(dump)
 {
@@ -956,8 +984,10 @@ TEST(dump)
 		"userknownhostsfile /kh/1 /kh/2\n"
 		"sendenv LANG\n"
 		"sendenv LC_*\n"
+		"logverbose none\n"
 		"forwardagent no\n"
 		"connecttimeout 10\n"
+		"syslogfacility USER\n"
 		"proxycommand nc real 2222\n";
 	struct config c;
 	char out[2048];
@@ -1193,6 +1223,7 @@ int main(void)
 	RUN(log_levels);
 	RUN(ignore_unknown);
 	RUN(not_yet);
+	RUN(log_verbose);
 	RUN(off_values);
 	RUN(remote_command);
 

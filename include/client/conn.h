@@ -71,6 +71,9 @@ struct conn {
 	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
 	uint64_t deadline;		/* in ms, 0 for none */
 	bool late;			/* ConnectTimeout ran out */
+	/* For the statistics at the end: since when, and bytes each way. */
+	uint64_t opened_at;
+	uint64_t in_bytes, out_bytes;
 	/* ServerAliveInterval: when the next keepalive is due, in ms. */
 	uint64_t alive_at;
 	int alive_missed;

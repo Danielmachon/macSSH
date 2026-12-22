@@ -10,6 +10,7 @@
 #include "client/conn.h"
 #include "client/hostkey.h"
 #include "client/prompt.h"
+#include "client/trace.h"
 #include "core/ssh.h"
 #include "util/log.h"
 #include "util/mem.h"
@@ -26,6 +27,8 @@
 #define CONN_READ_MAX	16384
 /* Our DISCONNECT: message number, reason and two empty strings. */
 #define CONN_BYE_MAX	(1 + 3 * sizeof(uint32_t))
+/* The most of a server's DEBUG message shown, as much as OpenSSH shows. */
+#define CONN_DEBUG_TEXT_MAX	900
 /* For stderr and the terminal. */
 #define OTHER_TYPE_FMT	"%s is known with a %s key in %s:%lu, which macSSH " \
 			"cannot check this key against"
@@ -327,6 +330,12 @@ int conn_open(struct conn *c, const struct config *cfg,
 	}
 
 	set_deadline(c);
+	c->opened_at = now_ms();
+
+	/* The trace costs, so only when it may be shown. */
+	if (log_may_show(LOG_DEBUG3))
+		packet_set_trace(&c->p, trace_packet, NULL);
+
 	err = version_put(&c->v, &c->p.out);
 	if (!err)
 		err = start_transport(c);
@@ -352,6 +361,8 @@ static int write_out(struct conn *c)
 	if (n < 0)
 		return n;
 
+	c->out_bytes += n;
+
 	return packet_out_done(&c->p, n);
 }
 
@@ -373,6 +384,8 @@ static int read_in(struct conn *c)
 
 	if (n < 0)
 		return n;
+
+	c->in_bytes += n;
 
 	/* Heard from: the next keepalive is an interval away. */
 	if (c->cfg->alive_interval > 0)
@@ -415,6 +428,45 @@ static bool known(uint8_t type)
 	       type == SSH_MSG_USERAUTH_PK_OK ||
 	       (type >= SSH_MSG_GLOBAL_REQUEST &&
 		type <= SSH_MSG_CHANNEL_FAILURE);
+}
+
+/*
+ * A DEBUG message, as RFC 4253 section 11.3 asks: shown if always_display
+ * is TRUE, else only with -v; line by line, with a CR before a line's
+ * end dropped, as the server's words.
+ */
+static int say_debug(const struct conn *c, const uint8_t *pl, size_t len)
+{
+	char text[CONN_DEBUG_TEXT_MAX + 1];
+	const uint8_t *msg, *lang;
+	size_t n, lang_len;
+	uint8_t type;
+	bool always;
+	struct rd r;
+
+	rd_init(&r, pl, len);
+	if (rd_u8(&r, &type) || rd_bool(&r, &always) ||
+	    rd_string(&r, &msg, &n) || rd_string(&r, &lang, &lang_len))
+		return -EBADMSG;
+
+	if (n > CONN_DEBUG_TEXT_MAX)
+		n = CONN_DEBUG_TEXT_MAX;
+
+	memcpy(text, msg, n);
+	text[n] = '\0';
+
+	for (const char *s = text; *s;) {
+		size_t end = strcspn(s, "\n"), shown = end;
+
+		if (shown && s[shown - 1] == '\r')
+			shown--;
+
+		LOG_AT(always ? LOG_INFO : LOG_DEBUG, "%s says: %.*s", c->name,
+		       (int)shown, s);
+		s += end + !!s[end];
+	}
+
+	return 0;
 }
 
 /* RFC 4253 section 11.4: name the message just taken, and go on. */
@@ -564,8 +616,13 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 			continue;
 
 		switch ((*pl)[0]) {
-		case SSH_MSG_IGNORE:
 		case SSH_MSG_DEBUG:
+			err = say_debug(c, *pl, *len);
+			if (err)
+				return err;
+
+			continue;
+		case SSH_MSG_IGNORE:
 		case SSH_MSG_UNIMPLEMENTED:
 			continue;
 		case SSH_MSG_REQUEST_SUCCESS:
@@ -774,8 +831,27 @@ static uint32_t failure_code(const struct conn *c)
 	return SSH_DISCONNECT_KEY_EXCHANGE_FAILED;
 }
 
+/* What went over the connection, said as OpenSSH's client_loop() says it. */
+static void say_statistics(const struct conn *c)
+{
+	double secs = (double)(now_ms() - c->opened_at) / MS_PER_SEC;
+
+	log_verbose("Transferred: sent %llu, received %llu bytes, in %.1f "
+		    "seconds", (unsigned long long)c->out_bytes,
+		    (unsigned long long)c->in_bytes, secs);
+
+	if (secs > 0)
+		log_verbose("Bytes per second: sent %.1f, received %.1f",
+			    c->out_bytes / secs, c->in_bytes / secs);
+
+	log_debug("%u key exchanges", c->k.done);
+}
+
 void conn_close(struct conn *c)
 {
+	if (c->k.done)
+		say_statistics(c);
+
 	/* Goodbye if keyed; if the exchange failed, say so. */
 	if (c->t && !c->disconnected && c->k.done && !c->k.err)
 		say_goodbye(c, SSH_DISCONNECT_BY_APPLICATION);

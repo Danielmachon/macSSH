@@ -4,7 +4,9 @@
 macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
 .B macssh
-.RB [ \-GqtTvx ]
+.RB [ \-GqtTvxy ]
+.RB [ \-E
+.IR log_file ]
 .RB [ \-F
 .IR file ]
 .RB [ \-l
@@ -40,6 +42,12 @@ In practice that means OpenSSH 10.6 or newer with an ML-DSA host key.
 Each connection is reported on stderr in one line: what protected it,
 the host key's fingerprint and where it is listed in known_hosts.
 .PP
+Messages the server sends as SSH DEBUG messages are shown, as
+.I host
+.BR says: ,
+when it marks them to be shown, and otherwise only with
+.BR \-v .
+.PP
 Logins are by public key only: ssh-mldsa44-ed25519 keys from ssh-agent,
 then from the identity files the agent does not hold.
 Keys with a passphrase are used through ssh-agent, added with
@@ -68,6 +76,15 @@ to learn that it takes OpenSSH's options, and then passes ports and
 .B "\-o SendEnv=GIT_PROTOCOL"
 as it does to OpenSSH.
 .SH OPTIONS
+.TP
+.BI \-E " log_file"
+Write macssh's own messages to the end of
+.I log_file
+instead of stderr, making it with mode 0600 if it is new, as
+.B "ssh \-E"
+does.
+What the remote command writes to stderr still goes to stderr, and so
+does the banner a server shows before login.
 .TP
 .BI \-F " file"
 Read the configuration from
@@ -113,7 +130,12 @@ that is resized.
 Never ask for a pseudo-terminal.
 .TP
 .B \-v
-Say more: debug messages; twice, more still.
+Say more: debug messages, marked debug1, as LogLevel DEBUG1 shows them;
+twice, debug2 as well; three times, debug3, with a trace of every
+message sent and taken, its number, name, length and bytes in hex, but
+with what may be secret or private blanked: the data of channels, a
+password and keyboard-interactive answers, whose length is not told
+either, and the values of variables sent.
 .TP
 .B \-V
 Print the version.
@@ -121,6 +143,16 @@ Print the version.
 .B \-x
 The same as
 .BR "\-o 'ForwardX11 no'" .
+.TP
+.B \-y
+Send macssh's own messages to the system log, as
+.B "ssh \-y"
+does, at
+.BR SyslogFacility ,
+once the configuration is read; a mistake in it is still said on
+stderr.
+Not with
+.BR \-E .
 .TP
 .B \-\-probe
 Connect, check the host key and stop, asking nothing and writing
@@ -198,6 +230,12 @@ As in OpenSSH,
 .B none
 leaves the value to a later line.
 .TP
+.BI SyslogFacility " facility"
+Where
+.B \-y
+sends messages: DAEMON, USER (the default), AUTH, AUTHPRIV or LOCAL0
+to LOCAL7.
+.TP
 .BI UserKnownHostsFile " file ..."
 Default
 .IR "~/.ssh/known_hosts ~/.ssh/known_hosts2" ,
@@ -239,8 +277,27 @@ names other files than
 alone.
 .TP
 .BI LogLevel " level"
-QUIET, FATAL, ERROR, INFO (the default), VERBOSE, DEBUG, DEBUG1,
-DEBUG2 or DEBUG3.
+QUIET, FATAL, ERROR, INFO (the default), VERBOSE, DEBUG (the same as
+DEBUG1), DEBUG1, DEBUG2 or DEBUG3, each saying more than the one
+before, as in OpenSSH.
+Unlike OpenSSH's, QUIET and FATAL still say what went wrong, as ERROR
+does.
+From VERBOSE on, macssh says at the end how many bytes went each way,
+in how long, as OpenSSH does.
+.TP
+.BI LogVerbose " pattern" , ...
+Show the messages from the places the patterns match, whatever
+.B LogLevel
+says, each saying where it comes from, as OpenSSH does: a place is
+.IR file : function (): line ,
+such as
+.BR "conn.c:*" ,
+.B "*:kex_*():*"
+or
+.BR "knownhosts.c:*:120" .
+The words of the first line count;
+.B none
+for none.
 .TP
 .BI IdentityFile " file"
 A private key to log in with; adds up, at most 16.

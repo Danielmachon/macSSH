@@ -36,7 +36,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:Ghl:o:p:qtTvVx"
+#define SHORT_OPTS	"+:E:F:Ghl:o:p:qtTvVxy"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -49,6 +49,9 @@
 #define NO_X11_OPT	"ForwardX11 no"
 /* "Port " and a port number. */
 #define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
+
+_Static_assert(CONFIG_LIST_MAX <= LOG_VERBOSE_MAX,
+	       "log_set_verbose() takes all LogVerbose may have");
 
 enum {
 	OPT_SELFTEST = UCHAR_MAX + 1,
@@ -71,9 +74,10 @@ struct opt {
 
 /* What the command line asks for. */
 struct args {
-	bool help, version, selftest, probe, dump, no_x11;
+	bool help, version, selftest, probe, dump, no_x11, syslog;
 	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
+	const char *log_file;	/* -E, NULL for stderr */
 	const char *user;	/* -l or user@, whichever came first */
 	char *host;
 	char **command;		/* NULL-terminated, maybe empty */
@@ -85,8 +89,9 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-GqtTvx] [-F file] [-l user] [-o option] "
-		"[-p port] [--probe] [user@]host [command]\n"
+	fprintf(f, "usage: macssh [-GqtTvxy] [-E log_file] [-F file] [-l user] "
+		"[-o option]\n"
+		"              [-p port] [--probe] [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
 
@@ -215,6 +220,9 @@ static int parse_opts(int argc, char **argv, struct args *a)
 	while ((c = getopt_long(argc, argv, SHORT_OPTS, long_opts, NULL)) !=
 	       -1) {
 		switch (c) {
+		case 'E':
+			a->log_file = optarg;
+			break;
 		case 'F':
 			a->config = optarg;
 			break;
@@ -262,6 +270,9 @@ static int parse_opts(int argc, char **argv, struct args *a)
 				a->opts[a->n_opts++].text = NO_X11_OPT;
 
 			a->no_x11 = true;
+			break;
+		case 'y':
+			a->syslog = true;
 			break;
 		case OPT_SELFTEST:
 			a->selftest = true;
@@ -621,6 +632,15 @@ static int run(const struct args *a)
 	if (a->level < 0)
 		log_set_level(config_log_level(cfg.log_level));
 
+	if (log_set_verbose(cfg.log_verbose.item, cfg.log_verbose.n)) {
+		log_err("LogVerbose: %s", strerror(ENOMEM));
+		goto out;
+	}
+
+	/* Once SyslogFacility is known; mistakes so far were on stderr. */
+	if (a->syslog)
+		log_to_syslog(cfg.syslog_facility);
+
 	err = conn_open(&c, &cfg, &o);
 	if (!err)
 		err = conn_keyed(&c);
@@ -682,6 +702,18 @@ static int open_std_fds(void)
 	return 0;
 }
 
+/* The log goes to the file @path from here; why not is said. */
+static int open_log(const char *path)
+{
+	int err = log_to_file(path);
+
+	if (err)
+		log_err("cannot open %s for the log: %s", path,
+			strerror(-err));
+
+	return err;
+}
+
 int main(int argc, char **argv)
 {
 	struct args a = { .level = -1, .tty = CONFIG_UNSET };
@@ -715,6 +747,10 @@ int main(int argc, char **argv)
 		ret = EXIT_SUCCESS;
 	} else if (a.selftest) {
 		ret = run_selftest();
+	} else if (a.log_file && a.syslog) {
+		log_err("-E and -y: the log goes to a file or to syslog");
+	} else if (a.log_file && open_log(a.log_file)) {
+		ret = EXIT_ERROR;
 	} else {
 		if (a.level >= 0)
 			log_set_level(config_log_level(a.level));

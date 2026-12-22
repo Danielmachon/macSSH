@@ -581,6 +581,12 @@ TEST(login)
 	has(r.err, "first line\n");
 	has(r.err, "second line\n");
 	CHECK(!strstr(r.err, "\\x0d"));
+
+	/* The log may go elsewhere; what the server says does not. */
+	snprintf(cmd, sizeof(cmd), "%s/our-log", run_dir);
+	MACSSH(&r, "-o", proxy("login-banner", extra, log), "-o", identity,
+	       "-E", cmd, HOST, "true");
+	CHECK(!strcmp(r.err, "macssh: first line\nmacssh: second line\n"));
 	CHECK_EQ(r.status, 0);
 
 	/* A key sshd does not list; one with a passphrase; one open. */
@@ -709,6 +715,18 @@ TEST(session)
 	envp[2] = NULL;
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "sent along\n"));
+
+	/* sshd's DEBUG messages, not marked always_display: with -v. */
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-v",
+	       HOST, "true");
+	CHECK_EQ(r.status, 0);
+	has(r.err, "debug1: " HOST " says: ");
+
+	/* And at the end, what went each way. */
+	has(r.err, "macssh: Transferred: sent ");
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
+	       "true");
+	CHECK(!strstr(r.err, " says: "));
 
 	/* RemoteCommand, which a command given here would conflict with. */
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-o",

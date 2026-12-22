@@ -74,6 +74,7 @@ enum config_tty {
 struct config_list {
 	char *item[CONFIG_LIST_MAX];
 	size_t n;
+	bool set;	/* for words of one line: given, even as none */
 };
 
 /* A list of known_hosts files; set with none in it for "none". */
@@ -108,6 +109,8 @@ struct config {
 	char *ignore_unknown;		/* IgnoreUnknown's patterns */
 	char *remote_command;		/* NULL for none */
 	int batch_mode;			/* never ask anything */
+	int syslog_facility;		/* an enum logsys_facility, for -y */
+	struct config_list log_verbose;	/* LogVerbose's pattern lists */
 	/*
 	 * What tools such as scp turn off, which macSSH does not do yet:
 	 * 0, as the only value taken but for ClearAllForwardings.

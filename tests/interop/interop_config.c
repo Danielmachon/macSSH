@@ -177,7 +177,8 @@ static void compare(const char *text, const char *const *args,
 	"  UserKnownHostsFile /kh/user /kh/user2\n" \
 	"  GlobalKnownHostsFile /kh/global\n" \
 	"  IdentityAgent /agent.sock\n" \
-	"  IdentityFile /keys/default\n"
+	"  IdentityFile /keys/default\n" \
+	"  LogVerbose kex.c:*,*:conn_*():*\n"
 
 TEST(host_block)
 {

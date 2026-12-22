@@ -46,6 +46,7 @@ enum type {
 	T_SECONDS,	/* seconds up to CONFIG_TIMEOUT_MAX, or none: unset */
 	T_SPECIAL,	/* a case of its own in special() */
 	T_STRING,	/* one word, in a char * */
+	T_WORDS,	/* the words of the first line, or none: a list */
 };
 
 /* The keywords with a case of their own. */
@@ -114,6 +115,23 @@ static const struct choices control_masters = {
 		{ "auto", REFUSED },
 		{ "ask", REFUSED },
 		{ "autoask", REFUSED },
+	},
+};
+
+static const struct choices facilities = {
+	"DAEMON, USER, AUTH, AUTHPRIV or LOCAL0 to LOCAL7", NULL, {
+		{ "DAEMON", LOGSYS_DAEMON },
+		{ "USER", LOGSYS_USER },
+		{ "AUTH", LOGSYS_AUTH },
+		{ "AUTHPRIV", LOGSYS_AUTHPRIV },
+		{ "LOCAL0", LOGSYS_LOCAL0 },
+		{ "LOCAL1", LOGSYS_LOCAL1 },
+		{ "LOCAL2", LOGSYS_LOCAL2 },
+		{ "LOCAL3", LOGSYS_LOCAL3 },
+		{ "LOCAL4", LOGSYS_LOCAL4 },
+		{ "LOCAL5", LOGSYS_LOCAL5 },
+		{ "LOCAL6", LOGSYS_LOCAL6 },
+		{ "LOCAL7", LOGSYS_LOCAL7 },
 	},
 };
 
@@ -192,6 +210,7 @@ struct keyword {
 #define SECONDS(n, f, d)	{ KEYWORD(n, T_SECONDS, f, int), .def = d }
 #define SPECIAL(n, k)		{ .name = n, .type = T_SPECIAL, .kind = k }
 #define STRING(n, f)		{ KEYWORD(n, T_STRING, f, char *) }
+#define WORDS(n, f)		{ KEYWORD(n, T_WORDS, f, struct config_list) }
 
 /*
  * Every keyword, one a line, sorted by name ignoring case: add one in
@@ -223,6 +242,7 @@ static const struct keyword keywords[] = {
 	LATER("Include"),
 	FIXED("KexAlgorithms", KEX_METHOD),
 	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
+	WORDS("LogVerbose", log_verbose),
 	FIXED("MACs", NULL),
 	LATER("Match"),
 	CHOICE("PermitLocalCommand", permit_local_command, only_no, 0),
@@ -240,6 +260,7 @@ static const struct keyword keywords[] = {
 	       CONFIG_ALIVE_COUNT_DEFAULT),
 	NUMBER("ServerAliveInterval", alive_interval, 0, CONFIG_TIMEOUT_MAX, 0),
 	CHOICE("StrictHostKeyChecking", strict, strictness, CONFIG_STRICT_ASK),
+	CHOICE("SyslogFacility", syslog_facility, facilities, LOGSYS_USER),
 	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
 	SPECIAL("User", S_USER),
 	SPECIAL("UserKnownHostsFile", S_USER_KNOWN_HOSTS),
@@ -373,6 +394,12 @@ static bool in_string(const struct keyword *k)
 	return k->type == T_STRING || k->type == T_COMMAND;
 }
 
+static struct config_list *list_field(struct config *c,
+				      const struct keyword *k)
+{
+	return (struct config_list *)((char *)c + k->field);
+}
+
 static char **string_field(struct config *c, const struct keyword *k)
 {
 	return (char **)((char *)c + k->field);
@@ -396,11 +423,13 @@ enum log_level config_log_level(int level)
 	case CONFIG_LOG_ERROR:
 		return LOG_ERR;
 	case CONFIG_LOG_VERBOSE:
+		return LOG_VERBOSE;
 	case CONFIG_LOG_DEBUG1:
 		return LOG_DEBUG;
 	case CONFIG_LOG_DEBUG2:
+		return LOG_DEBUG2;
 	case CONFIG_LOG_DEBUG3:
-		return LOG_TRACE;
+		return LOG_DEBUG3;
 	default:
 		return LOG_INFO;
 	}
@@ -431,6 +460,9 @@ void config_free(struct config *c)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
 		char **s;
+
+		if (keywords[i].type == T_WORDS)
+			free_list(list_field(c, &keywords[i]));
 
 		if (!in_string(&keywords[i]))
 			continue;
@@ -749,6 +781,42 @@ static int take_command(struct config *c, const struct keyword *k,
 	return set_string(field, rest(l->raw));
 }
 
+/*
+ * Words, as OpenSSH takes LogVerbose's and SetEnv's: those of the first
+ * line that applies, none alone for none.
+ */
+static int take_words(struct config *c, const struct keyword *k,
+		      const struct line *l)
+{
+	struct config_list *list = list_field(c, k);
+	int err = 0;
+
+	if (!l->argc)
+		return fail(c, l->w, "%s needs an argument", k->name);
+
+	for (int i = 0; i < l->argc; i++) {
+		if (!l->arg[i][0])
+			return fail(c, l->w, "%s: an empty argument", k->name);
+
+		if (!strcasecmp(l->arg[i], "none") && l->argc > 1)
+			return fail(c, l->w, "%s: none must stand alone",
+				    k->name);
+	}
+
+	if (!*l->active || list->set)
+		return 0;
+
+	list->set = true;
+
+	if (l->argc == 1 && !strcasecmp(l->arg[0], "none"))
+		return 0;
+
+	for (int i = 0; !err && i < l->argc; i++)
+		err = add_item(c, l->w, list, k->name, l->arg[i]);
+
+	return err;
+}
+
 /* A keyword of a type: its value, kept if it is the first. */
 static int typed(struct config *c, const struct keyword *k,
 		 const struct line *l)
@@ -758,6 +826,9 @@ static int typed(struct config *c, const struct keyword *k,
 
 	if (k->type == T_COMMAND)
 		return take_command(c, k, l);
+
+	if (k->type == T_WORDS)
+		return take_words(c, k, l);
 
 	err = one_arg(c, l->w, k->name, l->argc);
 	if (err)
@@ -1400,6 +1471,12 @@ static const char *string_value(const struct config *c,
 	return *(char *const *)((const char *)c + k->field);
 }
 
+static const struct config_list *list_value(const struct config *c,
+					    const struct keyword *k)
+{
+	return (const struct config_list *)((const char *)c + k->field);
+}
+
 /* The name of value @v among @ch, as -G shows it. */
 static const char *choice_name(const struct choices *ch, int v)
 {
@@ -1421,6 +1498,21 @@ static void dump_files(FILE *f, const char *name,
 
 	for (size_t i = 0; i < files->n; i++)
 		fprintf(f, " %s", files->path[i]);
+
+	fputc('\n', f);
+}
+
+/* On one line, as OpenSSH's dump_cfg_strarray_oneline(). */
+static void dump_words(FILE *f, const char *name,
+		       const struct config_list *l)
+{
+	fputs(name, f);
+
+	if (!l->n)
+		fputs(" none", f);
+
+	for (size_t i = 0; i < l->n; i++)
+		fprintf(f, " %s", l->item[i]);
 
 	fputc('\n', f);
 }
@@ -1501,6 +1593,9 @@ static void dump_keyword(FILE *f, const char *name, const struct config *c,
 	case T_STRING:
 		if (string_value(c, k))
 			fprintf(f, "%s %s\n", name, string_value(c, k));
+		break;
+	case T_WORDS:
+		dump_words(f, name, list_value(c, k));
 		break;
 	}
 }

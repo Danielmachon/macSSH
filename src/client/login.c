@@ -193,7 +193,7 @@ static void say_banner(const char *text)
 		if (len && text[len - 1] == '\r')
 			len--;
 
-		log_info("%.*s", (int)len, text);
+		log_show(text, len);
 		text += n + !!text[n];
 	}
 }

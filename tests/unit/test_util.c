@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <errno.h>
 #include <stdint.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "test.h"
+#include "../lib/tmpdir.h"
 #include "util/log.h"
 #include "util/match.h"
 #include "util/mem.h"
+
+/* For capture(): log_show(), not a level. */
+#define SHOW	(-1)
 
 TEST(mem_wipe)
 {
@@ -34,7 +40,7 @@ TEST(array_size)
 }
 
 /* Run log_msg() with stderr redirected, and return what it printed. */
-static const char *capture(enum log_level level, const char *msg)
+static const char *capture(int level, const char *msg)
 {
 	static char out[2048];
 	FILE *tmp = tmpfile();
@@ -51,7 +57,12 @@ static const char *capture(enum log_level level, const char *msg)
 
 	fflush(stderr);
 	CHECK(dup2(fileno(tmp), STDERR_FILENO) >= 0);
-	log_msg(level, "%s", msg);
+
+	if (level == SHOW)
+		log_show(msg, strlen(msg));
+	else
+		LOG_AT(level, "%s", msg);
+
 	fflush(stderr);
 	CHECK(dup2(saved, STDERR_FILENO) >= 0);
 
@@ -76,15 +87,109 @@ TEST(log_levels)
 	CHECK(!strcmp(capture(LOG_INFO, "hi"), "macssh: hi\n"));
 	CHECK(!strcmp(capture(LOG_DEBUG, "quiet"), ""));
 
-	log_set_level(LOG_TRACE);
-	CHECK(!strcmp(capture(LOG_TRACE, "x"), "macssh: trace: x\n"));
+	/* OpenSSH's words, a level each. */
+	log_set_level(LOG_DEBUG2);
+	CHECK(!strcmp(capture(LOG_VERBOSE, "v"), "macssh: v\n"));
+	CHECK(!strcmp(capture(LOG_DEBUG, "x"), "macssh: debug1: x\n"));
+	CHECK(!strcmp(capture(LOG_DEBUG2, "y"), "macssh: debug2: y\n"));
+	CHECK(!strcmp(capture(LOG_DEBUG3, "z"), ""));
+	log_set_level(LOG_DEBUG3);
+	CHECK(!strcmp(capture(LOG_DEBUG3, "z"), "macssh: debug3: z\n"));
+	log_set_level(LOG_INFO);
+	CHECK(!strcmp(capture(LOG_VERBOSE, "v"), ""));
 
-	log_set_level(LOG_TRACE + 5);
-	CHECK_EQ(log_get_level(), LOG_TRACE);
+	log_set_level(LOG_DEBUG3 + 5);
+	CHECK_EQ(log_get_level(), LOG_DEBUG3);
 
 	log_set_level(LOG_ERR);
 	CHECK(!strcmp(capture(LOG_WARN, "w"), ""));
 	log_set_level(LOG_INFO);
+}
+
+/* -E: messages go to the end of a file, made 0600, and back to stderr. */
+TEST(log_file)
+{
+	char dir[TEST_DIR_MAX], path[TEST_DIR_MAX + 8];
+	char text[256] = { 0 };
+	char big[1500] = "";
+	struct stat st;
+	FILE *f;
+
+	test_tmpdir(dir, sizeof(dir), "test_util");
+	snprintf(path, sizeof(path), "%s/log", dir);
+	CHECK_EQ(log_to_file("/nonexistent/dir/log"), -ENOENT);
+	CHECK_EQ(log_to_file(path), 0);
+	CHECK(!strcmp(capture(LOG_ERR, "one"), ""));
+	CHECK_EQ(log_to_file("/nonexistent/dir/log"), -ENOENT);
+	CHECK(!strcmp(capture(LOG_INFO, "two"), ""));
+	CHECK_EQ(log_to_file(path), 0);
+	log_info("three");
+
+	/* What is for the user is shown to them all the same. */
+	CHECK(!strcmp(capture(SHOW, "a\x1b" "b"), "macssh: a\\x1bb\n"));
+	memset(big, 'x', sizeof(big) - 1);
+
+	/* Whole, and its newline. */
+	CHECK_EQ(strlen(capture(SHOW, big)),
+		 strlen("macssh: ") + strlen(big) + 1);
+	log_set_level(LOG_WARN);
+	CHECK(!strcmp(capture(SHOW, "quiet"), ""));
+	log_set_level(LOG_INFO);
+	CHECK_EQ(log_to_file(NULL), 0);
+	CHECK(!strcmp(capture(LOG_INFO, "four"), "macssh: four\n"));
+	f = fopen(path, "r");
+	CHECK(f);
+
+	if (f) {
+		CHECK(fread(text, 1, sizeof(text) - 1, f) > 0);
+		fclose(f);
+	}
+
+	CHECK(!strcmp(text, "macssh: error: one\nmacssh: two\n"
+		      "macssh: three\n"));
+	CHECK_EQ(stat(path, &st), 0);
+	CHECK_EQ(st.st_mode & 0777, 0600);
+}
+
+/* LogVerbose: messages from places a pattern names, whatever the level. */
+TEST(log_verbose)
+{
+	char *lists[2] = { "other.c:*", "test_util.c:test_log_verbose():*" };
+	static const char place[] = "test_util.c:capture():";
+	char *bad[LOG_VERBOSE_MAX + 1] = { 0 };
+	/* Fits, but not with where it comes from. */
+	char big[1010] = "";
+	const char *got;
+
+	CHECK(log_may_show(LOG_INFO) && !log_may_show(LOG_VERBOSE));
+
+	/* capture() logs from its own place, which no pattern names. */
+	CHECK_EQ(log_set_verbose(lists, ARRAY_SIZE(lists)), 0);
+	CHECK(!strcmp(capture(LOG_DEBUG, "hidden"), ""));
+	CHECK(log_may_show(LOG_DEBUG3));
+
+	/* This one does, and the message says where it comes from. */
+	lists[1] = "test_util.c:capture():*";
+	CHECK_EQ(log_set_verbose(lists, ARRAY_SIZE(lists)), 0);
+	got = capture(LOG_DEBUG3, "shown");
+	CHECK(!strncmp(got, "macssh: debug3: ", strlen("macssh: debug3: ")));
+	CHECK(strstr(got, place) && strstr(got, ": shown\n"));
+
+	/* A message shown anyway says it too, as in OpenSSH. */
+	CHECK(strstr(capture(LOG_INFO, "info"), place));
+
+	/* With its place it may be too long, and is cut as others are. */
+	memset(big, 'x', sizeof(big) - 1);
+	CHECK(strstr(capture(LOG_INFO, big), "x...\n"));
+	CHECK_EQ(log_set_verbose(bad, ARRAY_SIZE(bad)), -EINVAL);
+	CHECK(capture(LOG_DEBUG, "kept")[0]);
+
+	/* A !pattern takes a place out of its list. */
+	lists[1] = "test_util.c:*,!*:capture():*";
+	CHECK_EQ(log_set_verbose(lists, ARRAY_SIZE(lists)), 0);
+	CHECK(!strcmp(capture(LOG_DEBUG, "not here"), ""));
+	CHECK_EQ(log_set_verbose(NULL, 0), 0);
+	CHECK(!strcmp(capture(LOG_DEBUG, "gone"), ""));
 }
 
 TEST(log_escapes)
@@ -170,6 +275,17 @@ TEST(log_utf8)
 	shows("\x1b[2J\x7f\\\n", "\\x1b[2J\\x7f\\x5c\\x0a");
 
 	/* Off: every byte past ASCII escaped. */
+
+	/* A long text for the user is not split within a character. */
+	for (size_t n = 1018; n < 1026; n++) {
+		char text[1100] = "", want[1200];
+
+		memset(text, 'x', n);
+		memcpy(text + n, "\xf0\x9f\x90\xa7yz", 6);
+		snprintf(want, sizeof(want), "macssh: %s\n", text);
+		CHECK(!strcmp(capture(SHOW, text), want));
+	}
+
 	log_set_utf8(false);
 	CHECK(!strcmp(capture(LOG_INFO, "S\xc3\xb8"), "macssh: S\\xc3\\xb8\n"));
 }
@@ -227,6 +343,8 @@ int main(void)
 	RUN(mem_wipe);
 	RUN(array_size);
 	RUN(log_levels);
+	RUN(log_file);
+	RUN(log_verbose);
 	RUN(log_escapes);
 	RUN(log_utf8);
 	RUN(match_list);
