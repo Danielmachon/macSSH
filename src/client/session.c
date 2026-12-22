@@ -84,38 +84,47 @@ static bool may_read(const struct run *r)
 	return len <= OUT_LOW;
 }
 
-/* The variables SendEnv's patterns name. */
+/* Send the variable "NAME=VALUE" at @s if one of @pats names it. */
+static int put_env(struct run *r, const char *s,
+		   const struct config_list *pats)
+{
+	const char *eq = strchr(s, '=');
+	bool want = false;
+	int err = 0;
+	char *name;
+
+	if (!eq || eq == s)
+		return 0;
+
+	name = strndup(s, eq - s);
+	if (!name)
+		return -ENOMEM;
+
+	for (size_t i = 0; i < pats->n && !want; i++) {
+		const char *pat = pats->item[i];
+
+		want = match_pattern(pat, strlen(pat), name, false);
+	}
+
+	if (want) {
+		err = channel_env(&r->ch, name, eq + 1);
+		r->requests[r->n_requests++] = REQ_ENV;
+	}
+
+	free(name);
+
+	return err;
+}
+
+/* The variables SendEnv's patterns name, as many as fit. */
 static int send_env(struct run *r)
 {
 	const struct config_list *pats = &r->c->cfg->send_env;
 	int err = 0;
 
 	for (char **e = environ; !err && *e && r->n_requests < REQUESTS_MAX - 1;
-	     e++) {
-		const char *eq = strchr(*e, '=');
-		char name[SSH_NAME_MAX + 1];
-		bool want = false;
-		size_t n;
-
-		n = eq ? (size_t)(eq - *e) : 0;
-		if (!n || n > SSH_NAME_MAX)
-			continue;
-
-		memcpy(name, *e, n);
-		name[n] = '\0';
-
-		for (size_t i = 0; i < pats->n && !want; i++) {
-			const char *pat = pats->item[i];
-
-			want = match_pattern(pat, strlen(pat), name, false);
-		}
-
-		if (!want)
-			continue;
-
-		err = channel_env(&r->ch, name, eq + 1);
-		r->requests[r->n_requests++] = REQ_ENV;
-	}
+	     e++)
+		err = put_env(r, *e, pats);
 
 	return err;
 }
