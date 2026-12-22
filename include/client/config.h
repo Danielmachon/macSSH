@@ -25,7 +25,7 @@
 #define CONFIG_FILES_MAX	4
 #define CONFIG_LINE_MAX		8192
 #define CONFIG_SIZE_MAX		(1024 * 1024)
-/* Most words on a line, with the keyword. */
+/* Most words on a line, with the keyword, but for a command's. */
 #define CONFIG_ARGS_MAX		64
 #define CONFIG_ERR_MAX		256
 #define CONFIG_DEFAULT_PORT	22

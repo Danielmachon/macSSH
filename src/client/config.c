@@ -669,6 +669,12 @@ static int one_arg(struct config *c, const struct where *w, const char *name,
 	return 0;
 }
 
+/* Whether a command is none: that alone, with no quotes and no # after. */
+static bool no_command(const struct line *l)
+{
+	return !strcasecmp(rest(l->raw), "none");
+}
+
 /* A keyword of a type: its value, kept if it is the first. */
 static int typed(struct config *c, const struct keyword *k,
 		 const struct line *l)
@@ -765,7 +771,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		return err;
 	case S_PROXY_COMMAND:
-		if (!argc || !*rest(l->raw))
+		if (!*rest(l->raw))
 			return fail(c, w, "ProxyCommand needs a command");
 
 		if (!*l->active || c->proxy_command_set)
@@ -773,7 +779,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		c->proxy_command_set = true;
 
-		if (argc == 1 && !strcasecmp(arg[0], "none"))
+		if (no_command(l))
 			return 0;
 
 		return set_string(&c->proxy_command, rest(l->raw));

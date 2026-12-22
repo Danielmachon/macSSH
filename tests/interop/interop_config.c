@@ -210,6 +210,9 @@ TEST(host_block)
 /* What -G prints as it is written, what expanded, and what not. */
 TEST(as_written)
 {
+	static const char *const commands[] = {
+		"none # x", "\"none\"", "'none'", "none x",
+	};
 	const char *const h[] = { "h", NULL };
 	static const char text[] =
 		"GlobalKnownHostsFile ~/global\n"
@@ -217,6 +220,7 @@ TEST(as_written)
 		"IdentityAgent ~/agent\n"
 		"IdentityFile ~/.ssh/k\n"
 		"ProxyCommand nc %h %p 100%%\n";
+	char cmd[128], want[128];
 
 	compare(text, h, "proxycommand nc %h %p 100%%");
 	compare(text, h, "identityfile ~/.ssh/k");
@@ -225,6 +229,14 @@ TEST(as_written)
 	/* No agent's line by default; the other files are as the client's. */
 	compare("GlobalKnownHostsFile /kh/global\n", h,
 		"identityfile ~/.ssh/id_mldsa44_ed25519");
+
+	/* Only none as it is turns a command off. */
+	for (size_t i = 0; i < ARRAY_SIZE(commands); i++) {
+		snprintf(cmd, sizeof(cmd), "GlobalKnownHostsFile /kh/global\n"
+			 "ProxyCommand %s\n", commands[i]);
+		snprintf(want, sizeof(want), "proxycommand %s", commands[i]);
+		compare(cmd, h, want);
+	}
 }
 
 TEST(command_line)
