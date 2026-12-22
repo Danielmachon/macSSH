@@ -338,6 +338,42 @@ or
 are refused: macssh's algorithms are fixed.
 .B Compression
 takes only no.
+.SH PROTOCOL
+macssh takes part in these, and in nothing else that a server may offer:
+.TP
+Key exchange
+mlkem768x25519-sha256 (RFC 10042), with strict key exchange
+(kex-strict-c-v00@openssh.com and kex-strict-c) against the Terrapin
+attack, CVE-2023-48795.
+.TP
+Host keys and login keys
+ssh-mldsa44-ed25519 (draft-ietf-sshm-composite-sigs).
+.TP
+Ciphers
+aes256-gcm@openssh.com and chacha20-poly1305@openssh.com.
+Both authenticate what they encrypt, so there is no separate MAC.
+There is no compression.
+.TP
+Extensions
+ext-info-c and server-sig-algs (RFC 8308), hostkeys-00@openssh.com for
+.BR UpdateHostKeys ,
+and keepalive@openssh.com for
+.BR ServerAliveInterval .
+.PP
+macssh starts a new key exchange after 1 GiB or 2^31 packets in either
+direction, and takes one from the server at any time.
+Messages that it does not know are answered with UNIMPLEMENTED, but end
+the connection during the first key exchange.
+.PP
+The server's banner and its reason for a disconnect are shown with
+control characters escaped.
+In a UTF-8 locale, UTF-8 text in the banner is shown as it is, but for
+characters that could reorder or break the line.
+.PP
+Known-answer and pairwise tests of the cryptography run at every start,
+and macssh refuses to go on if one fails;
+.B \-\-selftest
+shows them.
 .SH EXIT STATUS
 The remote command's exit status, or:
 .TP
@@ -361,6 +397,9 @@ The configuration.
 .TP
 .I ~/.ssh/known_hosts
 Host keys, shared with OpenSSH, which reads macssh's lines from 10.6.
+Names may be plain, hashed,
+.RI [ host ]: port
+or patterns with *, ? and !, and lines may be marked @revoked.
 .TP
 .I ~/.ssh/id_mldsa44_ed25519
 The default private key.
