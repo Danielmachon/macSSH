@@ -40,12 +40,11 @@
 
 struct criterion {
 	const char *name;
-	/*
-	 * *@yes: whether @value is it. No command may run without @run.
-	 * NULL for what macSSH does not have yet.
-	 */
+	/* *@yes: whether @value is it. No command may run without @run. */
 	int (*is)(struct config *c, const char *value, bool run, bool *yes);
 	bool empty;		/* the value may be, for what is not set */
+	bool alone;		/* has no value */
+	bool again;		/* wants the files to be read again */
 };
 
 /* An address, and how many bits of it count. */
@@ -333,11 +332,19 @@ static int is_exec(struct config *c, const char *value, bool run, bool *yes)
 	return err;
 }
 
+/* The files are read the second time, by the host's name for good. */
+static int is_second(struct config *c, const char *value, bool run, bool *yes)
+{
+	*yes = c->second;
+
+	return 0;
+}
+
 static const struct criterion criteria[] = {
-	{ .name = "canonical" },
+	{ .name = "canonical", .is = is_second, .alone = true },
 	{ .name = "command", .is = is_command, .empty = true },
 	{ .name = "exec", .is = is_exec },
-	{ .name = "final" },
+	{ .name = "final", .is = is_second, .alone = true, .again = true },
 	{ .name = "host", .is = is_host },
 	{ .name = "localnetwork", .is = is_local_network },
 	{ .name = "localuser", .is = is_local_user },
@@ -386,21 +393,21 @@ int match_line(struct config *c, char **arg, int argc, bool dead, bool *holds)
 		}
 
 		k = find_criterion(word);
-		if (!k)
+		value = strchr(word, '=');
+		if (!k || (k->alone && value))
 			return config_error(c, "Match: unknown criterion %s",
 					    word);
 
-		if (!k->is)
-			return config_error(c, "Match %s: not in macSSH yet",
-					    k->name);
-
-		value = strchr(word, '=');
 		if (value)
 			value++;
+		else if (k->alone)
+			value = "";
 		else if (i + 1 < argc)
 			value = arg[++i];
 
-		if (!value || (!*value && !k->empty))
+		c->second_wanted |= k->again && !turned;
+
+		if (!value || (!*value && !k->empty && !k->alone))
 			return config_error(c, "Match %s needs a value",
 					    k->name);
 

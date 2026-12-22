@@ -50,8 +50,11 @@ int tokens_now(struct tokens *t, struct config *c)
 		if (!t->host_name)
 			return -ENOMEM;
 
-		err = expand(c, "HostName", &t->host_name, t, TOKENS_HOST,
-			     false);
+		/* In the second reading it is the host, with no tokens. */
+		if (!c->second)
+			err = expand(c, "HostName", &t->host_name, t,
+				     TOKENS_HOST, false);
+
 		if (err)
 			return err;
 

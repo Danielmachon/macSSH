@@ -317,8 +317,6 @@ TEST(errors)
 		{ "Match user=\n", "Match user needs a value" },
 		{ "Match user a user b all\n", "Match all takes no other" },
 		{ "Match all user a\n", "Match all takes no other" },
-		{ "Match !final all\n", "Match final: not in macSSH yet" },
-		{ "Match canonical\n", "Match canonical: not in macSSH yet" },
 		{ "Match localnetwork 10.0.0.1/8\n", "10.0.0.1/8 is not a" },
 		{ "Match localnetwork 10.0.0.0/33\n", "10.0.0.0/33 is not a" },
 		{ "Match localnetwork ::/129\n", "::/129 is not a network" },

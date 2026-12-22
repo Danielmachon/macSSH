@@ -430,6 +430,7 @@ static int read_config(struct config *cfg, const struct args *a,
 static int setup(struct config *cfg, const struct args *a, const char *home,
 		 const char *login)
 {
+	bool again;
 	int err;
 
 	cfg->command = a->line;
@@ -461,6 +462,12 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 	}
 
 	err = read_config(cfg, a, home);
+	if (!err)
+		err = config_again(cfg, &again);
+
+	if (!err && again)
+		err = read_config(cfg, a, home);
+
 	if (!err)
 		err = config_finish(cfg);
 

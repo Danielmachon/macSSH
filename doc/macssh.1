@@ -201,7 +201,15 @@ before the name turns it round.
 .PD 0
 .TP
 .B all
-Always; it stands alone.
+Always; it stands alone, or after
+.B canonical
+or
+.BR final .
+.TP
+.B canonical
+The configuration is read for the second time, as
+.B CanonicalizeHostname
+says.
 .TP
 .BI command " patterns"
 The command given to macssh; an empty value for none.
@@ -211,6 +219,13 @@ The command, run by the user's shell, ends with status 0.
 Its output is not shown, and it is not run if a criterion before it does
 not hold.
 Takes tokens, which are not quoted for the shell.
+.TP
+.B final
+As
+.BR canonical ,
+and has the configuration read for the second time, whatever
+.B CanonicalizeHostname
+says.
 .TP
 .BI host " patterns"
 The host's name, after
@@ -247,11 +262,6 @@ The version of macssh, as in macSSH_0.1.
 .PD
 .PP
 Patterns and networks are separated by commas.
-OpenSSH's
-.B canonical
-and
-.B final
-are not taken yet.
 .RE
 .TP
 .BI HostName " name"
@@ -281,6 +291,51 @@ for TCP.
 .BR BatchMode " yes | no"
 Never ask anything: a host key that is not known is then refused, as
 if there were no terminal to ask on. Default no.
+.TP
+.BR CanonicalizeHostname " yes | no | always"
+Look for the host in each of
+.BR CanonicalDomains ,
+and take the first full name that is there as the host's name, to
+connect to and to look up in known_hosts.
+The configuration is then read for the second time, with
+.B Host
+and
+.B Match host
+seeing that name; the first value of a keyword still counts.
+With
+.BR yes ,
+not for a host behind a
+.BR ProxyCommand ;
+.B always
+does it for those too. Default no.
+.TP
+.BI CanonicalDomains " domain ..."
+Where to look, in this order;
+.BR none ,
+the default, for nowhere.
+A name that ends with a dot is looked up as it is.
+.TP
+.BR CanonicalizeFallbackLocal " yes | no"
+Whether a host found in none of the domains is looked up as it was given,
+by the system's own rules, or refused. Default yes.
+.TP
+.BI CanonicalizeMaxDots " number"
+Leave names with more dots than this as they are. Default 1.
+.TP
+.BI CanonicalizePermittedCNAMEs " sources:targets ..."
+Where the DNS says that a host is an alias, take the name it is an alias
+of, if the host matches the patterns in
+.I sources
+and that name the ones in
+.IR targets ,
+both separated by commas.
+.B *
+is short for *:*, and
+.BR none ,
+the default, for no alias.
+Whoever can forge the answers of the DNS chooses among the names this
+lets through, and so which of the keys in known_hosts is asked for: let
+through only names of hosts that may stand in for each other.
 .TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange;

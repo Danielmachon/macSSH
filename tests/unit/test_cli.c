@@ -300,7 +300,22 @@ TEST(dump)
 	CHECK(!strstr(r.out, "not for the output"));
 	has(r.out, "\nport 23\n");
 	has(r.out, "\ntag t\n");
+
+	/* A second reading, by HostName and with the first values. */
+	put_file(path, "Host real\nPort 24\nHost h\nHostName real\n"
+		       "User first\nMatch final\nUser second\n"
+		       "SendEnv LANG\n");
+	MACSSH(&r, "-F", path, "-G", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "host h\nuser first\nhostname real\nport 24\n");
+	has(r.out, "\nsendenv LANG\n");
 	unlink(path);
+
+	/* A name that may not be looked up as it is. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "CanonicalizeHostname=yes", "-o",
+	       "CanonicalizeFallbackLocal=no", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "h is in none of CanonicalDomains");
 
 	/* RefuseConnection ends it, as OpenSSH's does, -G or not. */
 	MACSSH(&r, "-F", "none", "-G", "-o", "RefuseConnection=closed", "h");

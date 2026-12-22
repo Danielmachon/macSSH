@@ -292,13 +292,18 @@ static int start_transport(struct conn *c)
 {
 	const struct config *cfg = c->cfg;
 	char port[CONFIG_PORT_SIZE];
+	const char *host;
 	int err;
+
+	host = cfg->lookup_name;
+	if (!host)
+		host = cfg->host_name;
 
 	if (cfg->proxy_command) {
 		err = transport_command_new(&c->t, cfg->proxy_command);
 	} else {
 		snprintf(port, sizeof(port), "%u", cfg->port);
-		err = transport_tcp_new(&c->t, cfg->host_name, port,
+		err = transport_tcp_new(&c->t, host, port,
 					cfg->connect_timeout * MS_PER_SEC);
 	}
 
