@@ -50,7 +50,7 @@ static int cmd_connect(struct transport *t)
 	 * OpenSSH's ProxyCommand, and the signals on close reach it. Its
 	 * messages reach the user, on our stderr.
 	 */
-	err = spawn_shell(SHELL, ct->command, sv[1], &ct->pid);
+	err = spawn_shell(SHELL, ct->command, sv[1], sv[1], &ct->pid);
 	close(sv[1]);
 
 	if (!err)

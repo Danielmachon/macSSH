@@ -288,6 +288,8 @@ TEST(exec)
 	CHECK_EQ(take(&c, "Match exec true\n", NULL), -EINVAL);
 	CHECK(strstr(c.err, "cfg:1: Match exec: cannot run /nonexistent/sh: "));
 	config_free(&c);
+	CHECK_EQ(setenv("SHELL", "", 1), 0);
+	HOLDS("exec true");
 	unsetenv("SHELL");
 	HOLDS("exec true");
 

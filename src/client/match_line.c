@@ -27,7 +27,6 @@
 #include "util/mem.h"
 #include "util/spawn.h"
 
-#define DEFAULT_SHELL	"/bin/sh"
 #define DEV_NULL	"/dev/null"
 #define DIGITS		"0123456789"
 #define DECIMAL		10
@@ -270,12 +269,7 @@ static int is_local_network(struct config *c, const char *value, bool run,
 /* Run @cmd by the user's shell, with no input and no output but errors. */
 static int run_command(struct config *c, const char *cmd, bool *yes)
 {
-	const char *shell = getenv("SHELL");
 	int err, null, status;
-	pid_t pid;
-
-	if (!shell)
-		shell = DEFAULT_SHELL;
 
 	log_debug("Match exec: running %s", cmd);
 
@@ -283,17 +277,12 @@ static int run_command(struct config *c, const char *cmd, bool *yes)
 	if (null < 0)
 		return -errno;
 
-	err = spawn_shell(shell, cmd, null, &pid);
+	err = run_user_shell(cmd, null, null, &status);
 	close(null);
 
 	if (err)
-		return config_error(c, "Match exec: cannot run %s: %s", shell,
-				    strerror(-err));
-
-	while (waitpid(pid, &status, 0) < 0) {
-		if (errno != EINTR)
-			return -errno;
-	}
+		return config_error(c, "Match exec: cannot run %s: %s",
+				    user_shell(), strerror(-err));
 
 	if (!WIFEXITED(status))
 		return config_error(c, "Match exec: %s was ended by a signal",
