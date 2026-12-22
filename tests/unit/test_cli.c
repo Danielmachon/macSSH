@@ -253,7 +253,7 @@ TEST(usage)
 /* -G prints the configuration as OpenSSH's does, and connects nowhere. */
 TEST(dump)
 {
-	char path[2 * PATH_SIZE];
+	char path[2 * PATH_SIZE], text[3 * PATH_SIZE];
 	struct result r;
 
 	/* As git's variant probe runs it: ssh -G [-p port] [-o ...] host. */
@@ -291,6 +291,44 @@ TEST(dump)
 	CHECK_EQ(r.status, 255);
 	has(r.err, "RefuseConnection: closed");
 	CHECK(!r.out[0]);
+
+	/* A command from a file: one of the three ways, and one to run. */
+	snprintf(path, sizeof(path), "%s/command", dir);
+	put_file(path, "ls\n");
+	MACSSH(&r, "--command-file", path, "h", "ls");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "--command-file and a command: only one can run");
+	MACSSH(&r, "--command-file", path, "--probe", "h");
+	has(r.err, "--probe runs no command");
+	MACSSH(&r, "-F", "none", "--command-file", path, "-o",
+	       "RemoteCommand=ls", "h");
+	has(r.err, "only one can run");
+	put_file(path, " \r\n\n");
+	MACSSH(&r, "-F", "none", "--command-file", path, "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "/command: no command in it");
+	snprintf(text, sizeof(text), "printf 'ls\\0-l' >%s", path);
+	CHECK_EQ(system(text), 0);
+	MACSSH(&r, "-F", "none", "--command-file", path, "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "/command: a NUL byte in it");
+	MACSSH(&r, "-F", "none", "--command-file", dir, "h");
+	has(r.err, ": Is a directory");
+	MACSSH(&r, "-F", "none", "--command-file", "/dev/zero", "h");
+	has(r.err, "/dev/zero: too long for a command");
+	MACSSH(&r, "-F", "none", "--command-file", "/nonexistent/f", "h");
+	has(r.err, "/nonexistent/f: No such file or directory");
+
+	/* Read to its end, also from a pipe that is filled in parts. */
+	unlink(path);
+	CHECK_EQ(mkfifo(path, 0600), 0);
+	snprintf(text, sizeof(text),
+		 "(printf ls; sleep 0.2; printf '\\0') >%s &", path);
+	CHECK_EQ(system(text), 0);
+	MACSSH(&r, "-F", "none", "--command-file", path, "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "/command: a NUL byte in it");
+	unlink(path);
 
 	/* RemoteCommand, or a command, not both. */
 	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=echo %h", "h");

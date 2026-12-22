@@ -26,6 +26,13 @@
 #define ENV_MAX		64
 /* The requests sent when the channel opens: a pty, variables, the command. */
 #define REQUESTS_MAX	(1 + ENV_MAX + 1)
+/*
+ * The longest command any server must take: RFC 4253 section 6.1 has
+ * payloads of 32768 bytes, and 18 of them are the rest of the request.
+ */
+#define COMMAND_ANY_MAX	(32768 - 18)
+/* What the software version of a server that takes more has in it. */
+#define TAKES_MORE	"OpenSSH"
 /* Exit status 255 aside, the low byte of the remote's is ours. */
 #define EXIT_BYTE	0xff
 /*
@@ -136,6 +143,19 @@ static int term_size(int fd, struct channel_winsize *cs)
 	return 0;
 }
 
+/* Ask to run @command. */
+static int send_command(struct run *r, const char *command)
+{
+	size_t len = strlen(command);
+
+	if (len > COMMAND_ANY_MAX && !strstr(r->c->v.peer, TAKES_MORE))
+		log_warn("%s: the command has %zu bytes, and the server may "
+			 "not take more than %d", r->c->name, len,
+			 COMMAND_ANY_MAX);
+
+	return channel_exec(&r->ch, command);
+}
+
 /* The channel is open: a pty, the variables, the command. */
 static int start(struct run *r)
 {
@@ -167,7 +187,7 @@ static int start(struct run *r)
 		err = send_env(r);
 
 	if (!err && o->command)
-		err = channel_exec(&r->ch, o->command);
+		err = send_command(r, o->command);
 	else if (!err)
 		err = channel_shell(&r->ch);
 

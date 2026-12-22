@@ -50,12 +50,22 @@
 /* "Port " and a port number. */
 #define PORT_OPT_SIZE	(sizeof("Port ") - 1 + CONFIG_PORT_SIZE)
 
+/*
+ * The most of a command read from a file: Linux takes no longer a string
+ * as an argument, and sshd gives it to the shell as one.
+ */
+#define COMMAND_FILE_MAX	(128 * 1024 - 1)
+/* Room for it, a byte more, to see that it is too long, and a NUL. */
+#define COMMAND_FILE_ROOM	(COMMAND_FILE_MAX + 1 + 1)
+
 enum {
-	OPT_SELFTEST = UCHAR_MAX + 1,
+	OPT_COMMAND_FILE = UCHAR_MAX + 1,
+	OPT_SELFTEST,
 	OPT_PROBE,
 };
 
 static const struct option long_opts[] = {
+	{ "command-file", required_argument, NULL, OPT_COMMAND_FILE },
 	{ "help", no_argument, NULL, 'h' },
 	{ "version", no_argument, NULL, 'V' },
 	{ "selftest", no_argument, NULL, OPT_SELFTEST },
@@ -72,6 +82,7 @@ struct opt {
 /* What the command line asks for. */
 struct args {
 	bool help, version, selftest, probe, dump, no_x11;
+	const char *command_file;	/* --command-file */
 	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
 	const char *user;	/* -l or user@, whichever came first */
@@ -86,7 +97,8 @@ struct args {
 static void print_usage(FILE *f)
 {
 	fprintf(f, "usage: macssh [-GqtTvx] [-F file] [-l user] [-o option] "
-		"[-p port] [--probe] [user@]host [command]\n"
+		"[-p port] [--command-file file] [--probe] "
+		"[user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
 
@@ -263,6 +275,9 @@ static int parse_opts(int argc, char **argv, struct args *a)
 
 			a->no_x11 = true;
 			break;
+		case OPT_COMMAND_FILE:
+			a->command_file = optarg;
+			break;
 		case OPT_SELFTEST:
 			a->selftest = true;
 			break;
@@ -350,7 +365,12 @@ static int parse_args(int argc, char **argv, struct args *a)
 	}
 
 	a->command = argv + i + 1;
-	if (a->probe && *a->command) {
+	if (a->command_file && *a->command) {
+		log_err("--command-file and a command: only one can run");
+		return -EINVAL;
+	}
+
+	if (a->probe && (*a->command || a->command_file)) {
 		log_err("--probe runs no command");
 		return -EINVAL;
 	}
@@ -454,7 +474,7 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 	}
 
 	/* As OpenSSH: one or the other. */
-	if (*a->command && cfg->remote_command) {
+	if ((*a->command || a->command_file) && cfg->remote_command) {
 		log_err("there is a command, and RemoteCommand %s: only one "
 			"can run", cfg->remote_command);
 		return -EINVAL;
@@ -531,6 +551,55 @@ static bool want_tty(enum config_tty mode, bool command)
 	}
 }
 
+/*
+ * The command in the file @path, as it is, for the remote shell to run
+ * line by line; NULL if there is none to run, which is said.
+ */
+static char *read_command(const char *path)
+{
+	char *text = malloc(COMMAND_FILE_ROOM);
+	const char *why = NULL;
+	size_t len = 0;
+	ssize_t n = 1;
+	int fd;
+
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (!text || fd < 0) {
+		why = strerror(errno);
+		goto out;
+	}
+
+	/* One byte more than may be there, to see that it is not. */
+	while (n > 0 && len <= COMMAND_FILE_MAX) {
+		n = read(fd, text + len, COMMAND_FILE_MAX + 1 - len);
+		if (n > 0)
+			len += n;
+	}
+
+	text[len] = '\0';
+
+	if (n < 0)
+		why = strerror(errno);
+	else if (len > COMMAND_FILE_MAX)
+		why = "too long for a command";
+	else if (strlen(text) != len)
+		why = "a NUL byte in it";
+	else if (strspn(text, " \t\r\n") == len)
+		why = "no command in it";
+
+out:
+	if (fd >= 0)
+		close(fd);
+
+	if (why) {
+		log_err("--command-file %s: %s", path, why);
+		free(text);
+		text = NULL;
+	}
+
+	return text;
+}
+
 /* The command's words, joined by spaces as OpenSSH joins them. */
 static char *join(char **words)
 {
@@ -559,8 +628,11 @@ static char *join(char **words)
 	return s;
 }
 
-/* Log in and run the session: the exit status. */
-static int session(struct conn *c, const struct args *a)
+/*
+ * Log in and run the session, @file being the command of --command-file
+ * or NULL: the exit status.
+ */
+static int session(struct conn *c, const struct args *a, const char *file)
 {
 	enum config_tty mode = a->tty != CONFIG_UNSET ? a->tty :
 						       c->cfg->request_tty;
@@ -584,7 +656,7 @@ static int session(struct conn *c, const struct args *a)
 		return EXIT_ERROR;
 	}
 
-	o.command = command ? command : c->cfg->remote_command;
+	o.command = command ? command : file ? file : c->cfg->remote_command;
 	o.tty = want_tty(mode, o.command);
 	ret = session_run(c, &o);
 	free(command);
@@ -599,6 +671,7 @@ static int run(const struct args *a)
 	int err, n, ret = EXIT_ERROR;
 	const char *home, *login;
 	char ssh_dir[PATH_MAX];
+	char *command = NULL;
 	struct config cfg;
 	struct conn c;
 
@@ -618,6 +691,12 @@ static int run(const struct args *a)
 	if (setup(&cfg, a, home, login))
 		goto out;
 
+	if (a->command_file) {
+		command = read_command(a->command_file);
+		if (!command)
+			goto out;
+	}
+
 	if (a->level < 0)
 		log_set_level(config_log_level(cfg.log_level));
 
@@ -633,7 +712,7 @@ static int run(const struct args *a)
 		conn_verdict(&c);
 
 		if (!a->probe)
-			ret = session(&c, a);
+			ret = session(&c, a, command);
 		else if (!print_line(&c))
 			ret = EXIT_REACHED;
 	}
@@ -641,6 +720,7 @@ static int run(const struct args *a)
 	conn_close(&c);
 
 out:
+	free(command);
 	config_free(&cfg);
 
 	return ret;

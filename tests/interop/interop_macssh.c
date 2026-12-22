@@ -34,11 +34,14 @@
 #define ARGS_MAX	32
 #define POLL_MS		100
 #define AGENT_STEP_MS	10
+/* The longest command that every server must take. */
+#define ANY_MAX		32750
 /* The ends of a pipe(2). */
 enum { PIPE_READ, PIPE_WRITE, PIPE_ENDS };
 
 static const char *dir;
 static char macssh_path[4096], run_dir[4096], home[2 * PATH_SIZE];
+static char peer_path[4096];
 static char known[2 * PATH_SIZE], keygen[PATH_SIZE], agent_bin[PATH_SIZE];
 /* "HOST ssh-mldsa44-ed25519 BASE64", as known_hosts lists sshd's key. */
 static char host_line[16384];
@@ -734,6 +737,33 @@ TEST(session)
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "sftp\n"));
 
+	/* A command of several lines, as it is in its file. */
+	snprintf(path, sizeof(path), "%s/command", run_dir);
+	f = fopen(path, "w");
+	CHECK(f && fputs("# 100% as it is\nx='a  b'\necho \"$x\"\nexit 6\n",
+			 f) >= 0);
+
+	if (f)
+		fclose(f);
+
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity,
+	       "--command-file", path, HOST);
+	CHECK_EQ(r.status, 6);
+	CHECK(!strcmp(r.out, "a  b\n"));
+
+	/* As long as one may be: 128 KiB with the NUL of a string. */
+	f = fopen(path, "w");
+	CHECK(f && fprintf(f, "echo long #%0*d", 128 * 1024 - 12, 0) > 0);
+
+	if (f)
+		fclose(f);
+
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity,
+	       "--command-file", path, HOST);
+	CHECK_EQ(r.status, 0);
+	CHECK(!strstr(r.err, "may not take more"));
+	CHECK(!strcmp(r.out, "long\n"));
+
 	/* Ended by a signal. */
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
 	       "kill -TERM $$");
@@ -827,6 +857,42 @@ static int grep_count(const char *path, const char *what)
 	}
 
 	return n;
+}
+
+/*
+ * A server that is not OpenSSH, and that takes a login with no key and
+ * any command: one it need not take, for its length, is warned of.
+ */
+TEST(long_command)
+{
+	char path[PATH_SIZE], opt[4 * PATH_SIZE], cmd[ANY_MAX + 2];
+	static const char script[] =
+		"version\nexpect-version\nkex\n"
+		"expect 5\npacket 06 0000000c 7373682d7573657261757468\n"
+		"expect 50\npacket 34\n"
+		"expect 90\npacket 5b 00000000 00000000 00200000 00008000\n"
+		"expect 98\npacket 63 00000000\n"
+		"packet 62 00000000 0000000b 657869742d737461747573 00"
+		" 00000000\npacket 61 00000000\nexpect 97\nexpect 1\n";
+	struct result r;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/long-command", run_dir);
+	f = fopen(path, "w");
+	CHECK(f && fputs(script, f) >= 0 && !fclose(f));
+	snprintf(opt, sizeof(opt), "ProxyCommand %s %s", peer_path, path);
+
+	for (int over = 0; over < 2; over++) {
+		memset(cmd, 'x', sizeof(cmd));
+		cmd[ANY_MAX + over] = '\0';
+		MACSSH(&r, "-o", opt, "-o", identity, "-o",
+		       "StrictHostKeyChecking accept-new", "-o",
+		       "UserKnownHostsFile /dev/null", "other", cmd);
+		CHECK_EQ(r.status, 0);
+		CHECK_EQ(!!strstr(r.err, "may not take more than 32750"), over);
+	}
+
+	unlink(path);
 }
 
 /*
@@ -1420,6 +1486,8 @@ int main(int argc, char **argv)
 	/* macssh is built in .. from here. */
 	snprintf(macssh_path, sizeof(macssh_path), "%.*s../macssh",
 		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+	snprintf(peer_path, sizeof(peer_path), "%.*s../tests/macssh-peer",
+		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
 	snprintf(keygen, sizeof(keygen), "%s/" OPENSSH "/ssh-keygen", dir);
 	snprintf(agent_bin, sizeof(agent_bin), "%s/" OPENSSH "/ssh-agent",
 		 dir);
@@ -1445,6 +1513,7 @@ int main(int argc, char **argv)
 	RUN(login);
 	RUN(session);
 	RUN(pty_modes);
+	RUN(long_command);
 	RUN(bulk);
 	RUN(keepalive);
 	RUN(update_host_keys);
