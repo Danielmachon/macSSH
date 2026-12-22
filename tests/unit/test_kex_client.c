@@ -746,19 +746,28 @@ TEST(busy)
 	conn_init(&c, NULL);
 	CHECK_EQ(first_kex(&c), 0);
 	CHECK(!kex_busy(&c.k));
+
+	/* Due for what came, which counts until the server's NEWKEYS. */
+	c.p.recv_bytes = KEX_REKEY_BYTES;
+	CHECK(kex_rekey_due(&c.k));
 	CHECK_EQ(kex_rekey(&c.k), 0);
 	CHECK(kex_busy(&c.k));
+	CHECK(!kex_rekey_due(&c.k));
 	all_to_server(&c);
 	next_to_client(&c);
 	CHECK_EQ(c.k.state, KEX_HYBRID);
 	CHECK(kex_busy(&c.k));
+	CHECK(!kex_rekey_due(&c.k));
 	all_to_server(&c);
 	next_to_client(&c);
 	CHECK_EQ(c.k.state, KEX_NEWKEYS);
 	CHECK(!kex_busy(&c.k));
+	CHECK(c.p.recv_bytes >= KEX_REKEY_BYTES);
+	CHECK(!kex_rekey_due(&c.k));
 	next_to_client(&c);
 	CHECK_EQ(c.k.state, KEX_IDLE);
 	CHECK(!kex_busy(&c.k));
+	CHECK(!kex_rekey_due(&c.k));
 	CHECK_EQ(c.k.done, 2);
 	check_service(&c);
 	conn_free(&c);
