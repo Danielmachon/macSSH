@@ -246,6 +246,7 @@ static const struct keyword keywords[] = {
 	       CONFIG_ALIVE_COUNT_DEFAULT),
 	NUMBER("ServerAliveInterval", alive_interval, 0, CONFIG_TIMEOUT_MAX, 0),
 	CHOICE("StrictHostKeyChecking", strict, strictness, CONFIG_STRICT_ASK),
+	STRING("Tag", tag),
 	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
 	SPECIAL("User", S_USER),
 	SPECIAL("UserKnownHostsFile", S_USER_KNOWN_HOSTS),
@@ -1183,6 +1184,11 @@ int config_target(struct config *c, const char *host, const char *user,
 	}
 
 	return 0;
+}
+
+int config_tag(struct config *c, const char *tag)
+{
+	return set_string(&c->tag, tag);
 }
 
 int config_option(struct config *c, const char *opt)

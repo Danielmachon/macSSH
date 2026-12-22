@@ -92,6 +92,7 @@ struct config {
 	/* The command line's command, for Match; NULL for none. Not copied. */
 	const char *command;
 	char *host_name;
+	char *tag;			/* for Match tagged */
 	unsigned int port;		/* 0 until set */
 	char *user;
 	bool user_from_option;		/* -o, not a file: it is checked */
@@ -147,6 +148,9 @@ const char *config_keyword(size_t i);
  */
 int config_target(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login);
+
+/* The tag of -P, unless there is one: any text, even none. */
+int config_tag(struct config *c, const char *tag);
 
 /* One option, as given to -o. Host lines are not taken here. */
 int config_option(struct config *c, const char *opt);

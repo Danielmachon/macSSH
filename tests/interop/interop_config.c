@@ -319,10 +319,19 @@ TEST(match)
 		"Match host a\n  SendEnv M23\n"
 		"Match originalhost a user you\n  SendEnv M24\n"
 		"Match exec \"test %h%k%n = real.areal.aa\"\n  SendEnv M25\n"
+		"Match tagged ''\n  SendEnv M26\n"
+		"Match tagged t*\n  SendEnv M27\n"
+		"Match user me tagged ''\n  Tag late\n"
+		"Match tagged late\n  SendEnv M28\n"
 		"Match all\n"
 		COMMON;
 
 	compare(text, (const char *const[]){ "a", NULL }, "sendenv M24");
+	compare(text, (const char *const[]){ "-Ptag", "me@a", NULL },
+		"tag tag");
+	compare(text, (const char *const[]){ "-P", "", "a", NULL }, "tag ");
+	compare(text, (const char *const[]){ "-oTag=late", "-Pt", "a", NULL },
+		"sendenv M28");
 	compare(text, (const char *const[]){ "me@a", NULL }, "sendenv M15");
 	compare(text, (const char *const[]){ "me@a", "ls", "-l", NULL },
 		"sendenv M18");

@@ -107,6 +107,29 @@ TEST(command)
 		    NULL));
 }
 
+TEST(tags)
+{
+	struct config c;
+
+	HOLDS("tagged ''");
+	HOLDS("tagged=");
+	HOLDS_NOT("tagged *");
+	CHECK(holds("Tag work", "tagged home,w*", NULL));
+	CHECK(!holds("Tag work", "tagged WORK", NULL));
+	CHECK(!holds("Tag work", "tagged ''", NULL));
+
+	/* -P's is first, and any text. */
+	config_init(&c);
+	CHECK_EQ(config_target(&c, "h", NULL, dir, "me"), 0);
+	CHECK_EQ(config_tag(&c, "a b"), 0);
+	CHECK_EQ(config_tag(&c, "c"), 0);
+	CHECK_EQ(config_parse(&c, "Tag d\nMatch tagged 'a b'\nPort 5",
+			      strlen("Tag d\nMatch tagged 'a b'\nPort 5"),
+			      "cfg"), 0);
+	CHECK_EQ(c.port, 5);
+	config_free(&c);
+}
+
 /* Whether an interface that is up has the address @text. */
 static bool has_address(const char *text)
 {
@@ -296,7 +319,6 @@ TEST(errors)
 		{ "Match all user a\n", "Match all takes no other" },
 		{ "Match !final all\n", "Match final: not in macSSH yet" },
 		{ "Match canonical\n", "Match canonical: not in macSSH yet" },
-		{ "Match tagged x\n", "Match tagged: not in macSSH yet" },
 		{ "Match localnetwork 10.0.0.1/8\n", "10.0.0.1/8 is not a" },
 		{ "Match localnetwork 10.0.0.0/33\n", "10.0.0.0/33 is not a" },
 		{ "Match localnetwork ::/129\n", "::/129 is not a network" },
@@ -377,6 +399,7 @@ int main(void)
 
 	RUN(names);
 	RUN(command);
+	RUN(tags);
 	RUN(networks);
 	RUN(interfaces);
 	RUN(exec);

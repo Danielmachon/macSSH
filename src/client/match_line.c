@@ -100,15 +100,26 @@ static int is_version(struct config *c, const char *value, bool run,
 	return in_list(value, VERSION_SOFTWARE, false, yes);
 }
 
-/* The command of the command line; an empty value stands for none. */
-static int is_command(struct config *c, const char *value, bool run, bool *yes)
+/* Of what may not be set, which an empty @list stands for. */
+static int in_list_or_unset(const char *list, const char *s, bool *yes)
 {
-	if (c->command && *c->command)
-		return in_list(value, c->command, false, yes);
+	if (s && *s)
+		return in_list(list, s, false, yes);
 
-	*yes = !*value;
+	*yes = !*list;
 
 	return 0;
+}
+
+/* The command of the command line. */
+static int is_command(struct config *c, const char *value, bool run, bool *yes)
+{
+	return in_list_or_unset(value, c->command, yes);
+}
+
+static int is_tagged(struct config *c, const char *value, bool run, bool *yes)
+{
+	return in_list_or_unset(value, c->tag, yes);
 }
 
 static int is_session_type(struct config *c, const char *value, bool run,
@@ -332,7 +343,7 @@ static const struct criterion criteria[] = {
 	{ .name = "localuser", .is = is_local_user },
 	{ .name = "originalhost", .is = is_original_host },
 	{ .name = "sessiontype", .is = is_session_type },
-	{ .name = "tagged" },
+	{ .name = "tagged", .is = is_tagged, .empty = true },
 	{ .name = "user", .is = is_user },
 	{ .name = "version", .is = is_version },
 };

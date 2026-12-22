@@ -36,7 +36,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:Ghl:o:p:qtTvVx"
+#define SHORT_OPTS	"+:F:Ghl:o:p:P:qtTvVx"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -66,6 +66,7 @@ static const struct option long_opts[] = {
 /* An -o option, or -p. */
 struct opt {
 	const char *text;
+	const char *tag;	/* -P's, if not NULL */
 	unsigned short port;	/* -p's, if not 0 */
 };
 
@@ -87,7 +88,7 @@ struct args {
 static void print_usage(FILE *f)
 {
 	fprintf(f, "usage: macssh [-GqtTvx] [-F file] [-l user] [-o option] "
-		"[-p port] [--probe] [user@]host [command]\n"
+		"[-P tag] [-p port] [--probe] [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
 
@@ -235,6 +236,9 @@ static int parse_opts(int argc, char **argv, struct args *a)
 		case 'p':
 			if (add_port(a, optarg))
 				return -EINVAL;
+			break;
+		case 'P':
+			a->opts[a->n_opts++].tag = optarg;
 			break;
 		case 'q':
 			a->level = CONFIG_LOG_QUIET;
@@ -445,7 +449,11 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 			text = port;
 		}
 
-		err = config_option(cfg, text);
+		if (a->opts[i].tag)
+			err = config_tag(cfg, a->opts[i].tag);
+		else
+			err = config_option(cfg, text);
+
 		if (err) {
 			say_config_error(cfg, err, text);
 			return err;
