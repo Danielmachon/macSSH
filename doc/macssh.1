@@ -7,6 +7,8 @@ macssh \- strictly post-quantum SSH client
 .RB [ \-qtTv ]
 .RB [ \-F
 .IR file ]
+.RB [ \-J
+.IR jump ]
 .RB [ \-l
 .IR user ]
 .RB [ \-o
@@ -21,6 +23,8 @@ macssh \- strictly post-quantum SSH client
 .RB [ \-qvT ]
 .RB [ \-F
 .IR file ]
+.RB [ \-J
+.IR jump ]
 .RB [ \-l
 .IR user ]
 .RB [ \-o
@@ -98,6 +102,21 @@ reads none.
 .B \-h
 Print a short usage message.
 .TP
+.BI \-J " jump" , ...
+Reach
+.I host
+through these jump hosts, one after the other, as
+.B ProxyJump
+does.
+Each is
+.RI [ user @] host\fR[ : port\fR]
+or
+.RI ssh:// \fR[ user @] host\fR[ : port\fR].
+Given once, with commas between the hosts, and not after a
+.B ProxyCommand
+in
+.BR \-o .
+.TP
 .BI \-l " user"
 Log in as
 .IR user .
@@ -140,20 +159,20 @@ stdin is passed on.
 .IP
 As a
 .B ProxyCommand
-it makes the server a jump host:
+it makes the server a jump host, with options that
+.B \-J
+has no room for:
 .IP
 .EX
-macssh \-o 'ProxyCommand macssh \-W "[%h]:%p" jump\-host' host
+macssh \-o 'ProxyCommand macssh \-o "IdentityFile key" \-W "[%h]:%p" jump\-host' host
 .EE
-.IP
-The jump host sees only encrypted bytes: the connection through it is
-checked and protected as any other.
 .TP
 .B \-\-probe
 Connect, check the host key and stop, asking nothing and writing
 nothing.
 For a new or known key, its known_hosts line is printed on stdout,
 so that it can be checked by other means and added.
+Jump hosts on the way are logged in to, so their keys must be known.
 .TP
 .B \-\-selftest
 Run the built-in self-tests of the cryptography and print each with
@@ -207,6 +226,36 @@ are the host name, the name given, the port, the user and a percent
 sign.
 .B none
 for TCP.
+Of this and
+.BR ProxyJump ,
+the first one counts.
+.TP
+.BI ProxyJump " jump" , ...
+Reach the host through these: macssh logs in to the first, through it
+to the next, and through the last to the host itself.
+Each is written as for
+.BR \-J ,
+with the same % names in it as for
+.BR ProxyCommand ;
+.B none
+for no jump hosts, after which a
+.B ProxyCommand
+still counts.
+.IP
+Every one of these connections is checked and protected as any other,
+under its own host's name, and reported in a line of its own.
+A jump host sees only the encrypted bytes of what goes through it.
+.IP
+A jump host is configured by the file, as if it were named on the
+command line, and not by
+.B \-o
+options, which are for the destination.
+Only the first may have a
+.B ProxyJump
+or
+.B ProxyCommand
+of its own.
+There may be 16 of them in all.
 .TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange; 0, the
@@ -315,6 +364,7 @@ The server was refused before login: for what it offers, such as no
 post-quantum key exchange, no ML-DSA host key, no common cipher or no
 strict key exchange, or for its host key, changed, revoked or not
 accepted.
+The same goes for a jump host.
 .TP
 .B 255
 Any other error: usage, configuration, the connection, login, the

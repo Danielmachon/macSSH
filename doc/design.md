@@ -72,6 +72,10 @@ channel: a connection to a host that another connection's server can
 reach runs over a direct-tcpip channel of that one. Waiting for it
 serves the outer connection. Each has its own key exchange, host key
 check and login, so each is as protected as if it were direct.
+Jump hosts (`client/jump.h`) are such connections in one process, where
+OpenSSH runs an `ssh -W` for each: no command line is put together, so
+no name can add to one, and the whole way is known, and checked for
+circles, before anything is connected.
 
 ## Channels and the event loop
 

@@ -26,6 +26,7 @@
 #define PATH_MARK	'/'
 #define PARAM_MARK	";"
 #define USER_MARK	'@'
+#define LIST_MARK	','
 /* An escaped byte in a URI: this and two hex digits. */
 #define ESCAPE		'%'
 #define ESCAPE_LEN	3
@@ -232,4 +233,38 @@ void hostspec_free(struct hostspec *h)
 	free(h->user);
 	free(h->host);
 	memset(h, 0, sizeof(*h));
+}
+
+int hostspec_from_last(struct hostspec *h, const char *list, size_t n,
+		       const char **why)
+{
+	const char *end = list + strlen(list), *s;
+	char *one;
+	int err;
+
+	memset(h, 0, sizeof(*h));
+
+	for (;;) {
+		s = end;
+
+		while (s > list && s[-1] != LIST_MARK)
+			s--;
+
+		if (!n--)
+			break;
+
+		if (s == list)
+			return 0;
+
+		end = s - 1;
+	}
+
+	one = strndup(s, end - s);
+	if (!one)
+		return -ENOMEM;
+
+	err = hostspec_parse(h, one, why);
+	free(one);
+
+	return err;
 }

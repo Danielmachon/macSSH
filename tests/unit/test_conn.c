@@ -122,7 +122,7 @@ static void run(struct run *r, const char *script, const char *const *opts,
 	snprintf(cmd, sizeof(cmd), "%s -e '%s' 2>/dev/null", peer_path,
 		 script);
 
-	if (!r->cfg.proxy_command_set) {
+	if (!r->cfg.proxy_set) {
 		r->cfg.proxy_command = strdup(cmd);
 		CHECK(r->cfg.proxy_command);
 	}

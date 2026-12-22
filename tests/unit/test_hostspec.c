@@ -127,10 +127,46 @@ TEST(refused)
 	}
 }
 
+/* One of a list, from its end. */
+TEST(from_last)
+{
+	static const char list[] = "a:0,u@b:1,ssh://v%2cw@c/";
+	const char *why = "";
+	struct hostspec h;
+
+	CHECK_EQ(hostspec_from_last(&h, list, 0, &why), 0);
+	CHECK(!strcmp(h.user, "v,w"));
+	CHECK(!strcmp(h.host, "c"));
+	CHECK_EQ(h.port, 0);
+	hostspec_free(&h);
+
+	CHECK_EQ(hostspec_from_last(&h, list, 1, &why), 0);
+	CHECK(!strcmp(h.user, "u"));
+	CHECK(!strcmp(h.host, "b"));
+	CHECK_EQ(h.port, 1);
+	hostspec_free(&h);
+
+	CHECK_EQ(hostspec_from_last(&h, list, 2, &why), -EINVAL);
+	CHECK(!strcmp(why, "not a port"));
+	hostspec_free(&h);
+
+	for (size_t n = 3; n < 6; n++) {
+		CHECK_EQ(hostspec_from_last(&h, list, n, &why), 0);
+		CHECK(!h.host && !h.user);
+	}
+
+	/* Empty ones are not passed over. */
+	CHECK_EQ(hostspec_from_last(&h, "", 0, &why), -EINVAL);
+	CHECK_EQ(hostspec_from_last(&h, "a,", 0, &why), -EINVAL);
+	CHECK_EQ(hostspec_from_last(&h, ",a", 1, &why), -EINVAL);
+	CHECK_EQ(hostspec_from_last(&h, "a,,b", 1, &why), -EINVAL);
+}
+
 int main(void)
 {
 	RUN(taken);
 	RUN(refused);
+	RUN(from_last);
 
 	return test_result();
 }

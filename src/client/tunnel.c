@@ -71,7 +71,9 @@ static int event(struct loop *l, void *arg, struct channel *ch, int ev)
 	switch (ev) {
 	case CHANNEL_OPENED:
 		u->t.state = TRANSPORT_OPEN;
-		return 0;
+
+		/* As OpenSSH's -W, which its ProxyJump runs. */
+		return conn_no_more_sessions(l->c);
 	case CHANNEL_REFUSED:
 		return refused(u, ch);
 	case CHANNEL_DATA:

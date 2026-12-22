@@ -67,8 +67,7 @@ macSSH 0.1 is the first release. Its supported features are below.
   status is the remote command's, and a signal that ended it is named.
 - SendEnv, for example git's GIT_PROTOCOL.
 - `-W host:port`, or `-W path` for a Unix socket: stdin and stdout go
-  there from the server, with no session. As another's ProxyCommand it
-  makes the server a jump host (see Use).
+  there from the server, with no session.
 - An OpenSSH server is told to open no more sessions on the connection
   than ours.
 - Keepalives: ServerAliveInterval and ServerAliveCountMax
@@ -79,6 +78,8 @@ macSSH 0.1 is the first release. Its supported features are below.
 
 - TCP to each address of a host in turn, IPv4 and IPv6, with
   ConnectTimeout; or a ProxyCommand.
+- Jump hosts, with `-J` or ProxyJump: each connection runs inside the
+  one before and is checked and protected on its own (see Use).
 - A configuration file in `ssh_config` syntax, with Host blocks; see
   Use for its keywords. Keywords that would choose algorithms, and
   StrictHostKeyChecking `no`, are refused.
@@ -91,11 +92,11 @@ macSSH 0.1 is the first release. Its supported features are below.
 
 Classical algorithms of any kind (curve25519, Ed25519, ECDSA, RSA,
 sntrup761); password and keyboard-interactive login; port, agent and
-X11 forwarding; jump hosts by `-J` (see Use for one by ProxyCommand);
-escape sequences (`~.`); connection sharing; sftp and scp; OpenSSH
-certificates; compression; rekeying after a time; `-G`; `ssh://`
-addresses; reading key files with a passphrase. Most of these are
-planned after 0.1, each within the post-quantum rule.
+X11 forwarding; escape sequences (`~.`); connection sharing; sftp and
+scp; OpenSSH certificates; compression; rekeying after a time; `-G`;
+`ssh://` addresses; reading key files with a passphrase.
+Most of these are planned after 0.1, each within the post-quantum
+rule.
 
 ## Servers
 
@@ -125,9 +126,9 @@ contributions.
 
 ## Use
 
-    macssh [-qtTv] [-F file] [-l user] [-o option] [-p port] [--probe]
-           [user@]host [command]
-    macssh [-qvT] [-F file] [-l user] [-o option] [-p port]
+    macssh [-qtTv] [-F file] [-J jump] [-l user] [-o option] [-p port]
+           [--probe] [user@]host [command]
+    macssh [-qvT] [-F file] [-J jump] [-l user] [-o option] [-p port]
            -W host:port [user@]host
 
 As with `ssh`: a command is run, or a shell on a pseudo-terminal;
@@ -137,11 +138,13 @@ over it with `GIT_SSH_COMMAND=macssh` and `GIT_SSH_VARIANT=ssh` (or
 version 2 as it does to OpenSSH: macssh has no `-G` for git to probe
 with yet.
 
-To reach a host through another, a jump host, let the one connection
-carry the other. Each is checked and protected on its own, and the jump
-host sees only the inner one's encrypted bytes:
+To reach a host through others, name them in order:
 
-    macssh -o 'ProxyCommand macssh -W "[%h]:%p" jump-host' host
+    macssh -J me@first,second:2222 host
+
+Each connection runs inside the one before. Each is checked and
+protected on its own, so every jump host needs its ML-DSA host key too,
+and sees only the encrypted bytes of what goes through it.
 
 You log in with an `ssh-mldsa44-ed25519` key, made by OpenSSH 10.6's
 `ssh-keygen -t mldsa44-ed25519`: from ssh-agent, or from
@@ -155,11 +158,11 @@ says on stderr what protected it, in one line (`-q` hides it).
 
 The configuration is `~/.config/macssh/config` (or `-F file`), in
 `ssh_config` syntax, with Host blocks. It takes HostName, Port, User,
-ProxyCommand, ConnectTimeout, UserKnownHostsFile, GlobalKnownHostsFile,
-StrictHostKeyChecking (ask, yes, accept-new), HashKnownHosts,
-UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent, SendEnv,
-RequestTTY, ServerAliveInterval and ServerAliveCountMax. Keywords that
-choose algorithms are refused.
+ProxyCommand, ProxyJump, ConnectTimeout, UserKnownHostsFile,
+GlobalKnownHostsFile, StrictHostKeyChecking (ask, yes, accept-new),
+HashKnownHosts, UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent,
+SendEnv, RequestTTY, ServerAliveInterval and ServerAliveCountMax.
+Keywords that choose algorithms are refused.
 
 The exit status is the remote command's; otherwise 1 when a server is
 refused before login, by what it offers or by its host key, and 255

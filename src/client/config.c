@@ -32,6 +32,7 @@ enum kind {
 	K_PORT,
 	K_USER,
 	K_PROXY_COMMAND,
+	K_PROXY_JUMP,
 	K_CONNECT_TIMEOUT,
 	K_USER_KNOWN_HOSTS,
 	K_GLOBAL_KNOWN_HOSTS,
@@ -57,6 +58,7 @@ static const struct {
 	{ "Port", K_PORT },
 	{ "User", K_USER },
 	{ "ProxyCommand", K_PROXY_COMMAND },
+	{ "ProxyJump", K_PROXY_JUMP },
 	{ "ConnectTimeout", K_CONNECT_TIMEOUT },
 	{ "UserKnownHostsFile", K_USER_KNOWN_HOSTS },
 	{ "GlobalKnownHostsFile", K_GLOBAL_KNOWN_HOSTS },
@@ -191,6 +193,7 @@ void config_free(struct config *c)
 	free(c->host_name);
 	free(c->user);
 	free(c->proxy_command);
+	free(c->proxy_jump);
 	free_files(&c->user_known_hosts);
 	free_files(&c->global_known_hosts);
 	free_list(&c->identities);
@@ -486,6 +489,49 @@ static int one_arg(struct config *c, const struct where *w, const char *name,
 	return fail(c, w, "%s needs an argument", name);
 }
 
+/* The hosts are checked even where the line does not apply. */
+static int proxy_jump(struct config *c, const struct where *w, const char *name,
+		      char **argv, int argc, bool active)
+{
+	struct hostspec h = { 0 };
+	const char *why = "";
+	bool none;
+	int err;
+
+	err = one_arg(c, w, name, argc);
+	if (err)
+		return err;
+
+	none = !strcasecmp(argv[0], "none");
+
+	for (size_t n = 0; !none && !err && (!n || h.host); n++) {
+		hostspec_free(&h);
+		err = hostspec_from_last(&h, argv[0], n, &why);
+	}
+
+	hostspec_free(&h);
+
+	if (err == -EINVAL)
+		return fail(c, w, "%s: %s: %s", name, argv[0], why);
+
+	if (err || !active || c->proxy_set || c->jump_none)
+		return err;
+
+	/* As OpenSSH's, which leaves a later ProxyCommand to count. */
+	if (none) {
+		c->jump_none = true;
+		return 0;
+	}
+
+	c->proxy_jump = strdup(argv[0]);
+	if (!c->proxy_jump)
+		return -ENOMEM;
+
+	c->proxy_set = true;
+
+	return 0;
+}
+
 /*
  * One line, which may be changed. *@active says whether the lines apply
  * to the host, and a Host line changes it; @host is NULL for -o.
@@ -562,15 +608,18 @@ static int line(struct config *c, const struct where *w, char *s,
 			break;
 		}
 
-		if (!*active || c->proxy_command_set)
+		if (!*active || c->proxy_set)
 			break;
 
-		c->proxy_command_set = true;
+		c->proxy_set = true;
 
 		if (argc == 1 && !strcmp(arg[0], "none"))
 			break;
 
 		err = set_string(&c->proxy_command, rest(raw));
+		break;
+	case K_PROXY_JUMP:
+		err = proxy_jump(c, w, kw, arg, argc, *active);
 		break;
 	case K_CONNECT_TIMEOUT:
 		err = one_arg(c, w, kw, argc);
@@ -941,6 +990,35 @@ static int default_files(struct config_files *f, const char *const *paths,
 	}
 
 	return 0;
+}
+
+int config_jump(struct config *c, const char *host, size_t n,
+		struct hostspec *h)
+{
+	char port[CONFIG_PORT_SIZE];
+	const struct tokens t = { .h = c->host_name, .n = host, .p = port,
+				  .r = c->user, .allowed = "hnpr" };
+	const char *why = "";
+	int err;
+
+	memset(h, 0, sizeof(*h));
+
+	if (!c->proxy_jump)
+		return 0;
+
+	err = hostspec_from_last(h, c->proxy_jump, n, &why);
+	if (err == -EINVAL)
+		return fail(c, &(struct where){ 0 }, "ProxyJump: %s", why);
+
+	if (err || !h->host)
+		return err;
+
+	snprintf(port, sizeof(port), "%u", c->port);
+	err = expand(c, "ProxyJump", &h->host, &t);
+	if (!err && h->user)
+		err = expand(c, "ProxyJump", &h->user, &t);
+
+	return err;
 }
 
 int config_finish(struct config *c, const char *host, const char *user,

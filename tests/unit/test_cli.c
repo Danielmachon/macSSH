@@ -292,6 +292,66 @@ TEST(stdio_forward)
 	}
 }
 
+TEST(jump)
+{
+	static const struct {
+		const char *args[8], *says;
+	} bad[] = {
+		{ { "-J", "a", "-J", "b", "h" }, "-J is given twice" },
+		{ { "-J", "a:0", "h" }, "ProxyJump: a:0: not a port" },
+		{ { "-J", "", "h" }, "ProxyJump needs an argument" },
+		{ { "-o", "ProxyCommand nc", "-J", "a", "h" },
+		  "-J after another way to the host" },
+		{ { "-o", "ProxyJump none", "-J", "a", "h" },
+		  "-J after another way to the host" },
+		{ { "h", "-J" }, "option -J needs an argument" },
+	};
+	struct result r;
+
+	/* The first of them counts, as in OpenSSH: here, one to itself. */
+	MACSSH(&r, "-F", "none", "-J", "h", "-o", "ProxyCommand false", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "jump host h: the way there goes through itself");
+	MACSSH(&r, "-F", "none", "-J", "none", "-o",
+	       "ProxyCommand echo ran >&2; false", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "ran\n");
+	MACSSH(&r, "-F", "none", "-J", "u@h:2", "-l", "u", "-p", "2", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "jump host h: the way there goes through itself");
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		run(&r, bad[i].args);
+		CHECK_EQ(r.status, 255);
+		has(r.err, bad[i].says);
+		CHECK(!r.out[0]);
+	}
+}
+
+/* Ways that lead nowhere are refused before anything is connected. */
+TEST(jump_plans)
+{
+	static const struct {
+		const char *jumps, *says;
+	} bad[] = {
+		{ "h", "jump host h: the way there goes through itself" },
+		{ "a,h", "jump host h: the way there goes through itself" },
+		{ "a,b,a", "jump host a: the way there goes through itself" },
+		{ "%C", "h: ProxyJump: unknown token %C" },
+		{ "a1,a2,a3,a4,a5,a6,a7,a8,a9,b1,b2,b3,b4,b5,b6,h",
+		  "jump host h: the way there goes through itself" },
+		{ "a1,a2,a3,a4,a5,a6,a7,a8,a9,b1,b2,b3,b4,b5,b6,b7,b8",
+		  "h: more than 16 jump hosts on the way" },
+	};
+	struct result r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		MACSSH(&r, "-F", "none", "-J", bad[i].jumps, "h");
+		CHECK_EQ(r.status, 255);
+		has(r.err, bad[i].says);
+	}
+}
+
 TEST(config_errors)
 {
 	char path[2 * PATH_SIZE], text[3 * PATH_SIZE];
@@ -672,6 +732,8 @@ int main(int argc, char **argv)
 	RUN(usage);
 	RUN(config_errors);
 	RUN(stdio_forward);
+	RUN(jump);
+	RUN(jump_plans);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(utf8);

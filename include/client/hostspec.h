@@ -8,6 +8,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct hostspec {
@@ -23,6 +24,13 @@ struct hostspec {
  */
 int hostspec_parse(struct hostspec *h, const char *s, const char **why);
 void hostspec_free(struct hostspec *h);
+
+/*
+ * The same for one of the hosts in @list, with commas between: the @n'th
+ * from the last. @h has no host if there are fewer.
+ */
+int hostspec_from_last(struct hostspec *h, const char *list, size_t n,
+		       const char **why);
 
 /*
  * A port, as OpenSSH's a2port(): a number up to 65535 or the name of a

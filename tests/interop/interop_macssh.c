@@ -845,6 +845,20 @@ static int known_count(const char *what)
 	return count(text, what);
 }
 
+/* A second ML-DSA host key, at @path, and its line for known_hosts. */
+static void make_second_key(char *path, size_t size, char *line,
+			    size_t line_size)
+{
+	char cmd[6 * PATH_SIZE];
+
+	snprintf(path, size, "%s/host_mldsa2", run_dir);
+	snprintf(cmd, sizeof(cmd), "test -s %s || %s -q -t mldsa44-ed25519 "
+		 "-N '' -f %s", path, keygen, path);
+	CHECK_EQ(system(cmd), 0);
+	snprintf(cmd, sizeof(cmd), "%s.pub", path);
+	key_line(cmd, line, line_size);
+}
+
 /*
  * UpdateHostKeys: sshd lists a second ML-DSA key, which is learned
  * once proved; with only that key left, the old line goes. The Ed25519
@@ -858,12 +872,7 @@ TEST(update_host_keys)
 	static char before[3 * OUT_MAX];
 	struct result r;
 
-	snprintf(key2, sizeof(key2), "%s/host_mldsa2", run_dir);
-	snprintf(cmd, sizeof(cmd), "test -s %s || %s -q -t mldsa44-ed25519 "
-		 "-N '' -f %s", key2, keygen, key2);
-	CHECK_EQ(system(cmd), 0);
-	snprintf(cmd, sizeof(cmd), "%s.pub", key2);
-	key_line(cmd, line2, sizeof(line2));
+	make_second_key(key2, sizeof(key2), line2, sizeof(line2));
 	snprintf(cmd, sizeof(cmd), "%s/keys/host_ed25519.pub", dir);
 	key_line(cmd, ed_line, sizeof(ed_line));
 	snprintf(extra, sizeof(extra), "HostKey %s\n", key2);
@@ -1514,6 +1523,334 @@ TEST(jump_by_command)
 	stop_serving(pid);
 }
 
+/* The sshd's a jump test goes through, each with its log. */
+enum { JUMP_FIRST, JUMP_SECOND, JUMP_FAR, JUMP_SERVERS };
+
+struct jumps {
+	pid_t pid[JUMP_SERVERS];
+	unsigned int port[JUMP_SERVERS];
+	char log[JUMP_SERVERS][PATH_SIZE];
+	char cfg[PATH_SIZE], far_port[32];
+};
+
+/*
+ * Start the servers, and write a configuration for them: first, second
+ * and far are their names, whose real one is an address.
+ */
+static void start_jumps(struct jumps *j, const char *extra)
+{
+	static const char *const names[] = { "first", "second", "far" };
+	FILE *f;
+
+	snprintf(j->cfg, sizeof(j->cfg), "%s/jumps.cfg", run_dir);
+	f = fopen(j->cfg, "w");
+	CHECK(f);
+
+	if (!f)
+		exit(EXIT_FAILURE);
+
+	fputs(extra, f);
+
+	for (int i = 0; i < JUMP_SERVERS; i++) {
+		const char *cmd;
+		char name[32];
+
+		snprintf(name, sizeof(name), "jump-%s", names[i]);
+		cmd = proxy(name, NULL, j->log[i]) + strlen("ProxyCommand ");
+		j->pid[i] = serve_tcp(&j->port[i], cmd);
+		fprintf(f, "Host %s\n  HostName 127.0.0.1\n  Port %u\n",
+			names[i], j->port[i]);
+	}
+
+	fprintf(f, "Host *\n  %s\n  StrictHostKeyChecking accept-new\n",
+		identity);
+	fclose(f);
+	CHECK_EQ(chmod(j->cfg, 0600), 0);
+	snprintf(j->far_port, sizeof(j->far_port), "%u", j->port[JUMP_FAR]);
+}
+
+static void stop_jumps(struct jumps *j)
+{
+	for (int i = 0; i < JUMP_SERVERS; i++)
+		stop_serving(j->pid[i]);
+}
+
+/* A server says it was logged in to, and let a session through or not. */
+static void check_jump_log(const char *path, bool session)
+{
+	static char log[OUT_MAX];
+
+	read_log(path, log, sizeof(log));
+	has(log, "Accepted publickey");
+	CHECK_EQ(!!strstr(log, "Starting session"), session);
+	CHECK_EQ(!!strstr(log, "direct-tcpip"), !session);
+	CHECK_EQ(!!strstr(log, "no-more-sessions"), true);
+}
+
+/* Whether server @i of @j is one that macssh names on stderr. */
+static int names(const struct result *r, const struct jumps *j, int i)
+{
+	char name[64];
+
+	snprintf(name, sizeof(name), "[127.0.0.1]:%u: post-quantum: ",
+		 j->port[i]);
+
+	return count(r->err, name);
+}
+
+TEST(jump)
+{
+	static char big[OUT_MAX];
+	char path[2 * PATH_SIZE];
+	struct result r;
+	struct jumps j;
+	FILE *f;
+
+	/* The far host is reached from the second, that from the first. */
+	start_jumps(&j, "");
+	put_known("");
+	MACSSH(&r, "-F", j.cfg, "-J", "first,second", "far",
+	       "echo through; exit 3");
+	CHECK_EQ(r.status, 3);
+	CHECK(!strcmp(r.out, "through\n"));
+	CHECK_EQ(names(&r, &j, JUMP_FIRST), 1);
+	CHECK_EQ(names(&r, &j, JUMP_SECOND), 1);
+	CHECK_EQ(names(&r, &j, JUMP_FAR), 1);
+	check_jump_log(j.log[JUMP_FIRST], false);
+	check_jump_log(j.log[JUMP_SECOND], false);
+	check_jump_log(j.log[JUMP_FAR], true);
+
+	/* Each was checked under its own name. */
+	read_file(known, big, sizeof(big));
+
+	for (int i = 0; i < JUMP_SERVERS; i++) {
+		snprintf(path, sizeof(path), "[127.0.0.1]:%u ", j.port[i]);
+		CHECK_EQ(count(big, path), 1);
+	}
+
+	/* Bulk both ways, and an end of input that arrives. */
+	snprintf(path, sizeof(path), "%s/upload", run_dir);
+	f = fopen(path, "w");
+	CHECK(f && !ftruncate(fileno(f), 3000000));
+
+	if (f)
+		fclose(f);
+
+	stdin_path = path;
+	MACSSH(&r, "-q", "-F", j.cfg, "-J", "first,second", "far",
+	       "cat | wc -c; head -c 50000 /dev/zero | tr '\\0' x");
+	stdin_path = NULL;
+	CHECK_EQ(r.status, 0);
+	CHECK(!strncmp(r.out, "3000000\nxxx", strlen("3000000\nxxx")));
+	CHECK_EQ(strlen(r.out), strlen("3000000\n") + 50000);
+	CHECK(!strcmp(r.err, ""));
+
+	/* -W ends at the far one's server, which reaches the first. */
+	snprintf(path, sizeof(path), "127.0.0.1:%u", j.port[JUMP_FIRST]);
+	MACSSH(&r, "-q", "-F", j.cfg, "-J", "second", "-W", path, "far");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "SSH-2.0-OpenSSH");
+
+	/* On a terminal, as a person has it. */
+	pty_input = "exit 4\n";
+	MACSSH_PTY(&r, NULL, "-F", j.cfg, "-J", "first,second", "far");
+	pty_input = NULL;
+	CHECK_EQ(r.status, 4);
+
+	/*
+	 * A question for each new host, in order; the ways through the
+	 * others stay open while the last one waits for its answer.
+	 */
+	put_known("");
+	MACSSH_PTY(&r, "yes\n", "-F", j.cfg, "-J", "first,second", "-o",
+		   "StrictHostKeyChecking ask", "far", "echo through");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "through");
+	CHECK_EQ(count(r.out, "yes/no"), 1);
+	MACSSH_PTY(&r, "no\n", "-F", j.cfg, "-J", "first,second", "-o",
+		   "StrictHostKeyChecking ask", "-o",
+		   "UserKnownHostsFile /dev/null", "far", "echo through");
+	CHECK_EQ(r.status, 1);
+	CHECK(!strstr(r.out, "through"));
+	stop_jumps(&j);
+}
+
+/* The ways a configuration names, and what each host takes from it. */
+TEST(jump_config)
+{
+	char known_line[2 * PATH_SIZE], extra[4 * PATH_SIZE], at_first[64];
+	char log[PATH_SIZE], cmd[2 * PATH_SIZE];
+	unsigned int closed;
+	struct result r;
+	struct jumps j;
+
+	/* A port that nothing listens on any more. */
+	stop_serving(serve_tcp(&closed, "false"));
+
+	/* far names second, whose own configuration names first. */
+	snprintf(extra, sizeof(extra),
+		 "Host far\n  ProxyJump second\n"
+		 "Host second\n  ProxyJump first\n"
+		 "Host first\n  ProxyJump none\n"
+		 "Host lost\n  ProxyJump second\n"
+		 "  HostName 127.0.0.2\n  Port %u\n"
+		 "Host stuck\n  ProxyJump first,lost\n"
+		 "Host dying\n  ProxyCommand sh -c 'echo $$ >%s/dying; "
+		 "exec %s'\n"
+		 "  ServerAliveInterval 1\n  ServerAliveCountMax 1\n"
+		 "Host circle\n  ProxyJump round\n"
+		 "Host round\n  ProxyJump first,circle\n", closed, run_dir,
+		 proxy("jump-dying", NULL, log) + strlen("ProxyCommand "));
+	start_jumps(&j, extra);
+	put_known("");
+	MACSSH(&r, "-F", j.cfg, "far", "echo through");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "through\n"));
+	CHECK_EQ(names(&r, &j, JUMP_FIRST), 1);
+	CHECK_EQ(names(&r, &j, JUMP_SECOND), 1);
+
+	/* A host that others lead to is reached through them only. */
+	MACSSH(&r, "-F", j.cfg, "-J", "first,second", "far", "echo through");
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(names(&r, &j, JUMP_FIRST), 1);
+
+	/* A port and a user given with a jump host are for it alone. */
+	snprintf(at_first, sizeof(at_first), "no-such-user@127.0.0.1:%u",
+		 j.port[JUMP_FIRST]);
+	MACSSH(&r, "-F", j.cfg, "-J", at_first, "far", "echo through");
+	CHECK_EQ(r.status, 255);
+	CHECK(!r.out[0]);
+	CHECK_EQ(names(&r, &j, JUMP_FIRST), 1);
+	CHECK_EQ(names(&r, &j, JUMP_FAR), 0);
+	has(r.err, "no-such-user");
+
+	/* Not even the destination's own options are for the others. */
+	MACSSH(&r, "-F", j.cfg, "-p", j.far_port, "-o",
+	       "UserKnownHostsFile none", "-o", "StrictHostKeyChecking yes",
+	       "far", "echo through");
+	CHECK_EQ(r.status, 1);
+	CHECK_EQ(names(&r, &j, JUMP_FIRST), 1);
+	CHECK_EQ(names(&r, &j, JUMP_SECOND), 1);
+	CHECK_EQ(names(&r, &j, JUMP_FAR), 0);
+
+	/* A jump host whose key has changed is refused by itself. */
+	snprintf(known_line, sizeof(known_line),
+		 "@revoked [127.0.0.1]:%u %s", j.port[JUMP_FIRST],
+		 strchr(host_line, ' ') + 1);
+	put_known(known_line);
+	MACSSH(&r, "-F", j.cfg, "far", "echo through");
+	CHECK_EQ(r.status, 1);
+	CHECK(!r.out[0]);
+	has(r.err, "revoked");
+	CHECK_EQ(names(&r, &j, JUMP_SECOND), 0);
+
+	/* A probe asks no jump host's question and writes nothing. */
+	put_known("");
+	MACSSH(&r, "-F", j.cfg, "--probe", "far");
+	CHECK_EQ(r.status, 1);
+	CHECK(!r.out[0]);
+	MACSSH(&r, "-F", j.cfg, "far", "true");
+	CHECK_EQ(r.status, 0);
+	MACSSH(&r, "-F", j.cfg, "--probe", "far");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "ssh-mldsa44-ed25519");
+
+	/* What cannot be reached from a jump host is that one's to say. */
+	MACSSH(&r, "-F", j.cfg, "lost", "echo through");
+	CHECK_EQ(r.status, 255);
+	CHECK_EQ(names(&r, &j, JUMP_SECOND), 1);
+	has(r.err, "Connection refused");
+	CHECK(grep_count(j.log[JUMP_SECOND], "target 127.0.0.2 port ") > 0);
+	MACSSH(&r, "-F", j.cfg, "stuck", "echo through");
+	CHECK_EQ(r.status, 255);
+	CHECK(!r.out[0]);
+
+	/* One that dies is named, and the host behind it not blamed. */
+	snprintf(cmd, sizeof(cmd), "kill $(cat %s/dying); sleep 5",
+		 run_dir);
+	MACSSH(&r, "-F", j.cfg, "-J", "dying", "far", cmd);
+	CHECK_EQ(r.status, 255);
+	has(r.err, "error: dying closed the connection");
+	has(r.err, ": the connection it ran through was lost");
+
+	/*
+	 * One that stops answering, with two hosts behind it: each has one
+	 * line. Its sshd goes on in the end, to find that we have gone. It
+	 * is found by its parent in /proc, as not every machine has a ps.
+	 */
+	snprintf(cmd, sizeof(cmd), "d=$(cat %s/dying); "
+		 "p=$(grep -ls \"^PPid:.$d\\$\" /proc/[0-9]*/status | "
+		 "cut -d/ -f3); kill -STOP $p || { echo not stopped >&2; "
+		 "exit 1; }; (sleep 4; kill -CONT $p) >/dev/null 2>&1 & "
+		 "sleep 5", run_dir);
+	MACSSH(&r, "-F", j.cfg, "-J", "dying,second", "far", cmd);
+	CHECK(!strstr(r.err, "not stopped"));
+	CHECK_EQ(r.status, 255);
+	CHECK_EQ(count(r.err, "error: dying did not answer for 2 s"), 1);
+	CHECK_EQ(count(r.err, ": the connection it ran through was lost"), 2);
+	CHECK_EQ(count(r.err, "error: "), 3);
+
+	MACSSH(&r, "-F", j.cfg, "circle", "echo through");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "the way there goes through itself");
+
+	/* The same host by another name, port or user is no circle. */
+	snprintf(at_first, sizeof(at_first), "127.0.0.1:%u,first",
+		 j.port[JUMP_FIRST]);
+	MACSSH(&r, "-F", j.cfg, "-J", at_first, "-p", j.far_port, "127.0.0.1",
+	       "echo through");
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(names(&r, &j, JUMP_FIRST), 2);
+	CHECK_EQ(names(&r, &j, JUMP_FAR), 1);
+	MACSSH(&r, "-F", j.cfg, "-J", "no-such-user@first", "first", "true");
+	CHECK_EQ(r.status, 255);
+	CHECK_EQ(names(&r, &j, JUMP_FIRST), 1);
+	stop_jumps(&j);
+}
+
+/* What a jump host is asked about, and what is learned of its keys. */
+TEST(jump_host_keys)
+{
+	char key2[2 * PATH_SIZE], keys[6 * PATH_SIZE], first[64];
+	static char line2[OUT_MAX], text[OUT_MAX];
+	struct result r;
+	struct jumps j;
+
+	make_second_key(key2, sizeof(key2), line2, sizeof(line2));
+	snprintf(keys, sizeof(keys), "HostKey %s/keys/host_mldsa\n"
+		 "HostKey %s\n", dir, key2);
+	host_keys = keys;
+	start_jumps(&j, "Host 127.0.0.1\n  StrictHostKeyChecking ask\n");
+	host_keys = NULL;
+	snprintf(first, sizeof(first), "127.0.0.1:%u", j.port[JUMP_FIRST]);
+
+	put_known("");
+	MACSSH_PTY(&r, NULL, "-F", j.cfg, "-J", first, "--probe", "far");
+	CHECK_EQ(r.status, 1);
+	CHECK(!strstr(r.out, "yes/no"));
+	read_file(known, text, sizeof(text));
+	CHECK(!text[0]);
+
+	/* Without --probe, its question comes before the far host's. */
+	MACSSH_PTY(&r, "yes\n", "-F", j.cfg, "-J", first, "far",
+		   "echo through");
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(count(r.out, "yes/no"), 1);
+	has(r.out, "through");
+
+	/* A probe writes none of the keys that a jump host lists. */
+	snprintf(text, sizeof(text), "[127.0.0.1]:%u%s\n", j.port[JUMP_FIRST],
+		 strchr(host_line, ' '));
+	put_known(text);
+	MACSSH(&r, "-F", j.cfg, "-J", first, "--probe", "far");
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(known_count(strchr(line2, ' ') + 1), 0);
+	MACSSH(&r, "-F", j.cfg, "-J", first, "far", "true");
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(known_count(strchr(line2, ' ') + 1), 1);
+	stop_jumps(&j);
+}
+
 TEST(probe)
 {
 	static char want[OUT_MAX];
@@ -1575,6 +1912,9 @@ int main(int argc, char **argv)
 	RUN(refusals);
 	RUN(stdio_forward);
 	RUN(jump_by_command);
+	RUN(jump);
+	RUN(jump_config);
+	RUN(jump_host_keys);
 	RUN(probe);
 	RUN(login);
 	RUN(session);

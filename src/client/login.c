@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "client/agent.h"
+#include "client/explain.h"
 #include "client/hostkey.h"
 #include "client/keyfile.h"
 #include "client/login.h"
@@ -296,6 +297,18 @@ int login_run(struct conn *c)
 		err = run_login(&l, &ua);
 
 	free_keys(&l);
+
+	return err;
+}
+
+int login_explained(struct conn *c)
+{
+	int err = login_run(c);
+
+	/* Refusals are said as they come. */
+	if (err && err != -EACCES && err != -ENOKEY && err != -ENOTSUP &&
+	    err != -EINVAL)
+		conn_explain(c, err);
 
 	return err;
 }
