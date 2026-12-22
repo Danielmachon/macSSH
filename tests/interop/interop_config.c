@@ -99,16 +99,40 @@ static size_t lines(char *text, char **line)
 	return n;
 }
 
+static bool same_keyword(const char *a, const char *b)
+{
+	size_t n = strcspn(a, " ");
+
+	return n == strcspn(b, " ") && !strncmp(a, b, n);
+}
+
 static bool is_fixed(const char *line)
 {
-	size_t n = strcspn(line, " ");
-
 	for (size_t i = 0; i < ARRAY_SIZE(fixed); i++) {
-		if (strlen(fixed[i]) == n && !strncmp(line, fixed[i], n))
+		if (same_keyword(line, fixed[i]))
 			return true;
 	}
 
 	return false;
+}
+
+/* That @mine has the line @ssh, if it has the keyword at all. */
+static void check_there(const char *ssh, char *const *mine, size_t n)
+{
+	bool keyword = false;
+
+	for (size_t i = 0; i < n; i++) {
+		if (!strcmp(mine[i], ssh))
+			return;
+
+		keyword |= same_keyword(mine[i], ssh);
+	}
+
+	if (!keyword || is_fixed(ssh))
+		return;
+
+	fprintf(stderr, "ssh -G says \"%s\", macssh -G not\n", ssh);
+	test_failures++;
 }
 
 /* Write @text as the file @path. */
@@ -127,8 +151,9 @@ static void put(const char *path, const char *text)
 }
 
 /*
- * Every line of macssh -G is a line of ssh -G, after the one before it;
- * @want is a line macssh must print.
+ * Every line of macssh -G is a line of ssh -G, after the one before it,
+ * and none is missing, as of the keywords that have several; @want is a
+ * line macssh must print.
  */
 static void compare(const char *text, const char *const *args,
 		    const char *want)
@@ -165,6 +190,9 @@ static void compare(const char *text, const char *const *args,
 
 		at = j + 1;
 	}
+
+	for (size_t i = 0; i < n_ssh; i++)
+		check_there(ssh[i], mine, n_mine);
 
 	if (!seen)
 		fprintf(stderr, "macssh -G does not say \"%s\"\n", want);
