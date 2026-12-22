@@ -318,7 +318,7 @@ TEST(errors)
 		bool version_done;
 		const char *msg;
 	} cases[] = {
-		{ -ETIMEDOUT, true, "no answer within 5 s (ConnectTimeout)" },
+		{ -ETIMEDOUT, false, "example.org: Connection timed out\n" },
 		{ -EPROTONOSUPPORT, false, "does not speak SSH 2.0" },
 		{ -EBADMSG, false, "did not send a valid SSH identification" },
 		{ -EMSGSIZE, false, "did not send a valid SSH identification" },
@@ -337,6 +337,43 @@ TEST(errors)
 		s.c.v.done = cases[i].version_done;
 		explain(&s.c, cases[i].err);
 		has(cases[i].msg);
+		teardown(&s);
+	}
+
+	/* Our own limit, once it has passed: any time but 0 has. */
+	{
+		struct state s;
+
+		setup(&s, NULL);
+		s.cfg.connect_timeout = TIMEOUT;
+		s.c.deadline = 1;
+		explain(&s.c, -ETIMEDOUT);
+		has("example.org: no answer within 5 s (ConnectTimeout)\n");
+		teardown(&s);
+	}
+
+	/* The kernel gave up sooner than we would have. */
+	{
+		struct state s;
+
+		setup(&s, NULL);
+		s.cfg.connect_timeout = TIMEOUT;
+		s.c.deadline = UINT64_MAX;
+		explain(&s.c, -ETIMEDOUT);
+		has("example.org: Connection timed out\n");
+		teardown(&s);
+	}
+
+	/* It did so long after we had keys, which ends our limit. */
+	{
+		struct state s;
+
+		setup(&s, NULL);
+		s.cfg.connect_timeout = TIMEOUT;
+		s.c.deadline = 1;
+		s.c.k.done = 1;
+		explain(&s.c, -ETIMEDOUT);
+		has("example.org: Connection timed out\n");
 		teardown(&s);
 	}
 

@@ -16,8 +16,11 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <linux/vm_sockets.h>
 
 #include "test.h"
 #include "../lib/tmpdir.h"
@@ -288,24 +291,12 @@ static int wait_open(struct transport *t)
 	return transport_state(t) == TRANSPORT_OPEN ? 0 : -ETIMEDOUT;
 }
 
-static int tcp_setup_host(struct fixture *f, const char *host)
+/* The test's end of the connection that f->t makes to @listener. */
+static int accept_peer(struct fixture *f, int listener)
 {
-	struct pollfd pfd;
-	uint64_t deadline;
-	int err, fd;
-
-	if (listen_fd < 0)
-		listen_fd = tcp_listen(listen_port, sizeof(listen_port), 8);
-
-	if (listen_fd < 0)
-		return listen_fd;
-
-	err = transport_tcp_new(&f->t, host, listen_port, 5000);
-	if (!err)
-		err = transport_connect(f->t);
-
-	if (err)
-		return err;
+	struct pollfd pfd = { listener, POLLIN, 0 };
+	uint64_t deadline = now_ms() + 5000;
+	int fd, err;
 
 	/*
 	 * The kernel completes the handshake before we accept. Drive the
@@ -313,8 +304,6 @@ static int tcp_setup_host(struct fixture *f, const char *host)
 	 * one listens on, such as ::1 for localhost in a container, and
 	 * the transport moves on from it only as it runs.
 	 */
-	deadline = now_ms() + 5000;
-	pfd = (struct pollfd){ listen_fd, POLLIN, 0 };
 	while (!(pfd.revents & POLLIN)) {
 		if (now_ms() >= deadline)
 			return -ETIMEDOUT;
@@ -324,7 +313,7 @@ static int tcp_setup_host(struct fixture *f, const char *host)
 			return err;
 	}
 
-	fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
+	fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
 	if (fd < 0)
 		return -errno;
 
@@ -341,6 +330,26 @@ static int tcp_setup_host(struct fixture *f, const char *host)
 	return err;
 }
 
+static int tcp_setup_host(struct fixture *f, const char *host)
+{
+	int err;
+
+	if (listen_fd < 0)
+		listen_fd = tcp_listen(listen_port, sizeof(listen_port), 8);
+
+	if (listen_fd < 0)
+		return listen_fd;
+
+	err = transport_tcp_new(&f->t, host, listen_port, 5000);
+	if (!err)
+		err = transport_connect(f->t);
+
+	if (err)
+		return err;
+
+	return accept_peer(f, listen_fd);
+}
+
 static int tcp_setup(struct fixture *f)
 {
 	return tcp_setup_host(f, "127.0.0.1");
@@ -349,6 +358,46 @@ static int tcp_setup(struct fixture *f)
 static const struct fixture_ops tcp_fixture = {
 	.name = "tcp, 127.0.0.1",
 	.setup = tcp_setup,
+	.teardown = no_teardown,
+};
+
+/* A Unix socket at @path that listens for @backlog clients or so. */
+static int unix_listen(const char *path, int backlog)
+{
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+
+	CHECK(fd >= 0);
+	snprintf(a.sun_path, sizeof(a.sun_path), "%s", path);
+	unlink(path);
+	CHECK_EQ(bind(fd, (struct sockaddr *)&a, sizeof(a)), 0);
+	CHECK_EQ(listen(fd, backlog), 0);
+
+	return fd;
+}
+
+static int unix_setup(struct fixture *f)
+{
+	char path[2 * TEST_DIR_MAX];
+	int fd, err;
+
+	snprintf(path, sizeof(path), "%s/s", dir);
+	fd = unix_listen(path, 1);
+	err = transport_unix_new(&f->t, path, 5000);
+	if (!err)
+		err = transport_connect(f->t);
+
+	if (!err)
+		err = accept_peer(f, fd);
+
+	close(fd);
+
+	return err;
+}
+
+static const struct fixture_ops unix_fixture = {
+	.name = "Unix socket",
+	.setup = unix_setup,
 	.teardown = no_teardown,
 };
 
@@ -617,6 +666,7 @@ static const struct fixture_ops *const fixtures[] = {
 	&socketpair_small_fixture,
 	&pipes_fixture,
 	&tcp_fixture,
+	&unix_fixture,
 	&command_fixture,
 };
 
@@ -888,12 +938,24 @@ static int full_listener(char *port, size_t len, int *filler)
 	return fd;
 }
 
-/* Each address in turn: refused, then timed out, then the right one. */
+/* How many of the first 256 descriptors are open. */
+static int open_fds(void)
+{
+	int n = 0;
+
+	for (int fd = 0; fd < 256; fd++)
+		n += fcntl(fd, F_GETFD) >= 0;
+
+	return n;
+}
+
+/* Each in turn: refused at once, or later, timed out, the right one. */
 TEST(tcp_fallback)
 {
+	int full_fd, filler, fd, before;
 	char closed[16], full[16];
-	struct tcp_addr addrs[3];
-	int full_fd, filler, fd;
+	struct tcp_addr addrs[4];
+	struct sockaddr_in *in;
 	struct transport *t;
 	struct pollfd pfd;
 	uint64_t t0;
@@ -917,14 +979,19 @@ TEST(tcp_fallback)
 	transport_close(t);
 
 	addrs[0] = loopback(closed);
-	addrs[1] = loopback(full);
-	addrs[2] = loopback(listen_port);
-	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 3, 200), 0);
+	addrs[1] = loopback(closed);
+	addrs[2] = loopback(full);
+	addrs[3] = loopback(listen_port);
+	in = (struct sockaddr_in *)&addrs[0].addr;
+	in->sin_addr.s_addr = htonl(INADDR_BROADCAST);
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 4, 200), 0);
+	before = open_fds();
 	t0 = now_ms();
 	CHECK_EQ(transport_connect(t), 0);
 	CHECK_EQ(wait_open(t), 0);
 	CHECK(now_ms() - t0 >= 200);
 	CHECK(strstr(transport_desc(t), "(127.0.0.1)"));
+	CHECK_EQ(open_fds(), before + 1);
 
 	pfd = (struct pollfd){ listen_fd, POLLIN, 0 };
 	CHECK_EQ(poll(&pfd, 1, 5000), 1);
@@ -945,6 +1012,109 @@ TEST(tcp_fallback)
 	transport_close(t);
 	close(filler);
 	close(full_fd);
+}
+
+/* Unix sockets that are not there, or have no room for now. */
+TEST(unix_transport)
+{
+	char big[sizeof(((struct sockaddr_un *)NULL)->sun_path) + 1];
+	int listener, fd, waiting = 0;
+	char path[2 * TEST_DIR_MAX];
+	struct transport *t[8];
+	uint64_t t0;
+
+	memset(big, 'a', sizeof(big));
+	big[sizeof(big) - 1] = '\0';
+	CHECK_EQ(transport_unix_new(&t[0], "", 0), -EINVAL);
+	CHECK_EQ(transport_unix_new(&t[0], big, 0), -ENAMETOOLONG);
+	CHECK(!t[0]);
+
+	snprintf(path, sizeof(path), "%s/none", dir);
+	CHECK_EQ(transport_unix_new(&t[0], path, 0), 0);
+	CHECK_EQ(transport_connect(t[0]), -ENOENT);
+	CHECK(strstr(transport_desc(t[0]), "socket /"));
+	transport_close(t[0]);
+
+	/* As many as there is room for, and one that has to wait. */
+	snprintf(path, sizeof(path), "%s/full", dir);
+	listener = unix_listen(path, 0);
+
+	for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
+		CHECK_EQ(transport_unix_new(&t[i], path, i == 7 ? 200 : 0), 0);
+		CHECK_EQ(transport_connect(t[i]), 0);
+		waiting += transport_state(t[i]) == TRANSPORT_CONNECTING;
+	}
+
+	CHECK(waiting >= 2 && waiting < 8);
+
+	/* Both look again soon, whatever the time they have. */
+	CHECK(transport_timeout(t[6]) > 0 && transport_timeout(t[6]) <= 50);
+	CHECK(transport_timeout(t[7]) > 0 && transport_timeout(t[7]) <= 50);
+
+	/* It waits without turning in circles, and no longer than asked. */
+	t0 = now_ms();
+	CHECK_EQ(transport_wait(t[7], true, NULL, 0, 10), 0);
+	CHECK(now_ms() - t0 >= 10);
+	CHECK_EQ(wait_open(t[7]), -ETIMEDOUT);
+	CHECK(now_ms() - t0 >= 150 && now_ms() - t0 < 2000);
+
+	/* Once there is room, it gets in. */
+	CHECK_EQ(transport_state(t[6]), TRANSPORT_CONNECTING);
+	fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+	CHECK_EQ(wait_open(t[6]), 0);
+	CHECK_EQ(transport_state(t[5]), TRANSPORT_CONNECTING);
+	close(fd);
+
+	/* And once the server goes, the others hear of that. */
+	close(listener);
+	CHECK_EQ(wait_open(t[5]), -ECONNREFUSED);
+
+	for (size_t i = 0; i < ARRAY_SIZE(t); i++)
+		transport_close(t[i]);
+}
+
+/*
+ * A virtual machine's socket, where the kernel has a loopback for them
+ * (the module vsock_loopback); elsewhere only how it fails.
+ */
+TEST(vsock_transport)
+{
+	struct sockaddr_vm a = { .svm_family = AF_VSOCK };
+	socklen_t len = sizeof(a);
+	struct fixture f = { 0 };
+	struct transport *t;
+	int listener, err;
+	char buf[8];
+
+	/* No machine can have this number. */
+	CHECK_EQ(transport_vsock_new(&t, VMADDR_CID_ANY, 22, 200), 0);
+	CHECK(!strcmp(transport_desc(t), "virtual machine 4294967295 port 22"));
+	err = transport_connect(t);
+	CHECK((err ? err : wait_open(t)) < 0);
+	transport_close(t);
+
+	listener = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	a.svm_cid = VMADDR_CID_LOCAL;
+	a.svm_port = VMADDR_PORT_ANY;
+
+	if (listener < 0 || bind(listener, (struct sockaddr *)&a, len) ||
+	    listen(listener, 1) ||
+	    getsockname(listener, (struct sockaddr *)&a, &len)) {
+		fputs("no vsock loopback: not tested\n", stderr);
+		close(listener);
+		return;
+	}
+
+	CHECK_EQ(transport_vsock_new(&f.t, VMADDR_CID_LOCAL, a.svm_port, 5000),
+		 0);
+	CHECK_EQ(transport_connect(f.t), 0);
+	CHECK_EQ(accept_peer(&f, listener), 0);
+	CHECK_EQ(transport_write(f.peer, "hello\n", 6), 6);
+	CHECK_EQ(transport_wait(f.t, false, NULL, 0, 5000), 0);
+	CHECK_EQ(transport_read(f.t, buf, sizeof(buf)), 6);
+	transport_close(f.peer);
+	transport_close(f.t);
+	close(listener);
 }
 
 /*
@@ -1096,6 +1266,8 @@ int main(void)
 	RUN(fd_transport);
 	RUN(tcp_transport);
 	RUN(tcp_fallback);
+	RUN(unix_transport);
+	RUN(vsock_transport);
 	RUN(command_transport);
 	RUN(suite);
 

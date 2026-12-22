@@ -117,6 +117,23 @@ int transport_tcp_new(struct transport **t, const char *host,
 		      const char *port, int timeout_ms);
 
 /*
+ * Transport to the Unix socket at @path. Its server may have more
+ * clients waiting than it has room for: then it is tried again, for at
+ * most @timeout_ms milliseconds if that is above 0. -ENAMETOOLONG if no
+ * socket can have that path.
+ */
+int transport_unix_new(struct transport **t, const char *path,
+		       int timeout_ms);
+
+/*
+ * Transport to a virtual machine on this host, by its number (CID), or
+ * from one to its host: vsock(7). The kernel gives up after two
+ * seconds, or sooner after @timeout_ms if that is above 0.
+ */
+int transport_vsock_new(struct transport **t, unsigned int cid,
+			unsigned int port, int timeout_ms);
+
+/*
  * Command transport, like OpenSSH's ProxyCommand: /bin/sh -c
  * "exec @command" runs with its stdin and stdout on a socket to us,
  * and its stderr on ours. Closing ends the program's input, and gives

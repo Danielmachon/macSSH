@@ -222,6 +222,17 @@ static void say_disconnect(const struct conn *c)
 			"before the keys)");
 }
 
+/*
+ * The host as the user wrote it if that is a path, in which capital
+ * letters count: in known_hosts names there are none.
+ */
+static const char *way_name(const struct conn *c)
+{
+	const char *host = c->cfg->host_name;
+
+	return strchr(host, '/') ? host : c->name;
+}
+
 void conn_explain(const struct conn *c, int err)
 {
 	/* conn_open() said why it could not name the host. */
@@ -245,8 +256,12 @@ void conn_explain(const struct conn *c, int err)
 
 	switch (err) {
 	case -ETIMEDOUT:
-		log_err("%s: no answer within %d s (ConnectTimeout)", c->name,
-			c->cfg->connect_timeout);
+		/* The kernel gives up on a connection too, in its own time. */
+		if (conn_out_of_time(c))
+			log_err("%s: no answer within %d s (ConnectTimeout)",
+				way_name(c), c->cfg->connect_timeout);
+		else
+			log_err("%s: %s", way_name(c), strerror(-err));
 		break;
 	case -EPROTONOSUPPORT:
 		log_err("%s does not speak SSH 2.0", c->name);
@@ -272,7 +287,7 @@ void conn_explain(const struct conn *c, int err)
 			c->v.done ? "" : " before identifying itself");
 		break;
 	default:
-		log_err("%s: %s", c->name, strerror(-err));
+		log_err("%s: %s", way_name(c), strerror(-err));
 		break;
 	}
 }
