@@ -7,7 +7,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -561,6 +563,57 @@ TEST(levels)
 }
 
 static void make_proxy(char *out, size_t size, const char *name,
+		       const char *script);
+
+/* ProxyUseFdpass: the program passes the connection, or fails to. */
+TEST(fdpass)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET };
+	char passes[8192], hangs[8192], port[16];
+	socklen_t len = sizeof(a);
+	struct result r;
+	int fd;
+
+	make_proxy(passes, sizeof(passes), "passes", "pass tcp\n" KEXED);
+	make_proxy(hangs, sizeof(hangs), "hangs", "sleep 5000\n");
+	put_file(known, "");
+
+	MACSSH(&r, "-F", "none", "-o", passes, "-o", "ProxyUseFdpass yes",
+	       "--probe", "testhost");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, line_for("testhost")));
+
+	/* A program that carries the data, or that ends. */
+	MACSSH(&r, "-F", "none", "-o", proxy, "-o", "ProxyUseFdpass yes",
+	       "--probe", "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "testhost: the ProxyCommand passed back no connection "
+		   "(ProxyUseFdpass)");
+	MACSSH(&r, "-F", "none", "-o", proxy_closes, "-o",
+	       "ProxyUseFdpass yes", "--probe", "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "the ProxyCommand passed back no connection");
+
+	/* One that does neither is not waited for longer than asked. */
+	MACSSH(&r, "-F", "none", "-o", hangs, "-o", "ProxyUseFdpass yes",
+	       "-o", "ConnectTimeout 1", "--probe", "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "testhost: no answer within 1 s (ConnectTimeout)");
+
+	/* Without a program it changes nothing: here, nobody listens. */
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK_EQ(bind(fd, (struct sockaddr *)&a, len), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&a, &len), 0);
+	snprintf(port, sizeof(port), "%u", ntohs(a.sin_port));
+	MACSSH(&r, "-F", "none", "-o", "ProxyUseFdpass yes", "-p", port,
+	       "127.0.0.1");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "Connection refused");
+	close(fd);
+}
+
+static void make_proxy(char *out, size_t size, const char *name,
 		       const char *script)
 {
 	char path[PATH_SIZE];
@@ -631,6 +684,7 @@ int main(int argc, char **argv)
 	RUN(config_errors);
 	RUN(probe);
 	RUN(outcomes);
+	RUN(fdpass);
 	RUN(utf8);
 	RUN(changed);
 	RUN(user);

@@ -327,6 +327,7 @@ TEST(errors)
 		{ -ECONNRESET, false, "closed the connection before" },
 		{ -ECONNRESET, true, "closed the connection\n" },
 		{ -ECONNREFUSED, false, "example.org: Connection refused" },
+		{ -ENOTCONN, false, "example.org: Transport endpoint" },
 	};
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
@@ -337,6 +338,24 @@ TEST(errors)
 		s.c.v.done = cases[i].version_done;
 		explain(&s.c, cases[i].err);
 		has(cases[i].msg);
+		teardown(&s);
+	}
+
+	/* The same error, when it is and is not the ProxyCommand's. */
+	for (int i = 0; i < 4; i++) {
+		struct state s;
+
+		setup(&s, NULL);
+		s.cfg.proxy_use_fdpass = i != 1;
+		s.cfg.proxy_command = i == 2 ? NULL : strdup("cmd");
+		s.c.v.done = i == 3;
+		explain(&s.c, -ENOTCONN);
+
+		if (i)
+			has("example.org: Transport endpoint is not connected");
+		else
+			has("example.org: the ProxyCommand passed back no ");
+
 		teardown(&s);
 	}
 

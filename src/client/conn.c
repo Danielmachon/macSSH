@@ -282,7 +282,9 @@ static int start_transport(struct conn *c)
 	char port[CONFIG_PORT_SIZE];
 	int err;
 
-	if (cfg->proxy_command) {
+	if (cfg->proxy_command && cfg->proxy_use_fdpass) {
+		err = transport_fdpass_new(&c->t, cfg->proxy_command);
+	} else if (cfg->proxy_command) {
 		err = transport_command_new(&c->t, cfg->proxy_command);
 	} else {
 		snprintf(port, sizeof(port), "%u", cfg->port);

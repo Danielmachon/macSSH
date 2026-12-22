@@ -663,6 +663,21 @@ TEST(session)
 	CHECK_EQ(c.update_host_keys, 1);
 	config_free(&c);
 
+	/* ProxyUseFdpass: the first one counts, and no is the default. */
+	parse(&c, "ProxyUseFdpass yes\nProxyUseFdpass no\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.proxy_use_fdpass, 1);
+	CHECK_EQ(c.hash_known_hosts, 0);
+	config_free(&c);
+	parse(&c, "Host x\nProxyUseFdpass yes\nHost *\nHashKnownHosts yes\n",
+	      "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK_EQ(c.proxy_use_fdpass, 0);
+	CHECK_EQ(c.hash_known_hosts, 1);
+	config_free(&c);
+	parse(&c, "ProxyUseFdpass maybe\n", "h", -EINVAL,
+	      "ProxyUseFdpass takes yes or no");
+
 	/* UpdateHostKeys: yes for the user's known_hosts, as OpenSSH. */
 	config_init(&c);
 	parse(&c, "UserKnownHostsFile ~/.ssh/known_hosts\n", "h", 0, NULL);

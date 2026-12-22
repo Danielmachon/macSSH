@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -28,7 +29,7 @@
 #define NO_CLOSE	SIZE_MAX
 
 /* Where the tests' files go. */
-static char dir[TEST_DIR_MAX];
+static char dir[TEST_DIR_MAX], peer_path[4096];
 
 struct fixture;
 
@@ -1070,6 +1071,158 @@ TEST(command_transport)
 	unlink(path);
 }
 
+/* How many of the first 256 descriptors are open. */
+static int open_fds(void)
+{
+	int n = 0;
+
+	for (int fd = 0; fd < 256; fd++)
+		n += fcntl(fd, F_GETFD) >= 0;
+
+	return n;
+}
+
+/* The transport of a program that is to pass a connection. */
+static struct transport *fdpass(const char *script)
+{
+	struct transport *t;
+	char cmd[8192];
+
+	snprintf(cmd, sizeof(cmd), "%s -e '%s'", peer_path, script);
+	CHECK_EQ(transport_fdpass_new(&t, cmd), 0);
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
+
+	return t;
+}
+
+/*
+ * Whether the kernel passes one descriptor of two if there is room for
+ * one. qemu-user gives it twice the room that a program has.
+ */
+static bool keeps_to_room(void)
+{
+	struct iovec iov = { .iov_base = "", .iov_len = 1 };
+	const int two[] = { STDIN_FILENO, STDIN_FILENO };
+	int sv[2], before, got;
+	struct cmsghdr *cmsg;
+	char byte;
+	union {
+		struct cmsghdr first;
+		char room[CMSG_SPACE(sizeof(two))];
+	} control = { 0 };
+	struct msghdr msg = {
+		.msg_iov = &iov,
+		.msg_iovlen = 1,
+		.msg_control = &control,
+		.msg_controllen = sizeof(control.room),
+	};
+
+	cmsg = CMSG_FIRSTHDR(&msg);
+	cmsg->cmsg_level = SOL_SOCKET;
+	cmsg->cmsg_type = SCM_RIGHTS;
+	cmsg->cmsg_len = CMSG_LEN(sizeof(two));
+	memcpy(CMSG_DATA(cmsg), two, sizeof(two));
+	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+	CHECK_EQ(sendmsg(sv[0], &msg, 0), 1);
+	iov.iov_base = &byte;
+	msg.msg_controllen = CMSG_LEN(sizeof(int));
+	before = open_fds();
+	CHECK_EQ(recvmsg(sv[1], &msg, 0), 1);
+	got = open_fds() - before;
+
+	/* They have the lowest numbers that were free: after sv. */
+	for (int i = 0; i < got; i++)
+		close(sv[1] + 1 + i);
+
+	close(sv[0]);
+	close(sv[1]);
+
+	return got == 1;
+}
+
+TEST(fdpass_transport)
+{
+	int on = 0, err = 0, before = open_fds();
+	static const char *const none[] = {
+		"line no descriptor", "raw 00", "close",
+	};
+	struct transport *t;
+	struct pollfd pfd;
+	socklen_t len;
+	char buf[256];
+	uint64_t t0;
+
+	CHECK_EQ(transport_fdpass_new(&t, ""), -EINVAL);
+	CHECK(!t);
+
+	/* Nothing goes either way, or wakes us, before it is there. */
+	t = fdpass("sleep 200\npass\nexpect-version\nline hello");
+	CHECK_EQ(transport_read(t, buf, sizeof(buf)), -EAGAIN);
+	CHECK_EQ(transport_write(t, "x", 1), -EAGAIN);
+	t0 = now_ms();
+	CHECK_EQ(transport_wait(t, true, NULL, 0, 50), 0);
+	CHECK(now_ms() - t0 >= 50);
+	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
+
+	/* Then it is as any other, and the program is gone. */
+	CHECK_EQ(wait_open(t), 0);
+	CHECK_EQ(open_fds(), before + 1);
+	CHECK_EQ(transport_write(t, "SSH-2.0-x\r\n", 11), 11);
+	CHECK_EQ(read_line(t, buf, sizeof(buf)), 7);
+	CHECK(!strcmp(buf, "hello\r\n"));
+	CHECK_EQ(transport_pollfds(t, false, &pfd, 1), 1);
+	CHECK_EQ(pfd.events, POLLIN);
+	CHECK(fcntl(pfd.fd, F_GETFD) & FD_CLOEXEC);
+	CHECK_EQ(transport_pollfds(t, true, &pfd, 1), 1);
+	CHECK_EQ(pfd.events, POLLIN | POLLOUT);
+	t0 = now_ms();
+	transport_close(t);
+	CHECK(now_ms() - t0 < 450);
+
+	/* A TCP connection sends small packets at once. */
+	t = fdpass("pass tcp\nsleep 100");
+	CHECK_EQ(wait_open(t), 0);
+	CHECK_EQ(transport_pollfds(t, false, &pfd, 1), 1);
+	len = sizeof(on);
+	CHECK_EQ(getsockopt(pfd.fd, IPPROTO_TCP, TCP_NODELAY, &on, &len), 0);
+	CHECK(on);
+	transport_close(t);
+
+	/* One more than it should pass is closed. */
+	if (keeps_to_room()) {
+		CHECK_EQ(open_fds(), before);
+		t = fdpass("pass twice\nsleep 100");
+		CHECK_EQ(wait_open(t), 0);
+		CHECK_EQ(open_fds(), before + 1);
+		transport_close(t);
+		CHECK_EQ(open_fds(), before);
+	} else {
+		fputs("no room for one descriptor only: two are not tested\n",
+		      stderr);
+	}
+
+	/* A program that does not end is ended, and has left nothing. */
+	t = fdpass("pass stay\nsleep 100");
+	CHECK_EQ(wait_open(t), 0);
+	CHECK_EQ(waitpid(-1, NULL, WNOHANG), 0);
+	transport_close(t);
+	CHECK_EQ(waitpid(-1, NULL, WNOHANG), -1);
+	CHECK_EQ(errno, ECHILD);
+
+	/* Data without a descriptor, or the end. */
+	for (size_t i = 0; i < ARRAY_SIZE(none); i++) {
+		t = fdpass(none[i]);
+		while (!err && transport_state(t) == TRANSPORT_CONNECTING)
+			err = transport_wait(t, false, NULL, 0, 5000);
+
+		CHECK_EQ(err, -ENOTCONN);
+		CHECK_EQ(transport_state(t), TRANSPORT_FAILED);
+		transport_close(t);
+		err = 0;
+	}
+}
+
 TEST(suite)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(fixtures); i++) {
@@ -1086,8 +1239,15 @@ TEST(suite)
 	}
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+	char *slash = strrchr(argv[0], '/');
+
+	/* The peer is built next to this test. */
+	(void)argc;
+	snprintf(peer_path, sizeof(peer_path), "%.*smacssh-peer",
+		 slash ? (int)(slash - argv[0] + 1) : 0, argv[0]);
+
 	/* A write to a closed pipe must be an error, not a signal. */
 	signal(SIGPIPE, SIG_IGN);
 	test_tmpdir(dir, sizeof(dir), "test_transport");
@@ -1097,6 +1257,7 @@ int main(void)
 	RUN(tcp_transport);
 	RUN(tcp_fallback);
 	RUN(command_transport);
+	RUN(fdpass_transport);
 	RUN(suite);
 
 	return test_result();

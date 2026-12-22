@@ -73,7 +73,8 @@ macSSH 0.1 is the first release. Its supported features are below.
 ### Connections and configuration
 
 - TCP to each address of a host in turn, IPv4 and IPv6, with
-  ConnectTimeout; or a ProxyCommand.
+  ConnectTimeout; or a ProxyCommand, which may pass the connection
+  back (ProxyUseFdpass).
 - A configuration file in `ssh_config` syntax, with Host blocks; see
   Use for its keywords. Keywords that would choose algorithms, and
   StrictHostKeyChecking `no`, are refused.
@@ -142,11 +143,11 @@ says on stderr what protected it, in one line (`-q` hides it).
 
 The configuration is `~/.config/macssh/config` (or `-F file`), in
 `ssh_config` syntax, with Host blocks. It takes HostName, Port, User,
-ProxyCommand, ConnectTimeout, UserKnownHostsFile, GlobalKnownHostsFile,
-StrictHostKeyChecking (ask, yes, accept-new), HashKnownHosts,
-UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent, SendEnv,
-RequestTTY, ServerAliveInterval and ServerAliveCountMax. Keywords that
-choose algorithms are refused.
+ProxyCommand, ProxyUseFdpass, ConnectTimeout, UserKnownHostsFile,
+GlobalKnownHostsFile, StrictHostKeyChecking (ask, yes, accept-new),
+HashKnownHosts, UpdateHostKeys, LogLevel, IdentityFile, IdentityAgent,
+SendEnv, RequestTTY, ServerAliveInterval and ServerAliveCountMax.
+Keywords that choose algorithms are refused.
 
 The exit status is the remote command's; otherwise 1 when a server is
 refused before login, by what it offers or by its host key, and 255
