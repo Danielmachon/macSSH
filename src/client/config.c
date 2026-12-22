@@ -732,6 +732,12 @@ static int one_arg(struct config *c, const struct where *w, const char *name,
 	return fail(c, w, "%s needs an argument", name);
 }
 
+/* Whether a command is none: as OpenSSH, with no quotes and no # after. */
+static bool no_command(const struct line *l)
+{
+	return !strcasecmp(rest(l->raw), "none");
+}
+
 /*
  * A command: the rest of the line as it is, quotes and all, as OpenSSH
  * takes it; none alone stays "none" until config_finish().
@@ -741,16 +747,14 @@ static int take_command(struct config *c, const struct keyword *k,
 {
 	char **field = string_field(c, k);
 
-	if (!l->argc || !*rest(l->raw))
+	/* Not by the words: what a # begins is part of the command. */
+	if (!*rest(l->raw))
 		return fail(c, l->w, "%s needs a command", k->name);
 
 	if (!*l->active)
 		return 0;
 
-	if (l->argc == 1 && !strcasecmp(l->arg[0], "none"))
-		return set_string(field, "none");
-
-	return set_string(field, rest(l->raw));
+	return set_string(field, no_command(l) ? "none" : rest(l->raw));
 }
 
 /* A keyword of a type: its value, kept if it is the first. */
@@ -856,7 +860,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		return err;
 	case S_PROXY_COMMAND:
-		if (!argc || !*rest(l->raw))
+		if (!*rest(l->raw))
 			return fail(c, w, "ProxyCommand needs a command");
 
 		if (!*l->active || c->proxy_command_set)
@@ -864,7 +868,7 @@ static int special(struct config *c, const struct keyword *k,
 
 		c->proxy_command_set = true;
 
-		if (argc == 1 && !strcasecmp(arg[0], "none"))
+		if (no_command(l))
 			return 0;
 
 		return set_string(&c->proxy_command, rest(l->raw));

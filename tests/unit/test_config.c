@@ -421,7 +421,7 @@ TEST(proxy_command)
 	config_free(&c);
 
 	config_init(&c);
-	parse(&c, "ProxyCommand NONE # x\nProxyCommand nc\n", "h", 0, NULL);
+	parse(&c, "ProxyCommand = NONE\t\nProxyCommand nc\n", "h", 0, NULL);
 	CHECK(!c.proxy_command);
 	config_free(&c);
 
@@ -430,6 +430,11 @@ TEST(proxy_command)
 	parse(&c, "ProxyCommand = == a = b\n", "h", 0, NULL);
 	CHECK(!strcmp(c.proxy_command, "a = b"));
 	parse(&c, "ProxyCommand ==\n", "h", -EINVAL, "needs a command");
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "ProxyCommand = #42 x\n", "h", 0, NULL);
+	CHECK(!strcmp(c.proxy_command, "#42 x"));
 	config_free(&c);
 
 	config_init(&c);
@@ -856,6 +861,32 @@ TEST(off_values)
 	}
 }
 
+/* Only none as it is turns a command off: this is a command, for a shell. */
+TEST(command_none)
+{
+	static const char *const commands[] = {
+		"none # x", "\"none\"", "'none'", "none x", "#none",
+	};
+	struct config c;
+	char text[256];
+
+	for (size_t i = 0; i < ARRAY_SIZE(commands); i++) {
+		snprintf(text, sizeof(text), "ProxyCommand %s\n"
+			 "RemoteCommand=%s\n", commands[i], commands[i]);
+		config_init(&c);
+		parse(&c, text, "h", 0, NULL);
+		CHECK_EQ(finish(&c, "h"), 0);
+		CHECK(c.proxy_command && c.remote_command);
+
+		if (c.proxy_command && c.remote_command) {
+			CHECK(!strcmp(c.proxy_command, commands[i]));
+			CHECK(!strcmp(c.remote_command, commands[i]));
+		}
+
+		config_free(&c);
+	}
+}
+
 /* RemoteCommand: the rest of the line, expanded; none is none. */
 TEST(remote_command)
 {
@@ -884,6 +915,11 @@ TEST(remote_command)
 	parse(&c, "RemoteCommand none of it\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), 0);
 	CHECK(!strcmp(c.remote_command, "none of it"));
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "RemoteCommand #42\n", "h", 0, NULL);
+	CHECK(!strcmp(c.remote_command, "#42"));
 	config_free(&c);
 
 	config_init(&c);
@@ -1218,6 +1254,7 @@ int main(void)
 	RUN(ignore_unknown);
 	RUN(not_yet);
 	RUN(off_values);
+	RUN(command_none);
 	RUN(remote_command);
 
 	return test_result();
