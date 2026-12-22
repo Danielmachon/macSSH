@@ -267,10 +267,9 @@ void conn_explain(const struct conn *c, int err)
 			say_system(c, err);
 		break;
 	case -EMLINK:
-		log_err("%s: ProxyCommand not run: %s is \"%s\", not a "
-			"number below %d: does the configuration lead back to "
-			"itself?", c->name, SPAWN_DEPTH_ENV,
-			getenv(SPAWN_DEPTH_ENV), SPAWN_DEPTH_MAX);
+		log_err("%s: ProxyCommand not run: " SPAWN_TOO_DEEP, c->name,
+			SPAWN_DEPTH_ENV, getenv(SPAWN_DEPTH_ENV),
+			SPAWN_DEPTH_MAX);
 		break;
 	case -EPROTONOSUPPORT:
 		log_err("%s does not speak SSH 2.0", c->name);

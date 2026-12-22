@@ -6,7 +6,8 @@
  *
  * An Include of a name with MORE in it reads what follows the first
  * FILE_END of the input, which may hold another; one with SHUT is in a
- * directory that cannot be listed; no other finds a file.
+ * directory that cannot be listed; no other finds a file. A Match exec
+ * runs nothing.
  *
  * Nothing may crash or leak; a mistake must say where it is; what is
  * filled in must be complete and within its limits, and -G prints it
@@ -18,17 +19,24 @@
 #include <assert.h>
 #include <errno.h>
 #include <glob.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "client/config.h"
 #include "util/mem.h"
 
+int LLVMFuzzerInitialize(int *argc, char ***argv);
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+
+/* Where a shell has its command: after its name and -c. */
+#define COMMAND_ARG	2
 
 static const char *const hosts[] = {
 	"h", "example.org", "10.0.0.1", "a.b.c",
@@ -71,6 +79,46 @@ int glob(const char *pattern, int flags, int (*err)(const char *, int),
 
 void globfree(glob_t *files)
 {
+}
+
+/* How the command "ended" that posix_spawn() was last given. */
+static int ended;
+
+/*
+ * The same: the input is no command to run. Its length says what comes of
+ * it: it cannot be run, ends with status 0 or 1, or by a signal.
+ */
+int posix_spawn(pid_t *pid, const char *path,
+		const posix_spawn_file_actions_t *fa,
+		const posix_spawnattr_t *attr, char *const argv[],
+		char *const envp[])
+{
+	static const int ends[] = { 0, W_EXITCODE(1, 0), SIGKILL };
+	int err = ENOENT;
+	size_t n;
+
+	n = strlen(argv[COMMAND_ARG]) % (ARRAY_SIZE(ends) + 1);
+	if (n < ARRAY_SIZE(ends)) {
+		ended = ends[n];
+		*pid = getpid();
+		err = 0;
+	}
+
+	return err;
+}
+
+pid_t waitpid(pid_t pid, int *status, int options)
+{
+	*status = ended;
+
+	return pid;
+}
+
+/* Should ours not be the one called, there is no shell to run it. */
+int LLVMFuzzerInitialize(int *argc, char ***argv)
+{
+	/* Looked for, but never run. */
+	return setenv("SHELL", "/bin/sh", 1);
 }
 
 static void check_filled(const struct config *c)

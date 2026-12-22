@@ -4,6 +4,11 @@
 
 #include <sys/types.h>
 
+/* The shell for who has set none, and for a ProxyCommand. */
+#define DEFAULT_SHELL	"/bin/sh"
+/* For a program that gets nothing to read, or nobody to write to. */
+#define DEV_NULL	"/dev/null"
+
 /*
  * How many commands of the user's a process runs inside of, in its
  * environment, and how many may run inside each other. OpenSSH counts
@@ -12,6 +17,9 @@
  */
 #define SPAWN_DEPTH_ENV		"SSH_PROXY_DEPTH"
 #define SPAWN_DEPTH_MAX		32
+/* For a message: SPAWN_DEPTH_ENV, its value, and what it must be below. */
+#define SPAWN_TOO_DEEP		"%s is \"%s\", not a number below %d: does " \
+				"the configuration lead back to itself?"
 
 /*
  * Run @shell -c @command with @fd as its stdin and stdout and our

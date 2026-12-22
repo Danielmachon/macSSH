@@ -722,6 +722,64 @@ TEST(proxy_loop)
 }
 
 /*
+ * Two Match lines that run macssh with the same configuration, and so
+ * themselves. Each that fails is false for the one before, which goes on:
+ * they end all the same, and soon. Should they not, the script does so.
+ */
+TEST(exec_loop)
+{
+	char text[4 * PATH_SIZE + sizeof(macssh_path)];
+	char conf[PATH_SIZE], script[PATH_SIZE];
+	char runs[PATH_SIZE];
+	struct result r;
+	size_t n = 0;
+
+	snprintf(conf, sizeof(conf), "%s/loop.conf", dir);
+	snprintf(script, sizeof(script), "%s/loop.sh", dir);
+	snprintf(runs, sizeof(runs), "%s/loop.runs", dir);
+	snprintf(text, sizeof(text), "Match exec \"sh %s\"\nUser one\n"
+		 "Match exec \"sh %s\"\nUser two\n", script, script);
+	put_file(conf, text);
+	snprintf(text, sizeof(text), "echo >>%s\n"
+		 "[ $(wc -l <%s) -gt 100 ] || exec %s -F %s -G testhost\n",
+		 runs, runs, macssh_path, conf);
+	put_file(script, text);
+	put_file(runs, "");
+	MACSSH(&r, "-F", conf, "-G", "testhost");
+	CHECK_EQ(r.status, 0);
+	has(r.err, "loop.conf:1: Match exec: not run: SSH_PROXY_DEPTH is "
+	    "\"32\", not a number below 25: does the configuration lead "
+	    "back to itself?\n");
+	read_file(runs, text, sizeof(text));
+
+	while (text[n] == '\n')
+		n++;
+
+	/* 2 and 4 and 8 and 16. */
+	CHECK_EQ(n, 30);
+}
+
+/* One that does not is run behind many a ProxyCommand as well. */
+TEST(exec_depth)
+{
+	char conf[PATH_SIZE];
+	struct result r;
+
+	snprintf(conf, sizeof(conf), "%s/depth.conf", dir);
+	put_file(conf, "Match exec \"test $SSH_PROXY_DEPTH = 32\"\nUser ran\n");
+	extra_env = "SSH_PROXY_DEPTH=24";
+	MACSSH(&r, "-F", conf, "-G", "testhost");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nuser ran\n");
+	extra_env = "SSH_PROXY_DEPTH=25";
+	MACSSH(&r, "-F", conf, "-G", "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "depth.conf:1: Match exec: not run: SSH_PROXY_DEPTH is "
+	    "\"25\", not a number below 25: ");
+	extra_env = NULL;
+}
+
+/*
  * The server's words as text in a UTF-8 locale, but for what could
  * reorder or end the line; in any other, escaped.
  */
@@ -938,6 +996,8 @@ int main(int argc, char **argv)
 	RUN(probe);
 	RUN(outcomes);
 	RUN(proxy_loop);
+	RUN(exec_loop);
+	RUN(exec_depth);
 	RUN(utf8);
 	RUN(changed);
 	RUN(user);

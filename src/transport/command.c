@@ -24,7 +24,6 @@
 #define MS_PER_SEC		1000
 #define NS_PER_MS		1000000
 
-#define SHELL			"/bin/sh"
 /* What a ProxyCommand counts of SPAWN_DEPTH_MAX. */
 #define PROXY_LEVELS		1
 
@@ -53,7 +52,7 @@ static int cmd_connect(struct transport *t)
 	 * OpenSSH's ProxyCommand, and the signals on close reach it. Its
 	 * messages reach the user, on our stderr.
 	 */
-	err = spawn_shell(SHELL, ct->command, sv[1], PROXY_LEVELS,
+	err = spawn_shell(DEFAULT_SHELL, ct->command, sv[1], PROXY_LEVELS,
 			  &ct->pid);
 	close(sv[1]);
 

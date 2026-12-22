@@ -184,7 +184,9 @@ whose keywords macssh would mostly have to refuse.
 The syntax is that of
 .BR ssh_config (5):
 .B Host
-blocks with patterns and
+and
+.B Match
+blocks, with patterns and
 .BR ! ,
 one keyword and its values a line, the first value counting.
 An unknown keyword is an error, with its file and line, unless
@@ -215,11 +217,80 @@ file, where OpenSSH takes it from
 .IR ~/.ssh .
 In a
 .B Host
-block the files only count for its hosts, but they are read for others
-too, so that a mistake in them is found, and a wrong owner or mode; a
+or
+.B Match
+block the files only count where it applies, but they are read for other
+hosts too, so that a mistake in them is found, and a wrong owner or mode.
+A
 .B Host
+or
+.B Match
 line in a file ends with that file.
 Included files may include others, 16 deep at most.
+.TP
+.BI Match " criterion ..."
+The lines that follow apply if all of the criteria hold, for what the
+lines before have set.
+A criterion is a name and its value, also as
+.IR name = value ;
+.B !
+before the name turns it round.
+.RS
+.PP
+.PD 0
+.TP
+.B all
+Always; it stands alone.
+.TP
+.BI command " patterns"
+The command given to macssh; an empty value for none.
+.TP
+.BI exec " command"
+The command, run by the user's shell, ends with status 0.
+Its stdin is empty, its stdout is not shown, and its stderr is macssh's.
+It is not run if a criterion before it does not hold, so
+.B Match host h exec
+.I command
+runs it for h alone.
+It may run macssh, but counts as 8 of the 32 commands that may run inside
+each other: see
+.BR ProxyCommand .
+More are an error.
+Takes tokens, which are not quoted for the shell;
+.B %k
+is the host's name after
+.BR HostName .
+.TP
+.BI host " patterns"
+The host's name, after
+.BR HostName .
+.TP
+.BI localnetwork " networks"
+This machine has an address in one of the networks, given as
+.IR address / length ,
+on an interface that is up.
+.TP
+.BI localuser " patterns"
+The local user.
+.TP
+.BI originalhost " patterns"
+The host as given on the command line.
+.TP
+.BI sessiontype " patterns"
+.B exec
+if a command was given, else
+.BR shell .
+.TP
+.BI user " patterns"
+The user on the server.
+.TP
+.BI version " patterns"
+The version of macssh, as in macSSH_0.1.
+.PD
+.PP
+Patterns and networks are separated by commas.
+The rest of OpenSSH's criteria are not taken yet.
+.RE
 .TP
 .BI HostName " name"
 The real host name;
@@ -335,14 +406,13 @@ Unknown keywords that match one of the patterns, such as OpenSSH's
 that macssh lacks, are passed over, in the lines after this one.
 A keyword macssh has is never passed over, so the algorithm keywords
 are refused whatever it says, and so are
-.BR Match ,
 .BR ProxyJump ,
 .BR CanonicalizeHostname ,
 .B CanonicalDomains
 and
 .BR RevokedHostKeys ,
-which macssh does not have yet: passing over them would change which
-lines apply, where macssh connects or which host keys it refuses.
+which macssh does not have yet: passing over them would change where
+macssh connects or which host keys it refuses.
 Other OpenSSH keywords that macssh does not have yet are passed over.
 .TP
 .BI IdentityAgent " socket"
@@ -502,7 +572,7 @@ shell treats apart, like one on the command line.
 .PP
 All of these but
 .B HostName
-and the two commands also take
+and the commands also take
 .BR ${ \fIVARIABLE\fP } ,
 the value of a variable of the environment.
 It is an error if the variable is not set, but not for an

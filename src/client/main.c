@@ -28,13 +28,12 @@
 #include "crypto/crypto.h"
 #include "util/log.h"
 #include "util/mem.h"
+#include "util/spawn.h"
 
 /* As OpenSSH, 255 for macssh's own failures; 1 is a refusal. */
 #define EXIT_REACHED	0
 #define EXIT_REFUSED	1
 #define EXIT_ERROR	255
-/* What a closed stdin, stdout or stderr is opened on. */
-#define DEV_NULL	"/dev/null"
 /*
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
@@ -506,6 +505,7 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 {
 	int err;
 
+	cfg->command = a->line;
 	err = config_target(cfg, a->host, a->user, home, login);
 	if (err) {
 		say_config_error(cfg, err, NULL);

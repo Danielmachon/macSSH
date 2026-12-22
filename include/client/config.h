@@ -4,9 +4,9 @@
 
 /*
  * The client's configuration: lines of "Keyword value" or
- * "Keyword=value" as in OpenSSH's ssh_config(5), grouped under Host
- * lines whose patterns name the hosts they apply to. -o options take
- * the same form and come first. The first value given for a keyword is
+ * "Keyword=value" as in OpenSSH's ssh_config(5), grouped under Host and
+ * Match lines, which say when they apply. -o options take the same form
+ * and come first. The first value given for a keyword is
  * the one used. Keywords are a subset of OpenSSH's. Those that would
  * choose algorithms, or turn host key checks off, are refused: macSSH
  * has no such choice.
@@ -89,6 +89,8 @@ struct config {
 	/* As config_target() was given them. */
 	const char *host, *home, *login;
 	bool user_given;
+	/* The command line's command, for Match; NULL for none. Not copied. */
+	const char *command;
 	char *host_name;
 	unsigned int port;		/* 0 until set */
 	char *user;
@@ -144,7 +146,7 @@ const char *config_keyword(size_t i);
 int config_target(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login);
 
-/* One option, as given to -o. Host lines are not taken here. */
+/* One option, as given to -o. Host and Match are not taken here. */
 int config_option(struct config *c, const char *opt);
 
 /*

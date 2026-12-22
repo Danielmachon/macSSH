@@ -18,6 +18,7 @@
 
 #include "client/config.h"
 #include "client/expand.h"
+#include "client/match_line.h"
 #include "core/kex.h"
 #include "util/log.h"
 #include "util/match.h"
@@ -61,6 +62,7 @@ enum special {
 	S_IDENTITY_AGENT,
 	S_IDENTITY_FILE,
 	S_INCLUDE,
+	S_MATCH,
 	S_PORT,
 	S_PROXY_COMMAND,
 	S_REFUSE_CONNECTION,
@@ -232,7 +234,7 @@ static const struct keyword keywords[] = {
 	FIXED("KexAlgorithms", KEX_METHOD),
 	CHOICE("LogLevel", log_level, log_levels, CONFIG_LOG_INFO),
 	FIXED("MACs", NULL),
-	LATER("Match"),
+	SPECIAL("Match", S_MATCH),
 	CHOICE("PermitLocalCommand", permit_local_command, only_no, 0),
 	SPECIAL("Port", S_PORT),
 	SPECIAL("ProxyCommand", S_PROXY_COMMAND),
@@ -327,7 +329,7 @@ struct where {
 struct line {
 	const struct where *w;
 	const char *raw;	/* the line as it was, for commands */
-	bool *active;		/* whether the line applies; Host sets it */
+	bool *active;		/* the line applies; Host, Match set it */
 	char **arg;
 	int argc;
 };
@@ -1008,6 +1010,7 @@ static int special(struct config *c, const struct keyword *k,
 	int argc = l->argc, err = 0, v;
 	const struct where *w = l->w;
 	char **arg = l->arg;
+	bool holds;
 
 	switch (k->kind) {
 	case S_GLOBAL_KNOWN_HOSTS:
@@ -1049,6 +1052,14 @@ static int special(struct config *c, const struct keyword *k,
 		return err;
 	case S_INCLUDE:
 		return include(c, l);
+	case S_MATCH:
+		if (!w->file)
+			return fail(c, w, "Match is not an option");
+
+		err = match_line(c, arg, argc, w->dead, &holds);
+		*l->active = !w->dead && !err && holds;
+
+		return err == -EINVAL ? fail_there(c, w) : err;
 	case S_PORT:
 		err = one_arg(c, l, k->name);
 		if (!err)
@@ -1111,7 +1122,7 @@ static void say_ignored(const struct where *w, const char *keyword)
 
 /*
  * One line, which may be changed. *@active says whether the lines apply
- * to the host, and a Host line changes it.
+ * to the host, and a Host or Match line changes it.
  */
 static int take_line(struct config *c, const struct where *w, char *s,
 		     bool *active)
@@ -1685,6 +1696,7 @@ static void dump_special(FILE *f, const char *name, const struct config *c,
 		break;
 	case S_HOST:
 	case S_INCLUDE:
+	case S_MATCH:
 	case S_NONE:
 	case S_REFUSE_CONNECTION:
 		break;

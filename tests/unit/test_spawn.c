@@ -10,7 +10,6 @@
 #include "util/mem.h"
 #include "util/spawn.h"
 
-#define SHELL	"/bin/sh"
 /* What the commands here count of SPAWN_DEPTH_MAX. */
 #define LEVELS	1
 /* How a program ends that could not be run. */
@@ -33,7 +32,7 @@ static int run(const char *cmd, int ignored, char *out, size_t size)
 
 	CHECK_EQ(sigaction(ignored, &ignore, &before), 0);
 	CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds), 0);
-	CHECK_EQ(spawn_shell(SHELL, cmd, fds[ITS], LEVELS, &pid), 0);
+	CHECK_EQ(spawn_shell(DEFAULT_SHELL, cmd, fds[ITS], LEVELS, &pid), 0);
 	close(fds[ITS]);
 	f = fdopen(fds[OURS], "r");
 	CHECK(f);
@@ -50,6 +49,25 @@ static int run(const char *cmd, int ignored, char *out, size_t size)
 	CHECK_EQ(sigaction(ignored, &before, NULL), 0);
 
 	return status;
+}
+
+/* Its errors go where ours do, not to its output. */
+TEST(output)
+{
+	int saved = dup(STDERR_FILENO);
+	char out[64], err[64] = "";
+	FILE *tmp = tmpfile();
+
+	CHECK(tmp && saved >= 0);
+	CHECK(dup2(fileno(tmp), STDERR_FILENO) >= 0);
+	run("echo err >&2; echo out", SIGUSR1, out, sizeof(out));
+	CHECK(dup2(saved, STDERR_FILENO) >= 0);
+	close(saved);
+	rewind(tmp);
+	CHECK(fgets(err, sizeof(err), tmp));
+	fclose(tmp);
+	CHECK(!strcmp(out, "out\n"));
+	CHECK(!strcmp(err, "err\n"));
 }
 
 /* How a program ended is known, whoever started us. */
@@ -108,6 +126,7 @@ TEST(no_shell)
 
 int main(void)
 {
+	RUN(output);
 	RUN(status);
 	RUN(signals);
 	RUN(no_shell);
