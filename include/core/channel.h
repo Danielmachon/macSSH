@@ -168,12 +168,29 @@ int channel_open(struct channels *t, const char *kind, const void *extra,
 int channel_open_session(struct channels *t, struct channel **ch);
 
 /*
+ * The client's end of a direct channel when it is no address, as for
+ * -W: what OpenSSH sends (channels.c, port_open_helper), as some servers
+ * check the form.
+ */
+#define CHANNEL_NO_ORIGIN	"127.0.0.1"
+#define CHANNEL_NO_ORIGIN_PORT	65535
+
+/*
  * Section 7.2: a TCP connection from the server to @host and @port,
  * for the client's end at @orig and @orig_port.
  */
 int channel_open_direct_tcpip(struct channels *t, const char *host,
 			      uint32_t port, const char *orig,
 			      uint32_t orig_port, struct channel **ch);
+
+/*
+ * The same to the Unix socket @path at the server, section 2.4 of
+ * OpenSSH's PROTOCOL. It has two reserved fields where the other has the
+ * client's end, and OpenSSH's client gives that in them.
+ */
+int channel_open_direct_unix(struct channels *t, const char *path,
+			     const char *orig, uint32_t orig_port,
+			     struct channel **ch);
 
 /*
  * Answer the server's open of @ch, in CHANNEL_ASKED: take it, with our

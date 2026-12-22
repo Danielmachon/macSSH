@@ -673,6 +673,27 @@ TEST(malformed)
 	}
 }
 
+/* To a Unix socket at the server: its path, and two reserved fields. */
+TEST(open_unix)
+{
+	struct channel *ch;
+	struct side s;
+	struct buf b;
+	struct rd r;
+	uint32_t v;
+
+	setup(&s);
+	CHECK_EQ(channel_open_direct_unix(&s.t, "/run/x", CHANNEL_NO_ORIGIN,
+					  CHANNEL_NO_ORIGIN_PORT, &ch), 0);
+	r = check_open(&s, &b, "direct-streamlocal@openssh.com", 0);
+	CHECK(string_is(&r, "/run/x"));
+	CHECK(string_is(&r, "127.0.0.1"));
+	CHECK(!rd_u32(&r, &v) && v == 65535);
+	CHECK_EQ(rd_end(&r), 0);
+	buf_free(&b);
+	teardown(&s);
+}
+
 /* Several channels at once, each with its own numbers and window. */
 TEST(table)
 {
@@ -1420,6 +1441,7 @@ int main(void)
 {
 	RUN(rekey);
 	RUN(server_opens);
+	RUN(open_unix);
 	RUN(table);
 	RUN(reuse);
 	RUN(full);
