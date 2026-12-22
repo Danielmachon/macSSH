@@ -178,6 +178,8 @@ TEST(errors)
 		const char *text, *msg;
 	} cases[] = {
 		{ "Bogus 1\n", "cfg:1: unknown keyword Bogus" },
+		{ "Port:22\n", "cfg:1: a keyword must come first, and a" },
+		{ "-Port 22\n", "cfg:1: a keyword must come first, and a" },
 		{ "\n# x\nPort 22\nBogus\n", "cfg:4: unknown keyword" },
 		{ "Host\n", "cfg:1: Host needs a pattern" },
 		{ "User\n", "User needs an argument" },
@@ -411,6 +413,10 @@ TEST(proxy_jump)
 		{ "ProxyJump a:0,b\n", "ProxyJump: a:0,b: not a port" },
 		{ "ProxyJump a/b\n", "a path where only a host belongs" },
 		{ "ProxyJump -x@b\n", "not a user name" },
+		{ "ProxyJump SSH://u@b\n", "or ssh://; a proxy goes in" },
+		{ "ProxyJump sh://u@b\n", "a proxy goes in ProxyURL" },
+		{ "ProxyJump xssh://u@b\n", "a proxy goes in ProxyURL" },
+		{ "ProxyJump ssh://a,s://b\n", "a proxy goes in ProxyURL" },
 		/* As OpenSSH, wrong for another host is wrong. */
 		{ "Host other\nProxyJump a:0\n", "cfg:2: ProxyJump" },
 		{ "ProxyJump none\nProxyJump a:0\n", "cfg:2: ProxyJump" },
@@ -433,6 +439,12 @@ TEST(proxy_jump)
 	parse(&c, "ProxyJump %n-%p-%%x\n", "Alias", 0, NULL);
 	CHECK_EQ(finish(&c, "Alias"), 0);
 	JUMPS(&c, "Alias", "@Alias-22-%x:0", NULL);
+	config_free(&c);
+
+	config_init(&c);
+	parse(&c, "ProxyJump ssh://u@a:2,b,ssh://c\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	JUMPS(&c, "h", "@c:0", "@b:0", "u@a:2", NULL);
 	config_free(&c);
 
 	/* A value cannot name a host: it is a user's, or a host's, name. */
@@ -490,6 +502,63 @@ TEST(proxy_jump)
 		config_init(&c);
 		parse(&c, bad[i].text, "h", -EINVAL, bad[i].msg);
 		CHECK(!c.proxy_jump);
+		config_free(&c);
+	}
+}
+
+/* The same text, or none for both. */
+static bool same(const char *a, const char *b)
+{
+	return a && b ? !strcmp(a, b) : a == b;
+}
+
+TEST(proxy_url)
+{
+	static const char *const bad[] = {
+		"ProxyURL ftp://u:secret@p\n",
+		"ProxyURL u:secret@p\n",
+		"ProxyURL http://u:secret@p/x\n",
+		"ProxyURL http://u:secret%zz@p\n",
+		"ProxyURL http://u:secret @p\n",
+		"ProxyURL\n",
+		"ProxyURL:http://u:secret@p\n",
+		"ProxyURLs=http://u:secret@p\n",
+		/* Wrong for another host is wrong, as for ProxyJump. */
+		"Host other\nProxyURL http://u:secret@\n",
+		"ProxyURL none\nProxyURL socks4://u:secret@p\n",
+	};
+	static const struct {
+		const char *text, *url, *command;
+	} cases[] = {
+		{ "ProxyURL http://u:p%40@q:3128/\nProxyURL socks4://r\n"
+		  "ProxyCommand nc\nProxyJump j\n", "http://u:p%40@q:3128/",
+		  NULL },
+		{ "ProxyCommand nc\nProxyURL http://q\n", NULL, "nc" },
+		{ "ProxyURL None\nProxyURL http://q\nProxyCommand nc\n",
+		  NULL, NULL },
+		{ "ProxyJump none\nProxyURL http://q\nProxyCommand nc\n",
+		  "http://q", NULL },
+		{ "Host x\nProxyURL http://q\nHost h\nProxyCommand nc\n",
+		  NULL, "nc" },
+	};
+	struct config c;
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		config_init(&c);
+		parse(&c, cases[i].text, "h", 0, NULL);
+		CHECK_EQ(finish(&c, "h"), 0);
+		CHECK(same(c.proxy_url, cases[i].url));
+		CHECK(same(c.proxy_command, cases[i].command));
+		CHECK(!c.proxy_jump);
+		config_free(&c);
+	}
+
+	/* What is wrong is said without the password. */
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		config_init(&c);
+		parse(&c, bad[i], "h", -EINVAL, "cfg:");
+		CHECK(!strstr(c.err, "secret"));
+		CHECK(!c.proxy_url);
 		config_free(&c);
 	}
 }
@@ -882,6 +951,7 @@ int main(void)
 	RUN(backslash_tab);
 	RUN(host_case);
 	RUN(names);
+	RUN(proxy_url);
 	RUN(proxy_command);
 	RUN(proxy_jump);
 	RUN(host_name);

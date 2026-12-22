@@ -329,6 +329,31 @@ TEST(jump)
 }
 
 /* Ways that lead nowhere are refused before anything is connected. */
+/* A proxy's password is not shown, however wrong the option is. */
+TEST(proxy_url)
+{
+	static const char *const bad[] = {
+		"ProxyURL ftp://u:secret@p", "proxyurl=u:secret@p",
+		" ProxyURL = http://u:secret@p/x", "ProxyURL a u:secret@p",
+		"ProxyJump http://u:secret@p", "ProxyJump http://u:secret@p:8/",
+		"ProxyJump j,socks5://u:secret@p",
+		"ProxyURI=socks5://u:secret@p", "ProxyURL:http://u:secret@p",
+		"\tProxy-URL http://u:secret@p", "Proxy\"URI http://u:secret@p",
+	};
+	struct result r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		MACSSH(&r, "-F", "none", "-o", bad[i], "h");
+		CHECK_EQ(r.status, 255);
+		has(r.err, "roxy");
+		CHECK(!strstr(r.err, "secret"));
+	}
+
+	MACSSH(&r, "-F", "none", "-o", "ProxyURL http://q", "-J", "j", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "-J after another way to the host");
+}
+
 TEST(jump_plans)
 {
 	static const struct {
@@ -359,10 +384,10 @@ TEST(config_errors)
 
 	MACSSH(&r, "-F", "none", "-o", "Ciphers aes128-ctr", "h");
 	CHECK_EQ(r.status, 255);
-	has(r.err, "-o Ciphers aes128-ctr: ");
+	has(r.err, "-o Ciphers: ");
 	MACSSH(&r, "-F", "none", "-o", "NoSuchKeyword x", "h");
 	CHECK_EQ(r.status, 255);
-	has(r.err, "-o NoSuchKeyword x: ");
+	has(r.err, "-o NoSuchKeyword: unknown keyword NoSuchKeyword");
 
 	/* -F must exist; none and the default need not. */
 	snprintf(path, sizeof(path), "%s/missing", dir);
@@ -734,6 +759,7 @@ int main(int argc, char **argv)
 	RUN(stdio_forward);
 	RUN(jump);
 	RUN(jump_plans);
+	RUN(proxy_url);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(utf8);

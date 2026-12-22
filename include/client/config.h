@@ -77,9 +77,10 @@ struct config {
 	bool user_from_option;		/* -o, not a file: it is checked */
 	char *proxy_command;		/* NULL for "none" or until set */
 	char *proxy_jump;		/* the same; for config_jump() */
-	/* One of the two is given: only the first of them counts. */
+	char *proxy_url;		/* the same; for proxyurl_parse() */
+	/* One of the three is given: only the first of them counts. */
 	bool proxy_set;
-	/* "ProxyJump none" is: only a ProxyCommand can count after it. */
+	/* "ProxyJump none" is: only the other two can count after it. */
 	bool jump_none;
 	int connect_timeout;		/* seconds, 0 for none; -1 until set */
 	struct config_files user_known_hosts, global_known_hosts;
@@ -161,6 +162,12 @@ int config_load(struct config *c, const struct config_source *src,
  */
 int config_jump(struct config *c, const char *host, size_t n,
 		struct hostspec *h);
+
+/*
+ * How much of a line or an option, from its keyword on, a message may
+ * repeat: only that word, as the rest may have a password in it.
+ */
+int config_keyword_len(const char *s);
 
 /* What is wrong after @err, which a function above returned for @c. */
 const char *config_strerror(const struct config *c, int err);

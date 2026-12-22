@@ -10,6 +10,7 @@
 #include "client/conn.h"
 #include "client/hostkey.h"
 #include "client/prompt.h"
+#include "client/proxyurl.h"
 #include "core/ssh.h"
 #include "util/log.h"
 #include "util/mem.h"
@@ -320,6 +321,32 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 	return err;
 }
 
+/* A transport to the host through the proxy its ProxyURL names. */
+static int proxy_transport(struct conn *c)
+{
+	const struct config *cfg = c->cfg;
+	char port[CONFIG_PORT_SIZE];
+	struct transport *via;
+	struct proxyurl u;
+	const char *why;
+	int err;
+
+	err = proxyurl_parse(&u, cfg->proxy_url, &why);
+	if (!err) {
+		snprintf(port, sizeof(port), "%u", u.port);
+		err = transport_tcp_new(&via, u.host, port,
+					cfg->connect_timeout * MS_PER_SEC);
+	}
+
+	if (!err)
+		err = transport_proxy_new(&c->t, via, &u.proxy, cfg->host_name,
+					  cfg->port);
+
+	proxyurl_free(&u);
+
+	return err;
+}
+
 static int start_transport(struct conn *c)
 {
 	const struct config *cfg = c->cfg;
@@ -330,6 +357,8 @@ static int start_transport(struct conn *c)
 		err = 0;
 	} else if (cfg->proxy_command) {
 		err = transport_command_new(&c->t, cfg->proxy_command);
+	} else if (cfg->proxy_url) {
+		err = proxy_transport(c);
 	} else {
 		snprintf(port, sizeof(port), "%u", cfg->port);
 		err = transport_tcp_new(&c->t, cfg->host_name, port,

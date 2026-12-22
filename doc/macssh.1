@@ -226,8 +226,10 @@ are the host name, the name given, the port, the user and a percent
 sign.
 .B none
 for TCP.
-Of this and
-.BR ProxyJump ,
+Of this,
+.B ProxyJump
+and
+.BR ProxyURL ,
 the first one counts.
 .TP
 .BI ProxyJump " jump" , ...
@@ -238,9 +240,7 @@ Each is written as for
 with the same % names in it as for
 .BR ProxyCommand ;
 .B none
-for no jump hosts, after which a
-.B ProxyCommand
-still counts.
+for no jump hosts, after which one of the other two still counts.
 .IP
 Every one of these connections is checked and protected as any other,
 under its own host's name, and reported in a line of its own.
@@ -251,11 +251,42 @@ command line, and not by
 .B \-o
 options, which are for the destination.
 Only the first may have a
-.B ProxyJump
-or
+.BR ProxyJump ,
 .B ProxyCommand
+or
+.B ProxyURL
 of its own.
 There may be 16 of them in all.
+.TP
+.BI ProxyURL " kind" ://\fR[\fIuser\fR[ : \fIpassword\fR] @ ]\fIproxy\fR[ : \fIport\fR]
+Reach the host through a proxy.
+.I kind
+is
+.B socks4
+or
+.B socks5
+(port 1080 if none is given), or
+.B http
+(port 80) for one that takes HTTP's CONNECT.
+The proxy looks up the host's name, not this machine.
+.B none
+for TCP.
+.IP
+Characters of the user's name or the password that mean something in a
+URL are written as
+.B %
+and two hexadecimal digits, such as
+.B %40
+for an @.
+SOCKS 4 has no passwords.
+For SOCKS 5 macssh does not have GSSAPI, so a proxy that takes only
+Kerberos cannot be used.
+The proxy gets the password unprotected, as does anyone between; others
+on this machine can see it if it is given with
+.B \-o
+and not in a file that only you can read.
+The proxy sees only the encrypted bytes of the connection, whose host
+key is checked as for any other.
 .TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange; 0, the

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -13,6 +14,7 @@
 
 #include "client/config.h"
 #include "client/hostspec.h"
+#include "client/proxyurl.h"
 #include "util/log.h"
 #include "util/match.h"
 #include "util/mem.h"
@@ -25,6 +27,10 @@
 #define EXPAND_GROWTH	2
 /* Who besides us may write to the file. */
 #define WRITABLE_BY_OTHERS	0022
+/* What ends a host in ProxyJump, and what makes it a URL. */
+#define JUMP_ENDS	","
+#define URL_MARK	"://"
+#define SSH_URL		"ssh" URL_MARK
 
 enum kind {
 	K_HOST,
@@ -33,6 +39,7 @@ enum kind {
 	K_USER,
 	K_PROXY_COMMAND,
 	K_PROXY_JUMP,
+	K_PROXY_URL,
 	K_CONNECT_TIMEOUT,
 	K_USER_KNOWN_HOSTS,
 	K_GLOBAL_KNOWN_HOSTS,
@@ -59,6 +66,7 @@ static const struct {
 	{ "User", K_USER },
 	{ "ProxyCommand", K_PROXY_COMMAND },
 	{ "ProxyJump", K_PROXY_JUMP },
+	{ "ProxyURL", K_PROXY_URL },
 	{ "ConnectTimeout", K_CONNECT_TIMEOUT },
 	{ "UserKnownHostsFile", K_USER_KNOWN_HOSTS },
 	{ "GlobalKnownHostsFile", K_GLOBAL_KNOWN_HOSTS },
@@ -194,6 +202,12 @@ void config_free(struct config *c)
 	free(c->user);
 	free(c->proxy_command);
 	free(c->proxy_jump);
+
+	/* It may have a password in it. */
+	if (c->proxy_url)
+		mem_wipe(c->proxy_url, strlen(c->proxy_url));
+
+	free(c->proxy_url);
 	free_files(&c->user_known_hosts);
 	free_files(&c->global_known_hosts);
 	free_list(&c->identities);
@@ -489,6 +503,27 @@ static int one_arg(struct config *c, const struct where *w, const char *name,
 	return fail(c, w, "%s needs an argument", name);
 }
 
+/* Whether one of the hosts in @list is a URL other than ssh://. */
+static bool other_url(const char *list)
+{
+	const char *s = list, *mark;
+	size_t len;
+
+	do {
+		if (!strncmp(s, SSH_URL, strlen(SSH_URL)))
+			s += strlen(SSH_URL);
+
+		len = strcspn(s, JUMP_ENDS);
+		mark = strstr(s, URL_MARK);
+		if (mark && mark < s + len)
+			return true;
+
+		s += len;
+	} while (*s++);
+
+	return false;
+}
+
 /* The hosts are checked even where the line does not apply. */
 static int proxy_jump(struct config *c, const struct where *w, const char *name,
 		      char **argv, int argc, bool active)
@@ -501,6 +536,11 @@ static int proxy_jump(struct config *c, const struct where *w, const char *name,
 	err = one_arg(c, w, name, argc);
 	if (err)
 		return err;
+
+	/* It may have a password in it, so it is not repeated. */
+	if (other_url(argv[0]))
+		return fail(c, w, "%s: a jump host is [user@]host[:port] or "
+			    "ssh://; a proxy goes in ProxyURL", name);
 
 	none = !strcasecmp(argv[0], "none");
 
@@ -532,6 +572,37 @@ static int proxy_jump(struct config *c, const struct where *w, const char *name,
 	return 0;
 }
 
+/* The URL is not repeated in a message: it may have a password in it. */
+static int proxy_url(struct config *c, const struct where *w, const char *name,
+		     char **argv, int argc, bool active)
+{
+	const char *why = "";
+	struct proxyurl u;
+	bool none;
+	int err;
+
+	err = one_arg(c, w, name, argc);
+	if (err)
+		return err;
+
+	none = !strcasecmp(argv[0], "none");
+
+	if (!none) {
+		err = proxyurl_parse(&u, argv[0], &why);
+		proxyurl_free(&u);
+	}
+
+	if (err == -EINVAL)
+		return fail(c, w, "%s: %s", name, why);
+
+	if (err || !active || c->proxy_set)
+		return err;
+
+	c->proxy_set = true;
+
+	return none ? 0 : set_string(&c->proxy_url, argv[0]);
+}
+
 /*
  * One line, which may be changed. *@active says whether the lines apply
  * to the host, and a Host line changes it; @host is NULL for -o.
@@ -540,7 +611,7 @@ static int line(struct config *c, const struct where *w, char *s,
 		const char *host, bool *active)
 {
 	char *argv[CONFIG_ARGS_MAX + 1], **arg, *kw, *raw = strdup(s);
-	int argc, k, err;
+	int argc, k, len, err;
 	long v = 0;
 
 	if (!raw)
@@ -556,6 +627,14 @@ static int line(struct config *c, const struct where *w, char *s,
 	err = split(c, w, s, argv, &argc);
 	if (err || !argc)
 		goto out;
+
+	/* What follows it may be a value, which is not repeated. */
+	len = config_keyword_len(argv[0]);
+	if (argv[0][len]) {
+		err = fail(c, w, "a keyword must come first, and a blank or = "
+			   "after it");
+		goto out;
+	}
 
 	k = find_keyword(argv[0]);
 	if (k < 0) {
@@ -620,6 +699,9 @@ static int line(struct config *c, const struct where *w, char *s,
 		break;
 	case K_PROXY_JUMP:
 		err = proxy_jump(c, w, kw, arg, argc, *active);
+		break;
+	case K_PROXY_URL:
+		err = proxy_url(c, w, kw, arg, argc, *active);
 		break;
 	case K_CONNECT_TIMEOUT:
 		err = one_arg(c, w, kw, argc);
@@ -1161,6 +1243,16 @@ int config_load(struct config *c, const struct config_source *src,
 		return err;
 
 	return config_finish(c, host, user, src->home, src->login);
+}
+
+int config_keyword_len(const char *s)
+{
+	int n = 0;
+
+	while (isalnum((unsigned char)s[n]))
+		n++;
+
+	return n;
 }
 
 const char *config_strerror(const struct config *c, int err)

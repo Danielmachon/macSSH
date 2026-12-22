@@ -45,4 +45,10 @@ long hostspec_port(const char *s);
  */
 bool hostspec_safe(const char *s, const char *also);
 
+/*
+ * Undo a URI's escapes in @s, in place: false for a bad one or a NUL.
+ * A + is one, as in RFC 3986; OpenSSH takes it for a blank.
+ */
+bool hostspec_unescape(char *s);
+
 #endif
