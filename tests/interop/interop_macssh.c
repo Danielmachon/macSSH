@@ -33,6 +33,7 @@
 #define WAIT_MS		10000
 #define ARGS_MAX	32
 #define POLL_MS		100
+#define AGENT_STEP_MS	10
 /* The ends of a pipe(2). */
 enum { PIPE_READ, PIPE_WRITE, PIPE_ENDS };
 
@@ -530,6 +531,15 @@ static void make_key(const char *name, const char *pass, mode_t mode,
 	snprintf(opt, size, "IdentityFile %s", path);
 }
 
+/* Whether the child @pid has ended; it is still to be waited for. */
+static bool has_ended(pid_t pid)
+{
+	siginfo_t info = { 0 };
+
+	return waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) ||
+	       info.si_pid;
+}
+
 TEST(login)
 {
 	char wrong[3 * PATH_SIZE], enc[3 * PATH_SIZE], open_key[3 * PATH_SIZE];
@@ -537,6 +547,7 @@ TEST(login)
 	char log[PATH_SIZE], extra[8 * PATH_SIZE];
 	static char known_line[OUT_MAX];
 	struct result r;
+	int err = -1;
 	pid_t pid;
 	FILE *f;
 
@@ -613,12 +624,15 @@ TEST(login)
 		_exit(EXIT_FAILURE);
 	}
 
-	for (int i = 0; i < 100 && access(sock, F_OK); i++)
-		usleep(10000);
-
 	snprintf(cmd, sizeof(cmd), "SSH_AUTH_SOCK=%s %s/" OPENSSH
 		 "/ssh-add -q %s/keys/user_mldsa 2>/dev/null", sock, dir, dir);
-	CHECK_EQ(system(cmd), 0);
+
+	/* Its socket is there before it listens: try until it answers. */
+	for (int waited = 0; waited < WAIT_MS && (err = system(cmd)) &&
+	     !has_ended(pid); waited += AGENT_STEP_MS)
+		usleep(AGENT_STEP_MS * 1000);
+
+	CHECK_EQ(err, 0);
 	snprintf(sock_env, sizeof(sock_env), "SSH_AUTH_SOCK=%s", sock);
 	envp[2] = sock_env;
 	MACSSH(&r, "-o", proxy("login-agent", NULL, log), "-o",

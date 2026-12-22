@@ -14,7 +14,7 @@
  *			of what the next action sends
  *	chunk N MS	from now on write N bytes at a time, MS
  *			milliseconds apart; 0 for all at once
- *	sleep MS	wait
+ *	sleep MS	wait, or end if the other side closes meanwhile
  *	close		close the stream and end
  *	expect-version	read the other side's identification line
  *	quiet MS	nothing may have come after that line, and nothing
@@ -39,6 +39,8 @@
  * failure is reported on stderr. The peer ends after PEER_LIFETIME
  * seconds whatever happens, so that a test cannot hang on it.
  */
+
+#define _GNU_SOURCE	/* POLLRDHUP */
 
 #include <errno.h>
 #include <limits.h>
@@ -125,6 +127,15 @@ static void write_all(struct peer *pr, const uint8_t *data, size_t len)
 		data += n;
 		len -= n;
 	}
+}
+
+/* No use to wait on for one that is gone, who may wait for our end. */
+static void sleep_open(struct peer *pr, long ms)
+{
+	struct pollfd in = { .fd = STDIN_FILENO, .events = POLLRDHUP };
+
+	if (poll(&in, 1, ms) > 0)
+		peer_exit(pr, 0);
 }
 
 /* Send what the action put in pr->send, with the flip and chunking. */
@@ -629,7 +640,7 @@ static void run_action(struct peer *pr, char *s)
 		pr->chunk = parse_number(pr, arg, &end);
 		pr->chunk_ms = parse_number(pr, end, &end);
 	} else if (!strcmp(s, "sleep")) {
-		sleep_ms(parse_number(pr, arg, &end));
+		sleep_open(pr, parse_number(pr, arg, &end));
 	} else if (!strcmp(s, "close")) {
 		peer_exit(pr, 0);
 	} else if (!strcmp(s, "expect-version")) {

@@ -25,7 +25,7 @@
 			"202122232425262728292a2b2c2d2e2f" \
 			"303132333435363738393a3b3c3d3e3f"
 #define KEXED		"version\nexpect-version\nhostkey " SEED_HEX \
-			"\nkex\nsleep 2000\n"
+			"\nkex\nexpect 1\n"
 #define NO_STRICT	"version\nexpect-version\nkex no-strict\nsleep 2000\n"
 #define SIG_FLIP	"version\nexpect-version\nkex sig-flip\nsleep 2000\n"
 

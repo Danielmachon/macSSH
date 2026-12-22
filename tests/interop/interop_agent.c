@@ -24,20 +24,31 @@
 
 #define OPENSSH		"openssh-10.6p2"
 #define PATH_SIZE	4352
-#define WAIT_STEPS	100
+/* The agent has 10 s to answer, in steps of 10 ms. */
+#define WAIT_STEPS	1000
 
 static const char *dir;
 static char sock[PATH_SIZE], key[PATH_SIZE];
+
+/* Whether the child @pid has ended; it is still to be waited for. */
+static bool has_ended(pid_t pid)
+{
+	siginfo_t info = { 0 };
+
+	return waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) ||
+	       info.si_pid;
+}
 
 /* Start ssh-agent in the foreground on sock: its pid. */
 static pid_t start_agent(void)
 {
 	struct timespec step = { 0, 10000000 };
-	char agent[PATH_SIZE];
-	struct stat st;
+	char path[PATH_SIZE];
+	struct agent a;
+	int err = -1;
 	pid_t pid;
 
-	snprintf(agent, sizeof(agent), "%s/" OPENSSH "/ssh-agent", dir);
+	snprintf(path, sizeof(path), "%s/" OPENSSH "/ssh-agent", dir);
 	unlink(sock);
 	pid = fork();
 	CHECK(pid >= 0);
@@ -47,14 +58,18 @@ static pid_t start_agent(void)
 		    !freopen("/dev/null", "w", stderr))
 			_exit(EXIT_FAILURE);
 
-		execl(agent, "ssh-agent", "-D", "-a", sock, (char *)NULL);
+		execl(path, "ssh-agent", "-D", "-a", sock, (char *)NULL);
 		_exit(EXIT_FAILURE);
 	}
 
-	for (int i = 0; i < WAIT_STEPS && stat(sock, &st); i++)
+	/* Its socket is there before it listens: wait until it answers. */
+	for (int i = 0; i < WAIT_STEPS && err && !has_ended(pid); i++) {
 		nanosleep(&step, NULL);
+		err = agent_open(&a, sock);
+	}
 
-	CHECK(!stat(sock, &st));
+	CHECK_EQ(err, 0);
+	agent_close(&a);
 
 	return pid;
 }

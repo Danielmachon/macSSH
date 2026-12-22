@@ -765,7 +765,10 @@ TEST(fd_transport)
 	close(sv[1]);
 }
 
-/* A port nobody listens on: bound once, then closed. */
+/*
+ * A port nobody listens on. It stays bound until the test ends, or
+ * another process could get it and listen.
+ */
 static void closed_port(char *port, size_t len)
 {
 	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -777,7 +780,6 @@ static void closed_port(char *port, size_t len)
 	CHECK_EQ(bind(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
 	CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin, &sl), 0);
 	snprintf(port, len, "%u", ntohs(sin.sin_port));
-	close(fd);
 }
 
 /* Connect, then run until it is open or fails; the error, or 0. */
@@ -859,11 +861,16 @@ static int full_listener(char *port, size_t len, int *filler)
 {
 	int fd = tcp_listen(port, len, 0);
 	struct tcp_addr a;
+	struct pollfd pfd;
 
 	CHECK(fd >= 0);
 	a = loopback(port);
 	*filler = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	CHECK_EQ(connect(*filler, (struct sockaddr *)&a.addr, a.len), 0);
+
+	/* On a loaded machine it can take a moment to get into the queue. */
+	pfd = (struct pollfd){ fd, POLLIN, 0 };
+	CHECK_EQ(poll(&pfd, 1, 5000), 1);
 
 	return fd;
 }
