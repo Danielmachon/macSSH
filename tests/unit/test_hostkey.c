@@ -6,6 +6,7 @@
 #include "test.h"
 #include "client/hostkey.h"
 #include "util/base64.h"
+#include "util/mem.h"
 
 /* The blob before the key: its name and the key's length. */
 #define BLOB_HEADER	(HOSTKEY_BLOB_LEN - CRYPTO_SIG_PUB_LEN)
@@ -83,6 +84,33 @@ static void check_refused(const uint8_t *blob, size_t len)
 	CHECK_EQ(hostkey_from_base64(b64, strlen(b64), pub), -EBADMSG);
 }
 
+/* What is taken as a fingerprint: just what hostkey_fingerprint() gives. */
+TEST(is_fingerprint)
+{
+	static const char *const bad[] = {
+		"", "SHA256:", "mb2/mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhROLZM",
+		"sha256:mb2/mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhROLZM",
+		"SHA512:mb2/mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhROLZM",
+		"SHA256:mb2/mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhROLZM=",
+		"SHA256:mb2/mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhROLZ",
+		"SHA256:mb2/mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhROLZN",
+		"SHA256:mb2/mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhROLZ=",
+		/* Good base64, of 31 bytes. */
+		"SHA256:mb2/mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhROLQ=",
+		"SHA256:mb2/mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhRO LZ",
+		"SHA256:mb2_mRE0yTLimxaegQmI/7YT4jIp5PfeuDBzbhROLZM",
+	};
+
+	CHECK(hostkey_is_fingerprint(key_fp));
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		if (hostkey_is_fingerprint(bad[i]))
+			fprintf(stderr, "taken: \"%s\"\n", bad[i]);
+
+		CHECK(!hostkey_is_fingerprint(bad[i]));
+	}
+}
+
 TEST(refused)
 {
 	uint8_t pub[CRYPTO_SIG_PUB_LEN], blob[HOSTKEY_BLOB_LEN + TRAILING];
@@ -127,6 +155,7 @@ int main(void)
 	}
 
 	RUN(openssh_key);
+	RUN(is_fingerprint);
 	RUN(refused);
 	crypto_exit();
 

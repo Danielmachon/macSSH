@@ -9,6 +9,7 @@
  * SHA-256 digest, as ssh-keygen -l shows it.
  */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -33,6 +34,9 @@ int hostkey_fingerprint(const uint8_t pub[CRYPTO_SIG_PUB_LEN],
 			char fp[HOSTKEY_FP_SIZE]);
 int hostkey_base64(const uint8_t pub[CRYPTO_SIG_PUB_LEN],
 		   char out[HOSTKEY_BASE64_SIZE]);
+
+/* Whether @s is a fingerprint, as hostkey_fingerprint() writes them. */
+bool hostkey_is_fingerprint(const char *s);
 
 /*
  * The public key from the @len characters of base64 at @s: -EBADMSG

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "client/hostkey.h"
@@ -40,6 +41,22 @@ int hostkey_fingerprint(const uint8_t pub[CRYPTO_SIG_PUB_LEN],
 		fp[0] = '\0';
 
 	return err;
+}
+
+bool hostkey_is_fingerprint(const char *s)
+{
+	char padded[BASE64_SIZE(CRYPTO_SHA256_LEN)];
+	size_t n = strlen(HOSTKEY_FP_PREFIX);
+	uint8_t d[CRYPTO_SHA256_LEN];
+
+	if (strlen(s) != HOSTKEY_FP_SIZE - 1 || memcmp(s, HOSTKEY_FP_PREFIX, n))
+		return false;
+
+	/* 32 bytes leave one character of padding, which it lacks. */
+	snprintf(padded, sizeof(padded), "%s=", s + n);
+
+	return !base64_decode(d, sizeof(d), &n, padded, strlen(padded)) &&
+	       n == sizeof(d);
 }
 
 int hostkey_base64(const uint8_t pub[CRYPTO_SIG_PUB_LEN],

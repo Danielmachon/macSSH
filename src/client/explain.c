@@ -293,6 +293,9 @@ void conn_verdict(const struct conn *c)
 		snprintf(where, sizeof(where), "known, %s:%lu", c->kh.at.file,
 			 c->kh.at.line);
 		break;
+	case CONN_KEY_PINNED:
+		snprintf(where, sizeof(where), "as HostKeyFingerprint has it");
+		break;
 	case CONN_KEY_ADDED:
 		snprintf(where, sizeof(where), "added to %s",
 			 c->cfg->user_known_hosts.path[0]);

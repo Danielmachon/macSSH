@@ -103,6 +103,9 @@ struct config {
 	int hash_known_hosts;
 	int check_host_ip;		/* its address in known_hosts, too */
 	int log_level;			/* an enum config_log */
+	/* HostKeyFingerprint: the only keys taken, if there are any. */
+	struct config_list fingerprints;
+	bool fingerprints_set;
 	struct config_list identities;	/* IdentityFile */
 	struct config_list send_env;	/* SendEnv patterns */
 	/* IdentityAgent: a socket, CONFIG_AGENT_FROM_ENV, NULL for none. */

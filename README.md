@@ -27,6 +27,7 @@ manual page, `man doc/macssh.1`, has every option and keyword.
 - `~/.ssh/known_hosts` and the system-wide files, shared with OpenSSH
 - New hosts are asked about; changed and revoked keys are refused
 - Host key rotation: a known server's new keys are learnt after login
+- A host's key pinned by its fingerprint, with HostKeyFingerprint
 - `--probe` prints a host's known_hosts line, writing nothing
 
 ### Login

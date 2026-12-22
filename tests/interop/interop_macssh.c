@@ -27,6 +27,8 @@
 #include "util/mem.h"
 
 #define OPENSSH		"openssh-10.6p2"
+/* A fingerprint that is no server's here. */
+#define OTHER_FP	"SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"
 #define HOST		"interop-host"
 #define PATH_SIZE	4352
 #define OUT_MAX		65536
@@ -340,8 +342,8 @@ static void line_with_newline(char *out, size_t size)
 
 TEST(first_contact)
 {
+	char log[PATH_SIZE], fp[128], answer[160], pin[160];
 	static char text[OUT_MAX], log_text[OUT_MAX];
-	char log[PATH_SIZE], fp[128], answer[160];
 	struct result r;
 	const char *p;
 
@@ -372,7 +374,21 @@ TEST(first_contact)
 	snprintf(fp, sizeof(fp), "%.*s", (int)strcspn(p + 15, ".\r\n"),
 		 p + 15);
 	snprintf(answer, sizeof(answer), "%s\n", fp);
+
+	/* The same from the configuration: nothing to ask or to add. */
 	put_known(NULL);
+	snprintf(pin, sizeof(pin), "HostKeyFingerprint %s", fp);
+	MACSSH(&r, "-o", proxy("first-pin", NULL, log), "-o", identity, "-o",
+	       pin, HOST, "echo pinned");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "pinned\n"));
+	has(r.err, "(as HostKeyFingerprint has it)");
+	CHECK(access(known, F_OK));
+	MACSSH(&r, "-o", proxy("first-pin", NULL, log), "-o", identity, "-o",
+	       "HostKeyFingerprint " OTHER_FP, HOST, "echo pinned");
+	CHECK_EQ(r.status, 1);
+	CHECK(!r.out[0]);
+	has(r.err, "is not one that HostKeyFingerprint has");
 	MACSSH_PTY(&r, answer, "-o", proxy("first-fp", NULL, log), HOST);
 	CHECK_EQ(r.status, 255);
 	CHECK(keygen_finds(HOST));

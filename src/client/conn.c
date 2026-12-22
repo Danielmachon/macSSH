@@ -441,11 +441,37 @@ static void add_ip(struct conn *c)
 			 f->path[0]);
 }
 
+/*
+ * With HostKeyFingerprint the user has said which keys the host may have,
+ * so known_hosts is only asked for revoked ones, and is left as it is.
+ */
+static int check_pinned(struct conn *c, const char *fp)
+{
+	const struct config_list *l = &c->cfg->fingerprints;
+
+	if (c->kh.status == KH_REVOKED_KEY)
+		return say_revoked(c, c->name, fp, &c->kh.at);
+
+	for (size_t i = 0; i < l->n; i++) {
+		if (!strcmp(l->item[i], fp)) {
+			c->key = CONN_KEY_PINNED;
+			return 0;
+		}
+	}
+
+	log_err("%s: the host key %s is not one that HostKeyFingerprint has: "
+		"someone may be intercepting the connection, or the server's "
+		"key was replaced", c->name, fp);
+
+	return refuse(c);
+}
+
 /* The host key callback: the key has signed the exchange hash. */
 static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 {
 	char fp[HOSTKEY_FP_SIZE];
 	struct conn *c = arg;
+	bool pinned;
 	int err;
 
 	if (len != sizeof(c->host_pub))
@@ -456,13 +482,19 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 	if (!err)
 		err = look_up(c, c->name, pub, &c->kh);
 
-	if (!err && c->kh.status == KH_NEW)
+	/* A pinned key may be revoked there, whatever is known here. */
+	pinned = c->cfg->fingerprints.n;
+	if (!err && (c->kh.status == KH_NEW ||
+		     (pinned && c->kh.status != KH_REVOKED_KEY)))
 		err = look_up_plain(c, pub);
 
 	if (err) {
 		c->key = CONN_KEY_REFUSED;
 		return err;
 	}
+
+	if (pinned)
+		return check_pinned(c, fp);
 
 	/* Before a new host is asked about, and added. */
 	if (c->kh.status == KH_KNOWN || c->kh.status == KH_NEW) {

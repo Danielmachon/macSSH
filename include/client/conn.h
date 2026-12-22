@@ -27,6 +27,7 @@
 enum conn_key {
 	CONN_KEY_NONE,		/* not seen */
 	CONN_KEY_KNOWN,		/* in a known_hosts file */
+	CONN_KEY_PINNED,	/* one of HostKeyFingerprint's */
 	CONN_KEY_ADDED,		/* new, and added to the user's file */
 	CONN_KEY_UNSAVED,	/* new, taken, but it could not be added */
 	CONN_KEY_PROBED,	/* new, seen by a probe, which adds nothing */
