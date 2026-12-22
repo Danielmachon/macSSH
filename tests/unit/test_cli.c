@@ -195,7 +195,9 @@ TEST(usage)
 		{ "-p", "", "h" },
 		{ "--probe", "h", "ls" },
 		{ "h", "-j" },
-		{ "ssh://h" },
+		{ "ssh://" },
+		{ "ssh://u:pw@h" },
+		{ "ssh://h:0" },
 	};
 	struct result r;
 
@@ -238,9 +240,17 @@ TEST(usage)
 	MACSSH(&r, "h", "-l");
 	has(r.err, "macssh: error: option -l needs an argument\n");
 	CHECK(!strstr(r.err, "requires an argument"));
-	MACSSH(&r, "ssh://u@h:2222");
+	MACSSH(&r, "ssh://h:x");
 	CHECK_EQ(r.status, 255);
-	has(r.err, "ssh:// URIs are not taken");
+	has(r.err, "the address must be as ssh://[user@]host[:port], without");
+
+	/* A password is not shown. */
+	MACSSH(&r, "ssh://u:s3cret@h");
+	CHECK_EQ(r.status, 255);
+	CHECK(r.err[0] && !strstr(r.err, "s3cret"));
+	MACSSH(&r, "ssh://u;x=y:s3cret@h");
+	CHECK_EQ(r.status, 255);
+	CHECK(r.err[0] && !strstr(r.err, "s3cret"));
 
 	MACSSH(&r, "-h");
 	CHECK_EQ(r.status, 0);
@@ -285,6 +295,21 @@ TEST(dump)
 	has(r.out, "\npermitlocalcommand no\n");
 	has(r.out, "\nrequesttty false\n");
 	has(r.out, "\nforwardagent no\n");
+
+	/* An address as a URI; what was given before it counts. */
+	MACSSH(&r, "-F", "none", "-G", "ssh://u%40x@H:2222/", "-p", "1", "-l",
+	       "v");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "host H\nuser u@x\nhostname h\nport 2222\n");
+	MACSSH(&r, "-F", "none", "-G", "-p", "1", "-l", "v", "ssh://u@h:2222");
+	has(r.out, "host h\nuser v\nhostname h\nport 1\n");
+	MACSSH(&r, "-F", "none", "-G", "ssh://[0::1]");
+	has(r.out, "hostname ::1\nport 22\n");
+
+	/* Its user is one from the command line: no shell's characters. */
+	MACSSH(&r, "-F", "none", "-G", "ssh://a%3Bid@h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "a;id: not a user name macSSH takes");
 
 	/* RefuseConnection ends it, as OpenSSH's does, -G or not. */
 	MACSSH(&r, "-F", "none", "-G", "-o", "RefuseConnection=closed", "h");
@@ -441,6 +466,13 @@ TEST(outcomes)
 	has(r.err, fp);
 	has(r.err, "no ssh-mldsa44-ed25519 key to log in with");
 	CHECK(!r.out[0]);
+
+	/* A path and parameters are not used, which is said. */
+	MACSSH(&r, "-F", "none", "-o", proxy, "--probe",
+	       "ssh://;fingerprint=x@testhost/repo");
+	CHECK_EQ(r.status, 0);
+	has(r.err, "warning: the path /repo of the address is not used");
+	has(r.err, "warning: the parameters fingerprint=x of the address");
 
 	/* With --, what follows the host is the command. */
 	MACSSH(&r, "-F", "none", "-o", proxy, "--", "testhost", "--probe");

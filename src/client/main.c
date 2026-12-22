@@ -23,6 +23,7 @@
 #include "client/login.h"
 #include "client/prompt.h"
 #include "client/session.h"
+#include "client/uri.h"
 #include "crypto/crypto.h"
 #include "util/log.h"
 
@@ -38,7 +39,7 @@
  */
 #define SHORT_OPTS	"+:F:Ghl:o:p:qtTvVx"
 #define DECIMAL		10
-#define URI_PREFIX	"ssh://"
+#define URI_SCHEME	"ssh"
 /* The codeset of a locale whose text is shown as it is. */
 #define UTF8_CODESET	"UTF-8"
 /* The configuration, under $XDG_CONFIG_HOME or else ~/.config. */
@@ -76,6 +77,7 @@ struct args {
 	const char *config;	/* -F, NULL for the default file */
 	const char *user;	/* -l or user@, whichever came first */
 	char *host;
+	struct uri uri;		/* what holds host, if it came as one */
 	char **command;		/* NULL-terminated, maybe empty */
 	int tty;		/* -t, -tt, -T; CONFIG_UNSET if none */
 	/* -o and -p, in their order, the first value of each counting. */
@@ -292,14 +294,70 @@ static int parse_opts(int argc, char **argv, struct args *a)
 }
 
 /*
+ * The host at @s: [user@]host, or ssh://[user@]host[:port]. As with
+ * OpenSSH, a user or port given before counts over the address's.
+ */
+static int take_host(struct args *a, char *s)
+{
+	char *at;
+	int err;
+
+	err = uri_parse(&a->uri, URI_SCHEME, s);
+	if (!err) {
+		a->host = a->uri.host;
+
+		if (!a->user)
+			a->user = a->uri.user;
+
+		if (a->uri.port)
+			a->opts[a->n_opts++].port = a->uri.port;
+
+		return 0;
+	}
+
+	if (err != -ENOENT) {
+		/* Not repeated: a password in it would be shown. */
+		log_err("the address must be as ssh://[user@]host[:port], "
+			"without a password");
+		return err;
+	}
+
+	a->host = s;
+	at = strrchr(s, '@');
+	if (at == s)
+		return -EINVAL;
+
+	if (at) {
+		*at = '\0';
+
+		if (!a->user)
+			a->user = s;
+
+		a->host = at + 1;
+	}
+
+	return *a->host ? 0 : -EINVAL;
+}
+
+/* What an ssh:// address had that is of no use, once -q is known. */
+static void say_uri_unused(const struct uri *u)
+{
+	if (u->path)
+		log_warn("the path /%s of the address is not used", u->path);
+
+	if (u->params)
+		log_warn("the parameters %s of the address are not used; the "
+			 "host key is checked as always", u->params);
+}
+
+/*
  * As OpenSSH takes them: options, [user@]host, more options unless
  * "--" came before the host, and the command.
  */
 static int parse_args(int argc, char **argv, struct args *a)
 {
-	int i = parse_opts(argc, argv, a);
+	int i = parse_opts(argc, argv, a), err;
 	bool ended;
-	char *at;
 
 	if (i < 0)
 		return i;
@@ -311,28 +369,9 @@ static int parse_args(int argc, char **argv, struct args *a)
 		return -EINVAL;
 
 	ended = !strcmp(argv[i - 1], "--");
-	a->host = argv[i];
-	if (!strncmp(a->host, URI_PREFIX, strlen(URI_PREFIX))) {
-		log_err("%s: ssh:// URIs are not taken; give [user@]host, and "
-			"-p for the port", a->host);
-		return -EINVAL;
-	}
-
-	at = strrchr(a->host, '@');
-	if (at == a->host)
-		return -EINVAL;
-
-	if (at) {
-		*at = '\0';
-
-		if (!a->user)
-			a->user = a->host;
-
-		a->host = at + 1;
-	}
-
-	if (!*a->host)
-		return -EINVAL;
+	err = take_host(a, argv[i]);
+	if (err)
+		return err;
 
 	if (!ended && i + 1 < argc) {
 		/* Messages name argv[0]: macssh, not the host. */
@@ -602,6 +641,7 @@ static int run(const struct args *a)
 	struct config cfg;
 	struct conn c;
 
+	say_uri_unused(&a->uri);
 	config_init(&cfg);
 
 	if (find_user(&home, &login))
@@ -727,6 +767,7 @@ int main(int argc, char **argv)
 		}
 	}
 
+	uri_free(&a.uri);
 	free(a.opts);
 
 	return ret;

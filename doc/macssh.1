@@ -48,6 +48,15 @@ Make a key with
 .BR "ssh-keygen \-t mldsa44-ed25519" ,
 from OpenSSH 10.6 or newer.
 .PP
+.I host
+may also be an address,
+.BI ssh:// user @ host : port\fR,
+of which only the host is needed; an IPv6 address stands in brackets.
+Characters the address has a use for are written as in any URI, an @ in
+the user's name as %40.
+A path after it, and parameters after the user, are not used, which is
+said.
+.PP
 Options may come before or after
 .IR host ,
 as with

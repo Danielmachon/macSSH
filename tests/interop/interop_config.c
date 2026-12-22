@@ -265,6 +265,12 @@ TEST(command_line)
 	compare(text, (const char *const[]){ "b", NULL },
 		"stricthostkeychecking ask");
 
+	/* Addresses as URIs. */
+	compare(text, (const char *const[]){ "ssh://u%40x@a:23/", "-p", "1",
+		NULL }, "port 23");
+	compare(text, (const char *const[]){ "-l", "v", "ssh://u;c=d@h_x",
+		NULL }, "user v");
+
 	/* What OpenSSH's scp and sftp pass. */
 	compare(text, (const char *const[]){
 		"-x", "-oPermitLocalCommand=no", "-oClearAllForwardings=yes",
