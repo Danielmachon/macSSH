@@ -31,9 +31,10 @@
 #define REFUSED		INT_MIN
 /* What -G says of a value with no name, as OpenSSH says it. */
 #define UNKNOWN		"UNKNOWN"
-/* What a SendEnv pattern may hold: a variable's name, * and ?. */
-#define ENV_PATTERN_CHARS \
-	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_*?"
+/* What a variable's name may hold; a SendEnv pattern * and ? too. */
+#define ENV_NAME_CHARS \
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"
+#define ENV_PATTERN_CHARS	ENV_NAME_CHARS "*?"
 
 /* How a keyword's values are taken. */
 enum type {
@@ -59,6 +60,7 @@ enum special {
 	S_PROXY_COMMAND,
 	S_REFUSE_CONNECTION,
 	S_SEND_ENV,
+	S_SET_ENV,
 	S_USER,
 	S_USER_KNOWN_HOSTS,
 };
@@ -239,6 +241,7 @@ static const struct keyword keywords[] = {
 	NUMBER("ServerAliveCountMax", alive_count_max, 0, CONFIG_TIMEOUT_MAX,
 	       CONFIG_ALIVE_COUNT_DEFAULT),
 	NUMBER("ServerAliveInterval", alive_interval, 0, CONFIG_TIMEOUT_MAX, 0),
+	SPECIAL("SetEnv", S_SET_ENV),
 	CHOICE("StrictHostKeyChecking", strict, strictness, CONFIG_STRICT_ASK),
 	CHOICE("UpdateHostKeys", update_host_keys, update_modes, CONFIG_UNSET),
 	SPECIAL("User", S_USER),
@@ -447,6 +450,7 @@ void config_free(struct config *c)
 	free_files(&c->global_known_hosts);
 	free_list(&c->identities);
 	free_list(&c->send_env);
+	free_list(&c->set_env);
 	free(c->identity_agent);
 	config_init(c);
 }
@@ -714,6 +718,51 @@ static int send_env(struct config *c, const struct line *l)
 	return err;
 }
 
+/* The length of the name of the variable "NAME=VALUE" at @s, else 0. */
+static size_t env_name(const char *s)
+{
+	size_t n = strspn(s, ENV_NAME_CHARS);
+
+	return s[n] == '=' ? n : 0;
+}
+
+/*
+ * As OpenSSH takes SetEnv: NAME=VALUE words, those of the first line
+ * that applies, a name given twice keeping its first value.
+ */
+static int set_env(struct config *c, const struct line *l)
+{
+	struct config_list *list = &c->set_env;
+	int err = 0;
+
+	if (!l->argc)
+		return fail(c, l->w, "SetEnv needs NAME=VALUE");
+
+	for (int i = 0; i < l->argc; i++) {
+		if (!env_name(l->arg[i]))
+			return fail(c, l->w, "SetEnv: %s is not NAME=VALUE",
+				    l->arg[i]);
+	}
+
+	if (!*l->active || list->set)
+		return 0;
+
+	list->set = true;
+
+	for (int i = 0; !err && i < l->argc; i++) {
+		size_t n = env_name(l->arg[i]);
+		bool again = false;
+
+		for (size_t j = 0; j < list->n && !again; j++)
+			again = !strncmp(list->item[j], l->arg[i], n + 1);
+
+		if (!again)
+			err = add_item(c, l->w, list, "SetEnv", l->arg[i]);
+	}
+
+	return err;
+}
+
 /* One argument, the only one, or a message naming @name. */
 static int one_arg(struct config *c, const struct where *w, const char *name,
 		   int argc)
@@ -874,6 +923,8 @@ static int special(struct config *c, const struct keyword *k,
 		return err;
 	case S_SEND_ENV:
 		return send_env(c, l);
+	case S_SET_ENV:
+		return set_env(c, l);
 	case S_USER:
 		err = one_arg(c, w, k->name, argc);
 
@@ -1343,6 +1394,10 @@ int config_finish(struct config *c, const char *host, const char *user,
 	if (!err && c->remote_command)
 		err = expand(c, "RemoteCommand", &c->remote_command, &t);
 
+	/* As OpenSSH: the values; the names have no % to expand. */
+	for (size_t i = 0; !err && i < c->set_env.n; i++)
+		err = expand(c, "SetEnv", &c->set_env.item[i], &t);
+
 	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
 	if (c->update_host_keys < 0)
 		c->update_host_keys = !c->user_known_hosts.set ||
@@ -1454,6 +1509,9 @@ static void dump_special(FILE *f, const char *name, const struct config *c,
 		break;
 	case S_SEND_ENV:
 		dump_list(f, name, &c->send_env);
+		break;
+	case S_SET_ENV:
+		dump_list(f, name, &c->set_env);
 		break;
 	case S_USER:
 		fprintf(f, "%s %s\n", name, c->user);

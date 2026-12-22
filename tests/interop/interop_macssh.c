@@ -32,6 +32,9 @@
 #define OUT_MAX		65536
 #define WAIT_MS		10000
 #define ARGS_MAX	32
+/* Room for more variables than macssh sends, which is 64. */
+#define ENV_ROOM	80
+#define ENV_SENT	64
 #define POLL_MS		100
 #define AGENT_STEP_MS	10
 /* A variable whose name has 70 characters. */
@@ -118,8 +121,8 @@ static bool closed_err, closed_in;
 /* What is typed on a run's terminal at once. */
 static const char *pty_input;
 
-/* With room for SSH_AUTH_SOCK, or two others. */
-static char *envp[] = { home, "PATH=/usr/bin:/bin", NULL, NULL, NULL };
+/* With room for SSH_AUTH_SOCK. */
+static char *envp[ENV_ROOM] = { home, "PATH=/usr/bin:/bin" };
 /* -o IdentityFile with the key sshd takes. */
 static char identity[2 * PATH_SIZE];
 
@@ -677,8 +680,10 @@ TEST(login)
 
 TEST(session)
 {
+	char var[] = "MACSSH_TEST=sent along", term[] = "TERM=vt100";
+	static char many[ENV_ROOM][sizeof("MACSSH_N00=x")];
+	char nameless[] = "=x", cmd[2 * PATH_SIZE];
 	char path[2 * PATH_SIZE], log[PATH_SIZE];
-	char var[] = "MACSSH_TEST=sent along";
 	struct result r;
 	FILE *f;
 
@@ -738,6 +743,56 @@ TEST(session)
 	       "-oForwardAgent no", HOST, "echo sftp");
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "sftp\n"));
+
+	/* SetEnv, which the server takes over what SendEnv sends. */
+	envp[2] = var;
+	MACSSH(&r, "-o", proxy("session", "AcceptEnv MACSSH_*\n", log),
+	       "-o", identity, "-o", "SendEnv MACSSH_TEST", "-o",
+	       "SetEnv MACSSH_TEST=set%%here MACSSH_OTHER=%r", HOST,
+	       "echo \"$MACSSH_TEST $MACSSH_OTHER\"");
+	envp[2] = NULL;
+	CHECK_EQ(r.status, 0);
+	CHECK(!strncmp(r.out, "set%here ", strlen("set%here ")));
+
+	/* TERM is the pty's, too, unless it is empty. */
+	envp[2] = term;
+	MACSSH(&r, "-o", proxy("session", "AcceptEnv MACSSH_*\n", log),
+	       "-o", identity, "-tt", "-o",
+	       "SetEnv TERM=vt52 " MACSSH_LONG "=long", HOST,
+	       "echo \"$TERM $" MACSSH_LONG "\"");
+	CHECK(!strcmp(r.out, "vt52 long\r\n"));
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-tt",
+	       "-o", "SetEnv TERM=", HOST, "echo \"$TERM\"");
+	CHECK(!strcmp(r.out, "vt100\r\n"));
+	envp[2] = NULL;
+
+	/* What has no name is no variable, whatever SendEnv's pattern. */
+	envp[2] = nameless;
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, "-o",
+	       "SendEnv *", HOST, "true");
+	envp[2] = NULL;
+	CHECK_EQ(r.status, 0);
+	snprintf(cmd, sizeof(cmd), "grep -q 'env request PATH' %s", log);
+	CHECK_EQ(system(cmd), 0);
+	snprintf(cmd, sizeof(cmd), "grep -q 'env request :' %s", log);
+	CHECK(system(cmd));
+
+	/* As many as fit, with room left for a pty and all of SetEnv's. */
+	for (size_t i = 2; i < ENV_ROOM - 1; i++) {
+		snprintf(many[i], sizeof(many[i]), "MACSSH_N%zu=x", i);
+		envp[i] = many[i];
+	}
+
+	MACSSH(&r, "-o", proxy("session", "AcceptEnv MACSSH_*\n", log),
+	       "-o", identity, "-o", "SendEnv MACSSH_N*", "-tt", "-o",
+	       "SetEnv MACSSH_A= MACSSH_B= MACSSH_C= MACSSH_D= MACSSH_E= "
+	       "MACSSH_F= MACSSH_G= MACSSH_H= MACSSH_I= MACSSH_J= MACSSH_K= "
+	       "MACSSH_L= MACSSH_M= MACSSH_O= MACSSH_P= MACSSH_Q=last", HOST,
+	       "env | grep -c MACSSH_N; echo \"$MACSSH_Q\"");
+	memset(envp + 2, 0, sizeof(envp) - 2 * sizeof(envp[0]));
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(atoi(r.out), ENV_SENT);
+	has(r.out, "\nlast\r\n");
 
 	/* Ended by a signal. */
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,

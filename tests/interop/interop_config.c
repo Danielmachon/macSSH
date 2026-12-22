@@ -201,6 +201,7 @@ TEST(host_block)
 		"  IdentityFile /keys/one\n"
 		"  IdentityFile /keys/two\n"
 		"  ProxyCommand nc relay 22\n"
+		"  SetEnv A=%h B=%r:%p A=again \"C=x y\"\n"
 		"  RemoteCommand cd /srv/%h && exec \"$SHELL\" # %r %p %n %%\n"
 		COMMON;
 

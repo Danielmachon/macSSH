@@ -24,8 +24,13 @@
 
 /* Most variables SendEnv sends. */
 #define ENV_MAX		64
-/* The requests sent when the channel opens: a pty, variables, the command. */
-#define REQUESTS_MAX	(1 + ENV_MAX + 1)
+/* What SetEnv has for the terminal's type starts with. */
+#define TERM_VAR	"TERM="
+/*
+ * The requests sent when the channel opens: a pty, variables of SendEnv
+ * and of SetEnv, the command.
+ */
+#define REQUESTS_MAX	(1 + ENV_MAX + CONFIG_LIST_MAX + 1)
 /* Exit status 255 aside, the low byte of the remote's is ours. */
 #define EXIT_BYTE	0xff
 /*
@@ -84,12 +89,15 @@ static bool may_read(const struct run *r)
 	return len <= OUT_LOW;
 }
 
-/* Send the variable "NAME=VALUE" at @s if one of @pats names it. */
+/*
+ * Send the variable "NAME=VALUE" at @s if one of @pats names it, or
+ * whatever its name if @pats is NULL.
+ */
 static int put_env(struct run *r, const char *s,
 		   const struct config_list *pats)
 {
 	const char *eq = strchr(s, '=');
-	bool want = false;
+	bool want = !pats;
 	int err = 0;
 	char *name;
 
@@ -100,7 +108,7 @@ static int put_env(struct run *r, const char *s,
 	if (!name)
 		return -ENOMEM;
 
-	for (size_t i = 0; i < pats->n && !want; i++) {
+	for (size_t i = 0; !want && i < pats->n; i++) {
 		const char *pat = pats->item[i];
 
 		want = match_pattern(pat, strlen(pat), name, false);
@@ -116,15 +124,22 @@ static int put_env(struct run *r, const char *s,
 	return err;
 }
 
-/* The variables SendEnv's patterns name, as many as fit. */
+/*
+ * The variables SendEnv's patterns name, then SetEnv's, which a server
+ * then takes over the others, as with OpenSSH, which sends them so.
+ */
 static int send_env(struct run *r)
 {
 	const struct config_list *pats = &r->c->cfg->send_env;
+	const struct config_list *set = &r->c->cfg->set_env;
+	size_t end = r->n_requests + ENV_MAX;
 	int err = 0;
 
-	for (char **e = environ; !err && *e && r->n_requests < REQUESTS_MAX - 1;
-	     e++)
+	for (char **e = environ; !err && *e && r->n_requests < end; e++)
 		err = put_env(r, *e, pats);
+
+	for (size_t i = 0; !err && i < set->n; i++)
+		err = put_env(r, set->item[i], NULL);
 
 	return err;
 }
@@ -145,6 +160,22 @@ static int term_size(int fd, struct channel_winsize *cs)
 	return 0;
 }
 
+/* The terminal's type: SetEnv's TERM if it has one, else ours, as ssh. */
+static const char *term_type(const struct config_list *set)
+{
+	const char *term = getenv("TERM");
+
+	for (size_t i = 0; i < set->n; i++) {
+		const char *s = set->item[i];
+
+		if (!strncmp(s, TERM_VAR, strlen(TERM_VAR)) &&
+		    s[strlen(TERM_VAR)])
+			return s + strlen(TERM_VAR);
+	}
+
+	return term ? term : "";
+}
+
 /* The channel is open: a pty, the variables, the command. */
 static int start(struct run *r)
 {
@@ -154,7 +185,7 @@ static int start(struct run *r)
 	r->start_due = false;
 
 	if (o->tty) {
-		const char *term = getenv("TERM");
+		const char *term = term_type(&r->c->cfg->set_env);
 		uint8_t modes[TTYMODES_MAX];
 		struct channel_winsize ws;
 		struct termios t;
@@ -168,7 +199,7 @@ static int start(struct run *r)
 		else
 			modes[n++] = 0;
 
-		err = channel_pty(&r->ch, term ? term : "", &ws, modes, n);
+		err = channel_pty(&r->ch, term, &ws, modes, n);
 		r->requests[r->n_requests++] = REQ_PTY;
 	}
 
