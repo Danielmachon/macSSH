@@ -265,6 +265,7 @@ static const struct keyword keywords[] = {
 	FIXED("Ciphers", KEX_AES256_GCM "," KEX_CHACHA20),
 	FLAG("ClearAllForwardings", clear_forwardings, 0),
 	CHOICE("Compression", compression, compressions, 0),
+	NUMBER("ConnectionAttempts", connection_attempts, 1, INT_MAX, 1),
 	SECONDS("ConnectTimeout", connect_timeout, CONFIG_UNSET),
 	CHOICE("ControlMaster", control_master, control_masters, 0),
 	FIXED("FingerprintHash", "SHA256"),

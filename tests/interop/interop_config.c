@@ -195,6 +195,7 @@ TEST(host_block)
 		"  ServerAliveInterval 30\n"
 		"  ServerAliveCountMax 5\n"
 		"  ConnectTimeout 10\n"
+		"  ConnectionAttempts 3\n"
 		"  UpdateHostKeys no\n"
 		"  SendEnv LANG LC_*\n"
 		"  SendEnv GIT_PROTOCOL\n"

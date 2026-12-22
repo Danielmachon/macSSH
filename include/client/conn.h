@@ -84,9 +84,10 @@ struct conn {
 };
 
 /*
- * Start connecting to the host @cfg names, which must outlive @c:
- * through its ProxyCommand, or over TCP. -EINVAL if the host name is
- * one known_hosts cannot hold.
+ * Connect to the host @cfg names, which must outlive @c: through its
+ * ProxyCommand, or over TCP, trying as often as ConnectionAttempts
+ * says. -EINVAL if the host name is one known_hosts cannot hold,
+ * -ETIMEDOUT as from conn_keyed(), or an error of transport_connect().
  */
 int conn_open(struct conn *c, const struct config *cfg,
 	      const struct conn_opts *opts);

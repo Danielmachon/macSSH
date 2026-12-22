@@ -16,6 +16,8 @@
 
 /* How long closing waits for our DISCONNECT to go out. */
 #define CONN_CLOSE_MS	1000
+/* Between the tries of ConnectionAttempts, as OpenSSH has it. */
+#define CONN_RETRY_SECS	1
 #define MS_PER_SEC	1000
 #define NS_PER_MS	1000000
 /* What a keepalive asks for, as OpenSSH's do. */
@@ -45,6 +47,26 @@ static void set_deadline(struct conn *c)
 	int secs = c->cfg->connect_timeout;
 
 	c->deadline = secs > 0 ? now_ms() + (uint64_t)secs * MS_PER_SEC : 0;
+}
+
+/* What is left of ConnectTimeout, in ms, or -1 if it is not set. */
+static int time_left(const struct conn *c)
+{
+	uint64_t now = now_ms();
+
+	if (!c->deadline)
+		return -1;
+
+	return now < c->deadline ? (int)(c->deadline - now) : 0;
+}
+
+/* The transport's timeout, the kernel's, is not ConnectTimeout. */
+static int note_late(struct conn *c, int err)
+{
+	if (err == -ETIMEDOUT && !time_left(c))
+		c->late = true;
+
+	return err;
 }
 
 static int look_up(struct conn *c, const uint8_t *pub)
@@ -323,6 +345,48 @@ static int start_transport(struct conn *c)
 	return transport_connect(c->t);
 }
 
+/* One try, until the transport is open, within ConnectTimeout. */
+static int connect_once(struct conn *c)
+{
+	int err, wait;
+
+	set_deadline(c);
+	err = start_transport(c);
+
+	while (!err && transport_state(c->t) == TRANSPORT_CONNECTING) {
+		wait = time_left(c);
+		if (!wait)
+			return -ETIMEDOUT;
+
+		err = transport_wait(c->t, false, NULL, 0, wait);
+	}
+
+	return err;
+}
+
+/* As often as ConnectionAttempts says, but once for a name with none. */
+static int connect_host(struct conn *c)
+{
+	const struct timespec pause = { .tv_sec = CONN_RETRY_SECS };
+	int err;
+
+	for (int left = c->cfg->connection_attempts - 1;; left--) {
+		err = connect_once(c);
+		if (!err || err == -ENOENT || left <= 0 || !c->t)
+			return note_late(c, err);
+
+		if (err == -EAGAIN)
+			log_debug("%s; trying again", transport_desc(c->t));
+		else
+			log_debug("%s: %s; trying again", transport_desc(c->t),
+				  strerror(-err));
+
+		transport_close(c->t);
+		c->t = NULL;
+		nanosleep(&pause, NULL);
+	}
+}
+
 int conn_open(struct conn *c, const struct config *cfg,
 	      const struct conn_opts *opts)
 {
@@ -341,10 +405,9 @@ int conn_open(struct conn *c, const struct config *cfg,
 		return err;
 	}
 
-	set_deadline(c);
 	err = version_put(&c->v, &c->p.out);
 	if (!err)
-		err = start_transport(c);
+		err = connect_host(c);
 
 	return err;
 }
@@ -518,16 +581,9 @@ static int run_keyed(struct conn *c)
 		if (err != -EAGAIN)
 			return err;
 
-		wait = -1;
-
-		if (c->deadline) {
-			uint64_t now = now_ms();
-
-			if (now >= c->deadline)
-				return -ETIMEDOUT;
-
-			wait = c->deadline - now;
-		}
+		wait = time_left(c);
+		if (!wait)
+			return -ETIMEDOUT;
 
 		packet_out(&c->p, &data, &out_len);
 		err = transport_wait(c->t, out_len, NULL, 0, wait);
@@ -538,15 +594,7 @@ static int run_keyed(struct conn *c)
 
 int conn_keyed(struct conn *c)
 {
-	int err;
-
-	err = run_keyed(c);
-
-	/* The transport's timeout is ConnectTimeout too; the kernel's not. */
-	if (err == -ETIMEDOUT && c->deadline && now_ms() >= c->deadline)
-		c->late = true;
-
-	return err;
+	return note_late(c, run_keyed(c));
 }
 
 int conn_take(struct conn *c, const uint8_t **pl, size_t *len)

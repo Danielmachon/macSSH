@@ -243,6 +243,12 @@ If the host has several addresses they share this time: IPv6 and IPv4
 take turns, each address joins a quarter of a second after the one
 before it, or once that has failed, and the first to connect is used.
 .TP
+.BI ConnectionAttempts " number"
+How often to try to connect, a second apart, if the host cannot be
+reached; 1 is the default.
+Each try looks the host's name up again and has all of ConnectTimeout.
+A name that is not found is not tried again.
+.TP
 .BI UserKnownHostsFile " file ..."
 Default
 .IR "~/.ssh/known_hosts ~/.ssh/known_hosts2" ,

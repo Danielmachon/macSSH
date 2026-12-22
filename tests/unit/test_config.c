@@ -1014,6 +1014,7 @@ TEST(dump)
 		"stricthostkeychecking true\n"
 		"tcpkeepalive true\n"
 		"updatehostkeys false\n"
+		"connectionattempts 1\n"
 		"serveralivecountmax 5\n"
 		"serveraliveinterval 30\n"
 		"ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com\n"

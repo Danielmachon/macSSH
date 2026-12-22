@@ -104,6 +104,7 @@ struct config {
 	int address_family;		/* AF_INET, AF_INET6 or AF_UNSPEC */
 	char *bind_address, *bind_interface;	/* NULL for any */
 	int connect_timeout;		/* seconds; unset or 0 for none */
+	int connection_attempts;
 	struct config_files user_known_hosts, global_known_hosts;
 	int strict;			/* an enum config_strict */
 	int hash_known_hosts;
