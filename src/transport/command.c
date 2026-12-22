@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -8,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -37,6 +39,8 @@ struct command_transport {
 	struct fdio io;
 	char *command;		/* with "exec " in front */
 	pid_t pid;
+	/* The program, child of ours or not; -1 on Linux before 5.3. */
+	int pidfd;
 };
 
 static struct command_transport *to_cmd(const struct transport *t)
@@ -91,6 +95,9 @@ static int cmd_spawn(struct command_transport *ct, int fd)
 	if (!err)
 		err = posix_spawn(&ct->pid, "/bin/sh", &fa, &attr, argv,
 				  environ);
+
+	if (!err)
+		ct->pidfd = syscall(SYS_pidfd_open, ct->pid, 0);
 
 	posix_spawnattr_destroy(&attr);
 	posix_spawn_file_actions_destroy(&fa);
@@ -149,15 +156,33 @@ static int cmd_process(struct transport *t, const struct pollfd *fds,
 	return fdio_check(fds, n);
 }
 
-static bool cmd_reaped(pid_t pid)
+/*
+ * Whether the program has ended; if so, it is reaped. If we have forked
+ * since it started, it is our parent's child or init's: they reap it, and
+ * its pidfd tells, or else that no process has its pid.
+ */
+static bool cmd_ended(const struct command_transport *ct)
 {
+	struct pollfd p = { .fd = ct->pidfd, .events = POLLIN };
 	pid_t r;
 
 	do {
-		r = waitpid(pid, NULL, WNOHANG);
+		r = waitpid(ct->pid, NULL, WNOHANG);
 	} while (r < 0 && errno == EINTR);
 
-	return r != 0;
+	if (r >= 0)
+		return r;
+
+	return ct->pidfd >= 0 ? poll(&p, 1, 0) > 0 : kill(ct->pid, 0) < 0;
+}
+
+/* A pid that is not our child's may be another's by now, a pidfd not. */
+static void cmd_kill(const struct command_transport *ct, int sig)
+{
+	if (ct->pidfd >= 0)
+		syscall(SYS_pidfd_send_signal, ct->pidfd, sig, NULL, 0);
+	else
+		kill(ct->pid, sig);
 }
 
 /* A clock that fails reads as 0, so the waits below end at once. */
@@ -172,12 +197,13 @@ static uint64_t now_ms(void)
 }
 
 /* Whether the program has ended, or ends within @ms. */
-static bool cmd_ends_within(pid_t pid, unsigned int ms)
+static bool cmd_ends_within(const struct command_transport *ct,
+			    unsigned int ms)
 {
 	struct timespec step = { 0, CMD_POLL_MS * NS_PER_MS };
 	uint64_t end = now_ms() + ms;
 
-	while (!cmd_reaped(pid)) {
+	while (!cmd_ended(ct)) {
 		if (now_ms() >= end)
 			return false;
 
@@ -195,20 +221,20 @@ static bool cmd_ends_within(pid_t pid, unsigned int ms)
  * down, being stuck in I/O, is not waited for longer than CMD_KILL_MS:
  * it is reaped once we end.
  */
-static void cmd_reap(pid_t pid)
+static void cmd_reap(const struct command_transport *ct)
 {
-	if (cmd_ends_within(pid, CMD_CLOSE_MS))
+	if (cmd_ends_within(ct, CMD_CLOSE_MS))
 		return;
 
-	kill(pid, SIGHUP);
+	cmd_kill(ct, SIGHUP);
 
-	if (cmd_reaped(pid))
+	if (cmd_ended(ct))
 		return;
 
-	kill(pid, SIGKILL);
+	cmd_kill(ct, SIGKILL);
 
 	/* If it has not ended by then, it is left for when we end. */
-	(void)cmd_ends_within(pid, CMD_KILL_MS);
+	(void)cmd_ends_within(ct, CMD_KILL_MS);
 }
 
 static void cmd_close(struct transport *t)
@@ -218,7 +244,10 @@ static void cmd_close(struct transport *t)
 	fdio_close(&ct->io);
 
 	if (ct->pid > 0)
-		cmd_reap(ct->pid);
+		cmd_reap(ct);
+
+	if (ct->pidfd >= 0)
+		close(ct->pidfd);
 
 	free(ct->command);
 	free(ct);
@@ -252,6 +281,7 @@ int transport_command_new(struct transport **tp, const char *command)
 	ct->t.state = TRANSPORT_NEW;
 	ct->io.in = -1;
 	ct->io.out = -1;
+	ct->pidfd = -1;
 	len = strlen("exec ") + strlen(command) + 1;
 	ct->command = malloc(len);
 	if (!ct->command) {

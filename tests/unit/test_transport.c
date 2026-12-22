@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -26,6 +27,8 @@
 #include "../../src/transport/internal.h"
 
 #define NO_CLOSE	SIZE_MAX
+/* More than these tests ever have open. */
+#define FDS_LOOKED_AT	64
 
 /* Where the tests' files go. */
 static char dir[TEST_DIR_MAX];
@@ -988,10 +991,59 @@ static struct transport *command(const char *cmd)
 	return t;
 }
 
+/*
+ * A program that a process other than its parent closes, as after macssh
+ * -f: how long that took in ms, and how the program ended in @status.
+ */
+static uint64_t close_as_other(const char *cmd, int *status)
+{
+	struct transport *t = command(cmd);
+	uint64_t t0 = now_ms(), took;
+	pid_t pid, closer, ended = 0;
+	char buf[16];
+
+	CHECK(read_line(t, buf, sizeof(buf)) > 0);
+	pid = atoi(buf);
+	CHECK(pid > 0);
+	closer = fork();
+	CHECK(closer >= 0);
+
+	if (!closer) {
+		transport_close(t);
+		_exit(EXIT_SUCCESS);
+	}
+
+	/* Reap it as soon as it ends, as its parent or init would. */
+	while (!waitpid(closer, NULL, WNOHANG)) {
+		if (!ended)
+			ended = waitpid(pid, status, WNOHANG);
+
+		usleep(1000);
+	}
+
+	took = now_ms() - t0;
+	CHECK_EQ(ended ? ended : waitpid(pid, status, WNOHANG), pid);
+	transport_close(t);
+
+	return took;
+}
+
+/* How many of the first descriptors are open. */
+static int open_fds(void)
+{
+	int n = 0;
+
+	for (int fd = 0; fd < FDS_LOOKED_AT; fd++)
+		n += fcntl(fd, F_GETFD) >= 0;
+
+	return n;
+}
+
 /* The command transport on its own terms. */
 TEST(command_transport)
 {
 	char buf[256], *line, path[TEST_DIR_MAX + 8], cmd[2 * TEST_DIR_MAX];
+	int status = 0, open_before = open_fds();
 	unsigned long long ignored = ~0ULL;
 	struct transport *t;
 	uint64_t t0;
@@ -1048,6 +1100,12 @@ TEST(command_transport)
 	CHECK_EQ(kill(pid, 0), -1);
 	CHECK_EQ(errno, ESRCH);
 
+	/* The same if it is not our child: ended, or waited for. */
+	CHECK(close_as_other("sh -c 'echo $$; exec sleep 77'", &status) >= 500);
+	CHECK(WIFSIGNALED(status));
+	CHECK(close_as_other("sh -c 'echo $$; exec sleep 0.1'", &status) < 450);
+	CHECK(WIFEXITED(status));
+
 	/*
 	 * What was sent last still reaches a program that takes a while
 	 * to pass it on once its input ends, and closing does not wait
@@ -1068,6 +1126,7 @@ TEST(command_transport)
 		fclose(f);
 
 	unlink(path);
+	CHECK_EQ(open_fds(), open_before);
 }
 
 TEST(suite)
