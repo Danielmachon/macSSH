@@ -434,7 +434,11 @@ static int run(struct conn *c)
 			return c->s.err;
 
 		moved |= carry(&c->s.p, &c->p);
-		while ((err = packet_next(&c->p, &pl, &len)) == 0) {
+		err = -EAGAIN;
+
+		/* A question about the host key holds what comes after. */
+		while (!kex_waiting(&c->k) &&
+		       (err = packet_next(&c->p, &pl, &len)) == 0) {
 			err = kex_recv(&c->k, pl, len);
 			if (err == KEX_PASS)
 				c->passed[pl[0]]++;
@@ -442,7 +446,7 @@ static int run(struct conn *c)
 				return err;
 		}
 
-		if (err != -EAGAIN)
+		if (err && err != -EAGAIN)
 			return err;
 	}
 
@@ -486,6 +490,7 @@ static void check_clean(const struct kex *k)
 
 	CHECK(!k->kem);
 	CHECK(!k->recv_aead);
+	CHECK(!k->send_aead);
 	CHECK_EQ(k->i_c.len, 0);
 	CHECK_EQ(k->i_s.len, 0);
 	CHECK_MEM(k->c_init, zero, sizeof(zero));
@@ -819,6 +824,73 @@ TEST(host_key_refused)
 	conn_free(&c);
 }
 
+/*
+ * A person is asked: nothing of ours goes until the verdict, and then
+ * the exchange ends as if the key had been taken, or refused, at once.
+ */
+TEST(host_key_asked)
+{
+	static const uint8_t early[] = {
+		SSH_MSG_NEWKEYS, SSH_MSG_IGNORE, SSH_MSG_KEXINIT,
+	};
+	struct conn c;
+
+	conn_init(&c, NULL);
+	CHECK(!kex_waiting(&c.k));
+	CHECK_EQ(kex_host_key_verdict(&c.k, 0), -EINVAL);
+	c.host_key_ret = KEX_HOST_KEY_ASKED;
+	CHECK_EQ(first_kex(&c), 0);
+	CHECK(kex_waiting(&c.k) && kex_busy(&c.k));
+	CHECK_EQ(c.k.done, 0);
+	CHECK_EQ(kex_rekey(&c.k), -EBUSY);
+	CHECK_EQ(c.s.got[SSH_MSG_NEWKEYS], 0);
+	CHECK_EQ(kex_host_key_verdict(&c.k, 0), 0);
+	CHECK(!kex_waiting(&c.k));
+	CHECK_EQ(run(&c), 0);
+	CHECK_EQ(c.k.done, 1);
+	CHECK_EQ(c.s.got[SSH_MSG_NEWKEYS], 1);
+	check_clean(&c.k);
+	check_service(&c);
+	CHECK_EQ(kex_host_key_verdict(&c.k, 0), -EINVAL);
+
+	/* Not asked again in a rekey. */
+	CHECK_EQ(kex_rekey(&c.k), 0);
+	CHECK_EQ(run(&c), 0);
+	CHECK_EQ(c.k.done, 2);
+	CHECK_EQ(c.host_key_calls, 1);
+	check_service(&c);
+	conn_free(&c);
+
+	conn_init(&c, NULL);
+	c.host_key_ret = KEX_HOST_KEY_ASKED;
+	CHECK_EQ(first_kex(&c), 0);
+	CHECK_EQ(kex_host_key_verdict(&c.k, -EACCES), -EACCES);
+	CHECK_EQ(c.k.why, KEX_HOST_KEY_REFUSED);
+	CHECK_EQ(run(&c), -EACCES);
+	CHECK_EQ(c.s.got[SSH_MSG_NEWKEYS], 0);
+	check_clean(&c.k);
+	CHECK_EQ(kex_host_key_verdict(&c.k, 0), -EACCES);
+	conn_free(&c);
+
+	/* Any message given meanwhile ends it, whatever the verdict then. */
+	for (size_t i = 0; i < ARRAY_SIZE(early); i++) {
+		conn_init(&c, NULL);
+		c.host_key_ret = KEX_HOST_KEY_ASKED;
+		CHECK_EQ(first_kex(&c), 0);
+		CHECK_EQ(kex_recv(&c.k, &early[i], 1), -EPROTO);
+		CHECK_EQ(kex_host_key_verdict(&c.k, 0), -EPROTO);
+		all_to_server(&c);
+		CHECK_EQ(c.s.got[SSH_MSG_NEWKEYS], 0);
+		conn_free(&c);
+	}
+
+	/* Freed while the person is asked. */
+	conn_init(&c, NULL);
+	c.host_key_ret = KEX_HOST_KEY_ASKED;
+	CHECK_EQ(first_kex(&c), 0);
+	conn_free(&c);
+}
+
 /* What the server's KEXINIT lacks refuses it, and nothing follows. */
 TEST(refused_kexinit)
 {
@@ -1061,6 +1133,7 @@ int main(void)
 	RUN(busy);
 	RUN(bad_reply);
 	RUN(host_key_refused);
+	RUN(host_key_asked);
 	RUN(refused_kexinit);
 	RUN(order);
 	RUN(no_version);

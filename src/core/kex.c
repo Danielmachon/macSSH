@@ -85,6 +85,8 @@ static void kex_reset(struct kex *k)
 	mem_wipe(k->c_init, sizeof(k->c_init));
 	crypto_aead_free(k->recv_aead);
 	k->recv_aead = NULL;
+	crypto_aead_free(k->send_aead);
+	k->send_aead = NULL;
 	k->got_kexinit = false;
 	k->state = KEX_IDLE;
 }
@@ -329,16 +331,34 @@ static int new_keys(struct kex *k, const uint8_t *key, const uint8_t *h,
 	return err;
 }
 
+/* The host key is taken: NEWKEYS, and our new key from there on. */
+static int send_newkeys(struct kex *k)
+{
+	static const uint8_t newkeys = SSH_MSG_NEWKEYS;
+	struct crypto_aead *send = k->send_aead;
+	int err;
+
+	err = packet_send(k->p, &newkeys, 1);
+	if (err)
+		return err;
+
+	/* The packet layer has it now, and frees it. */
+	k->send_aead = NULL;
+	err = packet_set_send_key(k->p, send);
+	if (!err)
+		k->state = KEX_NEWKEYS;
+
+	return err;
+}
+
 /*
  * The client's side of the server's reply: derive K, check that the
- * host key signed H, ask about the key, then send NEWKEYS and switch to
- * the new send key.
+ * host key signed H, make the new keys, and ask about the host key;
+ * once it is taken, now or later, NEWKEYS goes.
  */
 static int recv_reply(struct kex *k, const uint8_t *payload, size_t len)
 {
-	static const uint8_t newkeys = SSH_MSG_NEWKEYS;
 	uint8_t key[CRYPTO_KEM_K_LEN], h[KEX_HASH_LEN];
-	struct crypto_aead *send = NULL;
 	enum kex_refusal why = KEX_OK;
 	struct kex_hash_input in;
 	struct kex_reply rp;
@@ -383,41 +403,53 @@ static int recv_reply(struct kex *k, const uint8_t *payload, size_t len)
 	}
 
 	if (!k->done) {
+		memcpy(k->session_id, h, sizeof(h));
 		err = k->host_key(k->host_key_arg, rp.pub, CRYPTO_SIG_PUB_LEN);
-		if (err) {
+		if (err == KEX_HOST_KEY_ASKED) {
+			k->state = KEX_VERDICT;
+		} else if (err) {
 			why = KEX_HOST_KEY_REFUSED;
 			goto out;
 		}
 
 		memcpy(k->host_pub, rp.pub, CRYPTO_SIG_PUB_LEN);
-		memcpy(k->session_id, h, sizeof(h));
 	} else if (memcmp(k->host_pub, rp.pub, CRYPTO_SIG_PUB_LEN)) {
 		err = -EPERM;
 		why = KEX_HOST_KEY_CHANGED;
 		goto out;
 	}
 
-	err = new_keys(k, key, h, &send);
-	if (!err)
-		err = packet_send(k->p, &newkeys, 1);
-
-	if (err)
-		goto out;
-
-	err = packet_set_send_key(k->p, send);
-	send = NULL;
-
-	if (err)
-		goto out;
-
-	k->state = KEX_NEWKEYS;
+	/* Made now, so that K need not be kept for the verdict. */
+	err = new_keys(k, key, h, &k->send_aead);
+	if (!err && k->state != KEX_VERDICT)
+		err = send_newkeys(k);
 
 out:
-	crypto_aead_free(send);
 	mem_wipe(key, sizeof(key));
 	mem_wipe(h, sizeof(h));
 
 	return err ? kex_fail(k, err, why) : 0;
+}
+
+bool kex_waiting(const struct kex *k)
+{
+	return k->state == KEX_VERDICT;
+}
+
+int kex_host_key_verdict(struct kex *k, int err)
+{
+	if (k->err)
+		return k->err;
+
+	if (!kex_waiting(k))
+		return -EINVAL;
+
+	if (err)
+		return kex_fail(k, err, KEX_HOST_KEY_REFUSED);
+
+	err = send_newkeys(k);
+
+	return err ? kex_fail(k, err, KEX_OK) : 0;
 }
 
 int kex_put_blob(struct buf *out, const uint8_t *data, size_t len)
@@ -646,6 +678,10 @@ int kex_recv(struct kex *k, const uint8_t *payload, size_t len)
 
 	if (!len)
 		return kex_fail(k, -EBADMSG, KEX_OK);
+
+	/* Nothing goes past the question about the host key. */
+	if (kex_waiting(k))
+		return kex_fail(k, -EPROTO, KEX_OK);
 
 	k->ext_info_next = false;
 	type = payload[0];
