@@ -71,6 +71,8 @@ for c in $(git rev-list --reverse "$base..$head"); do
 	git checkout -q "$c"
 	if make -j"$(nproc)" check >"$log" 2>&1; then
 		echo "ok   $(git log -1 --format='%h %s' "$c")"
+		# For run.sh, which refuses tests that skip themselves.
+		grep -aF 'not tested' "$log" | sort -u
 	else
 		echo "FAIL $(git log -1 --format='%h %s' "$c")"
 		tail -n 40 "$log"

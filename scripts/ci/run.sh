@@ -5,12 +5,52 @@
 # into an error annotation as well as the log, so that it can be read
 # where the full log cannot.
 #
+# A test that cannot run on a machine says so in a line with "not tested"
+# and passes. Here that is an error, unless skips.txt allows it.
+#
 # usage: run.sh TITLE COMMAND [ARG...]
 
 set -u
 
 # The lines of output an annotation keeps.
 TAIL_LINES=80
+
+SKIPS=$(dirname "$0")/skips.txt
+
+# Print the lines of the log $1 about tests that did not run and that
+# skips.txt does not allow for the step $2.
+skipped()
+{
+	grep -aF 'not tested' "$1" | sort -u | while IFS= read -r line; do
+		allowed=
+		while IFS='|' read -r step text; do
+			case $step in
+			''|'#'*) continue ;;
+			esac
+			case $2 in
+			"$step"*) ;;
+			*) continue ;;
+			esac
+			case $line in
+			*"$text"*) allowed=1 ;;
+			esac
+		done <"$SKIPS"
+		[ -n "$allowed" ] || printf '%s\n' "$line"
+	done
+}
+
+# Put stdin into an error annotation with the title $1.
+annotate()
+{
+	msg=$(sed 's/%/%25/g; s/\r/%0D/g' | awk '{ printf "%s%%0A", $0 }')
+	echo "::error title=$1::$msg"
+}
+
+# A line without a text would allow every skip of its step.
+if grep -vE '^(#.*)?$' "$SKIPS" | grep -vE '^[^|]+\|.*[^[:space:]]'; then
+	echo "run.sh: skips.txt: a line above is not STEP|TEXT" >&2
+	exit 1
+fi
 
 title=$1
 shift
@@ -20,9 +60,13 @@ runuser -u ci -- env HOME=/home/ci USER=ci LOGNAME=ci "$@" >"$log" 2>&1
 status=$?
 cat "$log"
 if [ "$status" -ne 0 ]; then
-	msg=$(tail -n "$TAIL_LINES" "$log" |
-	      sed 's/%/%25/g; s/\r/%0D/g' | awk '{ printf "%s%%0A", $0 }')
-	echo "::error title=$title::$msg"
+	tail -n "$TAIL_LINES" "$log" | annotate "$title"
+else
+	skips=$(skipped "$log" "$title")
+	if [ -n "$skips" ]; then
+		echo "$skips" | annotate "$title: tests that did not run"
+		status=1
+	fi
 fi
 rm -f "$log"
 exit "$status"
