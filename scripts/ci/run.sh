@@ -47,8 +47,9 @@ annotate()
 }
 
 # A line without a text would allow every skip of its step.
-if grep -vE '^(#.*)?$' "$SKIPS" | grep -vE '^[^|]+\|.*[^[:space:]]'; then
-	echo "run.sh: skips.txt: a line above is not STEP|TEXT" >&2
+bad=$(grep -vE '^(#.*)?$' "$SKIPS" | grep -vE '^[^|]+\|.*[^[:space:]]')
+if [ -n "$bad" ]; then
+	echo "$bad" | annotate "skips.txt: a line is not STEP|TEXT"
 	exit 1
 fi
 
