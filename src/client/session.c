@@ -464,6 +464,29 @@ static int status(const struct run *r)
 	return SESSION_EXIT_ERROR;
 }
 
+/*
+ * The connection is gone: write out what came before that, for as long
+ * as whoever reads it takes.
+ */
+static void drain(struct run *r)
+{
+	int err = 0;
+
+	while (!err && (r->out.len || r->err.len)) {
+		struct pollfd fds[] = {
+			{ r->out.len ? r->o->out : -1, POLLOUT, 0 },
+			{ r->err.len ? r->o->err : -1, POLLOUT, 0 },
+		};
+
+		if (poll(fds, ARRAY_SIZE(fds), -1) < 0 && errno != EINTR)
+			return;
+
+		err = flush(r, r->o->out, &r->out, &r->out_gone);
+		if (!err)
+			err = flush(r, r->o->err, &r->err, &r->err_gone);
+	}
+}
+
 int session_run(struct conn *c, const struct session_opts *o)
 {
 	const int std[TTY_STD_FDS] = { o->in, o->out, o->err };
@@ -484,6 +507,13 @@ int session_run(struct conn *c, const struct session_opts *o)
 	err = channel_open(&r.ch, &c->p);
 	if (!err)
 		err = loop(&r);
+
+	if (err)
+		drain(&r);
+
+	/* The session was over: how the connection ends changes nothing. */
+	if (r.ch.state == CHANNEL_DONE && err != -ECONNREFUSED)
+		err = 0;
 
 	/* The terminal back first, for what is said now. */
 	tty_restore();

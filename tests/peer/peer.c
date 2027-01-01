@@ -14,6 +14,7 @@
  *			of what the next action sends
  *	chunk N MS	from now on write N bytes at a time, MS
  *			milliseconds apart; 0 for all at once
+ *	together N	send what the next N actions do in one piece
  *	sleep MS	wait, or end if the other side closes meanwhile
  *	close		close the stream and end
  *	expect-version	read the other side's identification line
@@ -72,6 +73,7 @@ struct peer {
 	size_t chunk;
 	long chunk_ms;
 	unsigned int lineno;
+	long together;		/* actions whose bytes are still to join */
 	struct kex k;
 	struct crypto_sig_key *key;	/* NULL until the first kex */
 };
@@ -151,6 +153,9 @@ static void flush(struct peer *pr)
 		pr->send.data[pr->flip / 8] ^= 0x80 >> pr->flip % 8;
 		pr->flip = -1;
 	}
+
+	if (pr->together > 0 && --pr->together)
+		return;
 
 	for (off = 0; off < pr->send.len; off += n) {
 		n = pr->send.len - off;
@@ -639,6 +644,8 @@ static void run_action(struct peer *pr, char *s)
 	} else if (!strcmp(s, "chunk")) {
 		pr->chunk = parse_number(pr, arg, &end);
 		pr->chunk_ms = parse_number(pr, end, &end);
+	} else if (!strcmp(s, "together")) {
+		pr->together = parse_number(pr, arg, &end);
 	} else if (!strcmp(s, "sleep")) {
 		sleep_open(pr, parse_number(pr, arg, &end));
 	} else if (!strcmp(s, "close")) {
