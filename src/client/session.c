@@ -493,6 +493,19 @@ static void drain(struct run *r)
 	}
 }
 
+/*
+ * Whether all of the command's output had come when the connection was
+ * lost with @err, so that a status the server gave still holds: without
+ * the output's end a part of it may be missing, which a status of 0 would
+ * hide. If we ended the connection for what the server sent, none holds.
+ */
+static bool output_whole(const struct run *r, int err)
+{
+	bool lost = err == -ECONNRESET || err == -ETIMEDOUT || err == -ENOLINK;
+
+	return lost && r->ch.eof_rcvd;
+}
+
 int session_run(struct conn *c, const struct session_opts *o)
 {
 	const int std[TTY_STD_FDS] = { o->in, o->out, o->err };
@@ -528,7 +541,8 @@ int session_run(struct conn *c, const struct session_opts *o)
 		log_err("%s would not open a session: %s", c->name, r.ch.text);
 	else if (err)
 		conn_explain(c, err);
-	else
+
+	if (!err || output_whole(&r, err))
 		ret = status(&r);
 
 out:

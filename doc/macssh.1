@@ -305,6 +305,10 @@ accepted.
 .B 255
 Any other error: usage, configuration, the connection, login, or the
 remote command ended by a signal.
+.PP
+If the connection is lost when the command has ended and all of its output
+has come, macssh says so, and the exit status is still the command's. If
+it is lost before that, some of the output may be missing, and it is 255.
 .SH FILES
 .TP
 .I ~/.config/macssh/config
