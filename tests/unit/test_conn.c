@@ -31,6 +31,14 @@
 #define KEXED		"version\nexpect-version\nhostkey " SEED_HEX \
 			"\nkex\nexpect 1\n"
 
+/* The type and key of a line that was cut. */
+#define BAD_KEY		KEX_HOST_KEY_ALG " AAAA"
+/* What is said of one that is revoked, before its place and after. */
+#define MAYBE		" may be the one that is revoked in "
+#define DAMAGED		": the key there cannot be read"
+/* And after the place of any other. */
+#define UNREADABLE	", but the key there cannot be read"
+
 static char peer_path[4096], dir[TEST_DIR_MAX];
 static char user_file[TEST_DIR_MAX + 32], ssh_dir[TEST_DIR_MAX + 8];
 static uint8_t pub[CRYPTO_SIG_PUB_LEN], other[CRYPTO_SIG_PUB_LEN];
@@ -441,6 +449,122 @@ TEST(revoked_elsewhere)
 	check_said("is revoked in /dev/fd/");
 	done(&r);
 	close(fds[0]);
+}
+
+/* Lines for the host whose key cannot be read. */
+TEST(damaged_lines)
+{
+	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
+	char text[3 * KH_ENTRY_MAX], want[sizeof(user_file) + 128];
+	static const char *const port[] = { "Port 2222", NULL };
+	static const char *const accept_new[] = {
+		"StrictHostKeyChecking accept-new", NULL,
+	};
+	static const struct {
+		const char *const *opts;
+		const char *known;
+		/* How it is taken, and what is said of which line. */
+		enum conn_key key;
+		int line;
+		const char *before, *after;
+	} t[] = {
+		/* It is not a new host, so a person has to say so. */
+		{ accept_new, "testhost " BAD_KEY "\n", CONN_KEY_REFUSED, 1,
+		  "testhost is known in ", UNREADABLE },
+		{ yes, "testhost " BAD_KEY "\n", CONN_KEY_REFUSED, 1,
+		  "testhost is known in ", UNREADABLE },
+		{ NULL, "testhost " BAD_KEY "\n", CONN_KEY_REFUSED, 1,
+		  "testhost is known in ", UNREADABLE },
+		{ accept_new, "testhost " BAD_KEY "\ntesthost KEY\n",
+		  CONN_KEY_KNOWN, 0, NULL, NULL },
+		{ accept_new, "testhost " BAD_KEY "\ntesthost OTHER\n",
+		  CONN_KEY_REFUSED, 2, ", but ", " has " },
+		/* The revoked key may be this one, whatever else is known. */
+		{ accept_new, "@revoked testhost " BAD_KEY "\n",
+		  CONN_KEY_REFUSED, 1, MAYBE, DAMAGED },
+		{ NULL, "testhost KEY\n@revoked * " BAD_KEY "\n",
+		  CONN_KEY_REFUSED, 2, MAYBE, DAMAGED },
+		{ NULL, "testhost OTHER\n@revoked testhost " BAD_KEY "\n",
+		  CONN_KEY_REFUSED, 2, MAYBE, DAMAGED },
+		{ NULL, "@revoked testhost " BAD_KEY "\n"
+			"@revoked testhost KEY\n", CONN_KEY_REFUSED, 2,
+		  " is revoked in ", "\n" },
+		/* On every port, if the line has none. */
+		{ port, "[testhost]:2222 KEY\n@revoked testhost " BAD_KEY "\n",
+		  CONN_KEY_REFUSED, 2, MAYBE, DAMAGED },
+		{ port, "[testhost]:2222 KEY\n@revoked [testhost]:2223 "
+			BAD_KEY "\n", CONN_KEY_KNOWN, 0, NULL, NULL },
+	};
+	struct run r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
+		snprintf(text, sizeof(text), "%s", with_keys(t[i].known));
+		put_known(text, 0600);
+		run(&r, KEXED, t[i].opts, false);
+		CHECK_EQ(r.err, t[i].line ? -EPERM : 0);
+		CHECK_EQ(r.c.key, t[i].key);
+
+		if (t[i].line) {
+			snprintf(want, sizeof(want), "%s%s:%d%s", t[i].before,
+				 user_file, t[i].line, t[i].after);
+			check_said(want);
+		} else {
+			CHECK(!said[0]);
+		}
+
+		done(&r);
+		CHECK(!strcmp(known_text(), text));
+	}
+
+	put_known(NULL, 0);
+}
+
+/* What is said of such a line next to other things, and to a probe. */
+TEST(damaged_and_more)
+{
+	char global[sizeof(user_file) + sizeof("GlobalKnownHostsFile ")];
+	static const char *const accept_new[] = {
+		"StrictHostKeyChecking accept-new", NULL,
+	};
+	const char *const global_only[] = {
+		"UserKnownHostsFile none", global, NULL,
+	};
+	struct run r;
+
+	/* With another type, or another key, each line is said. */
+	put_known(with_keys("testhost ssh-rsa AAAA\ntesthost " BAD_KEY "\n"),
+		  0600);
+	run(&r, KEXED, accept_new, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said(":1, which macSSH cannot check this key against");
+	check_said(":2" UNREADABLE);
+	done(&r);
+	put_known(with_keys("testhost " BAD_KEY "\ntesthost OTHER\n"), 0600);
+	run(&r, KEXED, NULL, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said(":1" UNREADABLE);
+	check_said("remove line 2 of ");
+	done(&r);
+
+	/* So it is if the key could not be remembered anyway. */
+	put_known("testhost " BAD_KEY "\n", 0600);
+	snprintf(global, sizeof(global), "GlobalKnownHostsFile %s", user_file);
+	run(&r, KEXED, global_only, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said(":1" UNREADABLE);
+	check_said("cannot be remembered");
+	done(&r);
+
+	/* A probe shows the line to put in its place, but not if revoked. */
+	run(&r, KEXED, NULL, true);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_PROBED);
+	check_said(":1" UNREADABLE);
+	done(&r);
+	put_known("@revoked testhost " BAD_KEY "\n", 0600);
+	run(&r, KEXED, NULL, true);
+	CHECK_EQ(r.err, -EPERM);
+	done(&r);
 }
 
 TEST(refused)
@@ -1156,6 +1280,24 @@ TEST(prompt)
 	CHECK(!strcmp(known_text(), text));
 	done(&r);
 
+	/* The same for one whose line cannot be read. */
+	put_known("testhost " BAD_KEY "\n", 0600);
+	run_asked(&r, &t, KEXED, NULL, say_yes, 0);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(r.c.key, CONN_KEY_ADDED);
+	check_shown(&t, "testhost is known in ");
+	check_shown(&t, ":1" UNREADABLE ", so this one");
+	CHECK(!said[0]);
+	done(&r);
+
+	/* And for both. */
+	put_known("testhost ssh-rsa AAAA\ntesthost " BAD_KEY "\n", 0600);
+	run_asked(&r, &t, KEXED, NULL, say_no, 0);
+	CHECK_EQ(r.err, -EPERM);
+	check_shown(&t, ":1, which macSSH cannot check this key against.");
+	check_shown(&t, ":2" UNREADABLE);
+	done(&r);
+
 	/* Not asked when the key could not be kept, or must be known. */
 	put_known("", 0600);
 	run_asked(&r, &t, KEXED, none, say_yes, 0);
@@ -1265,6 +1407,8 @@ int main(int argc, char **argv)
 	RUN(port);
 	RUN(revoked_on_every_port);
 	RUN(revoked_elsewhere);
+	RUN(damaged_lines);
+	RUN(damaged_and_more);
 	RUN(refused);
 	RUN(probe);
 	RUN(endless_line);
