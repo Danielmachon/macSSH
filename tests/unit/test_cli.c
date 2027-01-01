@@ -7,13 +7,16 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pty.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "test.h"
 #include "../lib/tmpdir.h"
+#include "../lib/userkey.h"
 #include "client/hostkey.h"
 #include "client/knownhosts.h"
 #include "crypto/crypto.h"
@@ -27,6 +30,22 @@
 #define KEXED		"version\nexpect-version\nhostkey " SEED_HEX \
 			"\nkex\nexpect 1\n"
 #define NO_STRICT	"version\nexpect-version\nkex no-strict\nsleep 2000\n"
+/* Any login is taken, and a command that ends with 3 after our EOF. */
+#define COMMAND		"version\nexpect-version\nhostkey " SEED_HEX \
+			"\nkex\n" \
+			"expect 5\npacket 06 0000000c " \
+			"7373682d7573657261757468\n" \
+			"expect 50\npacket 34\n" \
+			"expect 90\n" \
+			"packet 5b 00000000 00000005 00001000 00001000\n" \
+			"expect 98\npacket 63 00000000\n" \
+			"packet 5e 00000000 00000003 6f7574\n" \
+			"expect 96\n" \
+			"packet 62 00000000 0000000b " \
+			"657869742d737461747573 00 00000003\n" \
+			"packet 60 00000000\npacket 61 00000000\n" \
+			"expect 97\n"
+#define COMMAND_STATUS	3
 #define SIG_FLIP	"version\nexpect-version\nkex sig-flip\nsleep 2000\n"
 
 #define ARGS_MAX	32
@@ -48,6 +67,19 @@ static const char *locale_env;
 static bool no_home, full_stdout;
 static const char *home_env;
 
+/*
+ * The stdin of the next runs: as it is here, or one that cannot be read:
+ * a file that gives EIO, as of a bad disk, one that is open for writing
+ * only, or a terminal, for nohup, which makes it the latter, or for a
+ * program left in the background.
+ */
+static enum {
+	IN_OURS, IN_BAD_FILE, IN_WRITE_ONLY, IN_NOHUP, IN_BACKGROUND, INS
+} in_kind;
+static int bad_file;
+/* A server that runs COMMAND, for these runs. */
+static char proxy_command[8192];
+
 struct result {
 	int status;	/* the exit status, or -1 */
 	char out[OUT_MAX], err[OUT_MAX];
@@ -63,6 +95,70 @@ static void slurp(FILE *f, char *out)
 	fclose(f);
 }
 
+/*
+ * Go on in the background of the terminal at @fd, in a group of processes
+ * that no shell waits for: our session's leader, which stays, is not a
+ * parent of any of them. It ends with the status of the process that goes
+ * on.
+ */
+static void go_to_background(int fd)
+{
+	uint8_t status = EXIT_FAILURE;
+	int ends[2], st;
+	pid_t pid;
+
+	if (ioctl(fd, TIOCSCTTY, 0) || pipe(ends))
+		_exit(EXIT_FAILURE);
+
+	if (fork()) {
+		close(ends[1]);
+		_exit(read(ends[0], &status, 1) == 1 ? status : EXIT_FAILURE);
+	}
+
+	/* The parent of the group ends first. */
+	pid = getpid();
+
+	if (fork())
+		_exit(EXIT_SUCCESS);
+
+	setpgid(0, 0);
+
+	while (getppid() == pid)
+		usleep(1000);
+
+	pid = fork();
+
+	if (!pid)
+		return;
+
+	if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st))
+		status = WEXITSTATUS(st);
+
+	_exit(write(ends[1], &status, 1) != 1);
+}
+
+/* Set up the stdin that is asked for, in a process of its own. */
+static void set_stdin(void)
+{
+	int fd, master;
+
+	if (in_kind == IN_OURS)
+		return;
+
+	if (in_kind == IN_BAD_FILE)
+		fd = bad_file;
+	else if (in_kind == IN_WRITE_ONLY)
+		fd = open("/dev/null", O_WRONLY);
+	else if (openpty(&master, &fd, NULL, NULL, NULL) ||
+		 write(master, "typed\n", 6) != 6)
+		_exit(EXIT_FAILURE);
+
+	dup2(fd, STDIN_FILENO);
+
+	if (in_kind == IN_BACKGROUND)
+		go_to_background(fd);
+}
+
 /* Run macssh with @args, in a session of its own: no terminal. */
 static void run(struct result *res, const char *const *args)
 {
@@ -73,6 +169,13 @@ static void run(struct result *res, const char *const *args)
 	pid_t pid;
 
 	CHECK(out && err);
+
+	if (in_kind == IN_NOHUP) {
+		argv[n++] = "/bin/sh";
+		argv[n++] = "-c";
+		argv[n++] = "exec nohup \"$0\" \"$@\"";
+	}
+
 	argv[n++] = macssh_path;
 
 	/* Whatever this machine has there is not the test's. */
@@ -112,7 +215,8 @@ static void run(struct result *res, const char *const *args)
 		dup2(full_stdout ? open("/dev/full", O_WRONLY) : fileno(out),
 		     STDOUT_FILENO);
 		dup2(fileno(err), STDERR_FILENO);
-		execve(macssh_path, argv, envp);
+		set_stdin();
+		execve(argv[0], argv, envp);
 		_exit(EXIT_FAILURE);
 	}
 
@@ -423,6 +527,43 @@ TEST(outcomes)
 }
 
 /*
+ * A stdin that gives nothing, as it cannot be read, is at its end: the
+ * command runs, and is told so.
+ */
+TEST(no_input)
+{
+	char key[PATH_SIZE], identity[2 * PATH_SIZE];
+	struct result r;
+
+	snprintf(key, sizeof(key), "%s/key", dir);
+	snprintf(identity, sizeof(identity), "IdentityFile %s", key);
+	put_file(key, test_user_key);
+	put_file(known, line_for("testhost"));
+
+	for (in_kind = IN_WRITE_ONLY; in_kind < INS; in_kind++) {
+		MACSSH(&r, "-F", "none", "-o", proxy_command, "-o", identity,
+		       "testhost", "cmd");
+
+		if (r.status != COMMAND_STATUS)
+			fprintf(stderr, "stdin %d: %s\n", in_kind, r.err);
+
+		CHECK_EQ(r.status, COMMAND_STATUS);
+		CHECK(!strcmp(r.out, "out"));
+	}
+
+	/* A file that could not be read had some: our memory has none at 0. */
+	bad_file = open("/proc/self/mem", O_RDONLY);
+	CHECK(bad_file >= 0);
+	in_kind = IN_BAD_FILE;
+	MACSSH(&r, "-F", "none", "-o", proxy_command, "-o", identity,
+	       "testhost", "cmd");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "Input/output error");
+	close(bad_file);
+	in_kind = IN_OURS;
+}
+
+/*
  * The server's words as text in a UTF-8 locale, but for what could
  * reorder or end the line; in any other, escaped.
  */
@@ -612,6 +753,7 @@ int main(int argc, char **argv)
 	CHECK_EQ(hostkey_fingerprint(pub, fp), 0);
 
 	make_proxy(proxy, sizeof(proxy), "kexed", KEXED);
+	make_proxy(proxy_command, sizeof(proxy_command), "command", COMMAND);
 	make_proxy(proxy_no_strict, sizeof(proxy_no_strict), "no-strict",
 		   NO_STRICT);
 	make_proxy(proxy_closes, sizeof(proxy_closes), "closes", "close\n");
@@ -635,6 +777,7 @@ int main(int argc, char **argv)
 	RUN(changed);
 	RUN(user);
 	RUN(levels);
+	RUN(no_input);
 	RUN(home);
 	crypto_exit();
 
