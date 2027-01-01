@@ -22,7 +22,7 @@
 #include "client/keyfile.h"
 #include "util/mem.h"
 
-#define OPENSSH		"openssh-10.6p2"
+#define OPENSSH		"openssh-10.7p1"
 #define PATH_SIZE	4352
 /* The agent has 10 s to answer, in steps of 10 ms. */
 #define WAIT_STEPS	1000

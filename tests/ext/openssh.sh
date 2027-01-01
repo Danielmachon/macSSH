@@ -10,8 +10,9 @@
 
 set -eu
 
-VER=10.6p2
-SHA256=9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b
+# The file named 10.7p2 is the same one: both unpack to openssh-10.7p1.
+VER=10.7p1
+SHA256=16f91007ae0b9730bafaa2d5f2ecf085e03e815d2c4283c325b4bfbb20d12460
 URL=https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable
 
 here=$(cd "$(dirname "$0")" && pwd)
