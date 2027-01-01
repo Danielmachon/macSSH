@@ -423,6 +423,41 @@ TEST(outcomes)
 }
 
 /*
+ * A ProxyCommand that runs macssh with the same configuration, and so
+ * itself: it ends. Should it not, the script does so a little later.
+ */
+TEST(proxy_loop)
+{
+	char text[4 * PATH_SIZE + sizeof(macssh_path)];
+	char conf[PATH_SIZE], script[PATH_SIZE];
+	char runs[PATH_SIZE];
+	struct result r;
+	size_t n = 0;
+
+	snprintf(conf, sizeof(conf), "%s/loop.conf", dir);
+	snprintf(script, sizeof(script), "%s/loop.sh", dir);
+	snprintf(runs, sizeof(runs), "%s/loop.runs", dir);
+	snprintf(text, sizeof(text), "Host *\nProxyCommand sh %s\n", script);
+	put_file(conf, text);
+	snprintf(text, sizeof(text), "echo >>%s\n"
+		 "[ $(wc -l <%s) -gt 40 ] || exec %s -F %s testhost\n",
+		 runs, runs, macssh_path, conf);
+	put_file(script, text);
+	put_file(runs, "");
+	MACSSH(&r, "-F", conf, "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "testhost: ProxyCommand not run: SSH_PROXY_DEPTH is "
+	    "\"32\", not a number below 32: does the configuration lead "
+	    "back to itself?\n");
+	read_file(runs, text, sizeof(text));
+
+	while (text[n] == '\n')
+		n++;
+
+	CHECK_EQ(n, 32);
+}
+
+/*
  * The server's words as text in a UTF-8 locale, but for what could
  * reorder or end the line; in any other, escaped.
  */
@@ -631,6 +666,7 @@ int main(int argc, char **argv)
 	RUN(config_errors);
 	RUN(probe);
 	RUN(outcomes);
+	RUN(proxy_loop);
 	RUN(utf8);
 	RUN(changed);
 	RUN(user);

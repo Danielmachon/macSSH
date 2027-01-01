@@ -988,6 +988,59 @@ static struct transport *command(const char *cmd)
 	return t;
 }
 
+/* Each program runs one proxy command deeper than we do, up to a limit. */
+TEST(command_depth)
+{
+	char buf[256], want[256];
+	static const struct {
+		const char *ours, *theirs;	/* NULL: none, or refused */
+	} cases[] = {
+		{ NULL, "1" }, { "0", "1" }, { "7", "8" }, { "31", "32" },
+		{ "32", NULL }, { "33", NULL }, { "", NULL }, { "x", NULL },
+		{ "1x", NULL }, { "-1", NULL }, { "+1", NULL }, { " 1", NULL },
+		{ "18446744073709551616", NULL },
+	};
+	struct transport *t;
+
+	/* A longer name that begins with the same is another variable. */
+	CHECK_EQ(setenv(TRANSPORT_DEPTH_ENV "X", "kept", 1), 0);
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		const char *ours = cases[i].ours;
+
+		if (ours)
+			CHECK_EQ(setenv(TRANSPORT_DEPTH_ENV, ours, 1), 0);
+		else
+			CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV), 0);
+
+		if (!cases[i].theirs) {
+			CHECK_EQ(transport_command_new(&t, "true"), 0);
+			CHECK_EQ(transport_connect(t), -EMLINK);
+			transport_close(t);
+			continue;
+		}
+
+		/*
+		 * It is there once, and the rest of ours as it was. Asked of
+		 * the kernel, as the shell would drop a second one.
+		 */
+		t = command("echo $(tr '\\0' '\\n' </proc/$$/environ | "
+			    "grep -c ^SSH_PROXY_DEPTH=) "
+			    "$SSH_PROXY_DEPTH $SSH_PROXY_DEPTHX");
+		CHECK(read_line(t, buf, sizeof(buf)) > 0);
+		snprintf(want, sizeof(want), "1 %s kept\n", cases[i].theirs);
+		CHECK(!strcmp(buf, want));
+		transport_close(t);
+
+		/* Ours stays: other programs are not run for a proxy. */
+		CHECK(ours ? !strcmp(getenv(TRANSPORT_DEPTH_ENV), ours) :
+		      !getenv(TRANSPORT_DEPTH_ENV));
+	}
+
+	CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV), 0);
+	CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV "X"), 0);
+}
+
 /* The command transport on its own terms. */
 TEST(command_transport)
 {
@@ -1097,6 +1150,7 @@ int main(void)
 	RUN(tcp_transport);
 	RUN(tcp_fallback);
 	RUN(command_transport);
+	RUN(command_depth);
 	RUN(suite);
 
 	return test_result();

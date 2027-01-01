@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "client/explain.h"
@@ -247,6 +248,12 @@ void conn_explain(const struct conn *c, int err)
 	case -ETIMEDOUT:
 		log_err("%s: no answer within %d s (ConnectTimeout)", c->name,
 			c->cfg->connect_timeout);
+		break;
+	case -EMLINK:
+		log_err("%s: ProxyCommand not run: %s is \"%s\", not a "
+			"number below %d: does the configuration lead back to "
+			"itself?", c->name, TRANSPORT_DEPTH_ENV,
+			getenv(TRANSPORT_DEPTH_ENV), TRANSPORT_DEPTH_MAX);
 		break;
 	case -EPROTONOSUPPORT:
 		log_err("%s does not speak SSH 2.0", c->name);

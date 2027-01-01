@@ -24,6 +24,13 @@
 #define TRANSPORT_POLLFDS_MAX	2
 /* What transport_desc() can hold. */
 #define TRANSPORT_DESC_MAX	128
+/*
+ * How many proxy commands a process runs inside of, in its environment,
+ * and how many may run inside each other. OpenSSH counts in the same
+ * variable since 10.7, so the limit holds for a mix of the two as well.
+ */
+#define TRANSPORT_DEPTH_ENV	"SSH_PROXY_DEPTH"
+#define TRANSPORT_DEPTH_MAX	32
 
 struct transport;
 
@@ -123,6 +130,10 @@ int transport_tcp_new(struct transport **t, const char *host,
  * it half a second to pass on what it has and end by itself; then it
  * sends SIGHUP, and SIGKILL if the program has not ended at once. Only
  * the program is signalled, not others that @command starts.
+ *
+ * transport_connect() gives the program a TRANSPORT_DEPTH_ENV of one more
+ * than ours. It is -EMLINK if that is too many, or ours is no number: a
+ * configuration may lead back to itself, ever deeper.
  */
 int transport_command_new(struct transport **t, const char *command);
 
