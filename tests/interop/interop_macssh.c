@@ -473,6 +473,17 @@ TEST(changed_and_revoked)
 	CHECK_EQ(r.status, 1);
 	has(r.err, "is revoked in");
 	CHECK(!r.out[0]);
+
+	/* For the host without a port, though known for the one in use. */
+	snprintf(text, sizeof(text), "[" HOST "]:2222 %s\n@revoked %s\n",
+		 strchr(host_line, ' ') + 1, host_line);
+	put_known(text);
+	MACSSH(&r, "-p", "2222", "-o", proxy("revoked-port", NULL, log),
+	       "--probe", HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.err, "[" HOST "]:2222: the host key ");
+	has(r.err, "is revoked in");
+	CHECK(!r.out[0]);
 }
 
 TEST(refusals)

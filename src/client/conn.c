@@ -53,6 +53,13 @@ static int look_up(struct conn *c, const uint8_t *pub)
 	const struct config_files *lists[] = {
 		&c->cfg->user_known_hosts, &c->cfg->global_known_hosts,
 	};
+	char plain[KH_NAME_MAX + 1];
+	int err;
+
+	/* A key revoked for the host without a port is so on every port. */
+	err = kh_name(plain, c->cfg->host_name, KH_DEFAULT_PORT);
+	if (err)
+		return err;
 
 	kh_result_init(&c->kh);
 
@@ -60,8 +67,8 @@ static int look_up(struct conn *c, const uint8_t *pub)
 		const struct config_files *f = lists[i];
 
 		for (size_t j = 0; j < f->n; j++) {
-			int err = kh_check_file(f->path[j], c->name, pub,
-						&c->kh);
+			err = kh_check_file(f->path[j], c->name, plain, pub,
+					    &c->kh);
 
 			/* Without every file, a changed key could pass. */
 			if (err) {
