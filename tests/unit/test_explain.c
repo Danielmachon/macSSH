@@ -340,6 +340,19 @@ TEST(errors)
 		teardown(&s);
 	}
 
+	/* A proxy command that was not run, for what the variable holds. */
+	{
+		struct state s;
+
+		setup(&s, NULL);
+		CHECK_EQ(setenv(TRANSPORT_DEPTH_ENV, "", 1), 0);
+		explain(&s.c, -EMLINK);
+		has("example.org: ProxyCommand not run: SSH_PROXY_DEPTH is "
+		    "\"\", not a number below 32: ");
+		CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV), 0);
+		teardown(&s);
+	}
+
 	/* A key exchange message the kex code could not parse. */
 	{
 		struct state s;

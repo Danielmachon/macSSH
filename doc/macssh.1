@@ -170,6 +170,12 @@ are the host name, the name given, the port, the user and a percent
 sign.
 .B none
 for TCP.
+.IP
+A command may run another macssh, and that one a command of its own. At
+most 32 run inside each other, also if a configuration leads back to
+itself. They are counted in the environment variable
+.BR SSH_PROXY_DEPTH ;
+if that is set to anything but a number below 32, no command is run.
 .TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange; 0, the
