@@ -126,8 +126,7 @@ static pid_t start(struct agent *a, const struct script *s)
 	CHECK(lfd >= 0);
 	CHECK_EQ(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)), 0);
 	CHECK_EQ(listen(lfd, 1), 0);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid)
 		serve(lfd, s);

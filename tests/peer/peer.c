@@ -14,8 +14,13 @@
  *			of what the next action sends
  *	chunk N MS	from now on write N bytes at a time, MS
  *			milliseconds apart; 0 for all at once
+ *	together N	send what the next N actions do in one piece
  *	sleep MS	wait, or end if the other side closes meanwhile
+ *	touch FILE	create FILE, for the test to see how far we are
+ *	wait FILE	go on once the test has created FILE
  *	close		close the stream and end
+ *	deaf		take no more: what the other side writes from now on
+ *			fails, and what we send still reaches it
  *	expect-version	read the other side's identification line
  *	quiet MS	nothing may have come after that line, and nothing
  *			may come for MS milliseconds
@@ -27,7 +32,9 @@
  *			host key: the first, or a rekey. With a FAULT,
  *			our KEXINIT or reply is changed as it goes out:
  *			sig-flip, sig-name, sig-short, key-name,
- *			key-short, reply-short, trailing or no-strict
+ *			key-short, reply-short, trailing or no-strict.
+ *			A rekey drops what the other side had sent
+ *			before its KEXINIT
  *
  * Spaces in HEX are ignored. Empty lines and lines starting with # are
  * skipped. The packet layer here sends any message at any time and
@@ -43,12 +50,14 @@
 #define _GNU_SOURCE	/* POLLRDHUP */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -71,7 +80,9 @@ struct peer {
 	long flip;		/* bit to flip in it, or -1 */
 	size_t chunk;
 	long chunk_ms;
+	bool deaf;		/* our stdin is shut */
 	unsigned int lineno;
+	long together;		/* actions whose bytes are still to join */
 	struct kex k;
 	struct crypto_sig_key *key;	/* NULL until the first kex */
 };
@@ -134,8 +145,21 @@ static void sleep_open(struct peer *pr, long ms)
 {
 	struct pollfd in = { .fd = STDIN_FILENO, .events = POLLRDHUP };
 
-	if (poll(&in, 1, ms) > 0)
+	/* Once deaf, our own end looks like the other side's. */
+	if (pr->deaf)
+		sleep_ms(ms);
+	else if (poll(&in, 1, ms) > 0)
 		peer_exit(pr, 0);
+}
+
+static void make_file(struct peer *pr, const char *path)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+
+	if (fd < 0)
+		die(2, pr, "cannot make %s: %s", path, strerror(errno));
+
+	close(fd);
 }
 
 /* Send what the action put in pr->send, with the flip and chunking. */
@@ -151,6 +175,9 @@ static void flush(struct peer *pr)
 		pr->send.data[pr->flip / 8] ^= 0x80 >> pr->flip % 8;
 		pr->flip = -1;
 	}
+
+	if (pr->together > 0 && --pr->together)
+		return;
 
 	for (off = 0; off < pr->send.len; off += n) {
 		n = pr->send.len - off;
@@ -521,6 +548,7 @@ static void run_kex(struct peer *pr, const char *arg)
 	enum fault fault = F_NONE;
 	const uint8_t *payload;
 	unsigned int target;
+	bool begun;
 	size_t len;
 	int err;
 
@@ -550,6 +578,8 @@ static void run_kex(struct peer *pr, const char *arg)
 	if (err && err != -EBUSY)
 		die(2, pr, "kex: %s", strerror(-err));
 
+	begun = err || !pr->k.done;
+
 	kex_out(pr, fault);
 
 	while (pr->k.done < target) {
@@ -559,7 +589,13 @@ static void run_kex(struct peer *pr, const char *arg)
 		if (err)
 			die(1, pr, "bad packet: %s", strerror(-err));
 
+		begun |= payload[0] == SSH_MSG_KEXINIT;
 		err = kex_recv(&pr->k, payload, len);
+
+		/* It may have sent this before it saw our KEXINIT. */
+		if (err == KEX_PASS && !begun)
+			continue;
+
 		if (err == KEX_PASS)
 			die(1, pr, "message %u during the key exchange",
 			    payload[0]);
@@ -639,10 +675,22 @@ static void run_action(struct peer *pr, char *s)
 	} else if (!strcmp(s, "chunk")) {
 		pr->chunk = parse_number(pr, arg, &end);
 		pr->chunk_ms = parse_number(pr, end, &end);
+	} else if (!strcmp(s, "together")) {
+		pr->together = parse_number(pr, arg, &end);
 	} else if (!strcmp(s, "sleep")) {
 		sleep_open(pr, parse_number(pr, arg, &end));
+	} else if (!strcmp(s, "touch")) {
+		make_file(pr, arg);
+	} else if (!strcmp(s, "wait")) {
+		while (access(arg, F_OK))
+			sleep_open(pr, 1);
 	} else if (!strcmp(s, "close")) {
 		peer_exit(pr, 0);
+	} else if (!strcmp(s, "deaf")) {
+		if (shutdown(STDIN_FILENO, SHUT_RD))
+			die(2, pr, "deaf: %s", strerror(errno));
+
+		pr->deaf = true;
 	} else if (!strcmp(s, "expect-version")) {
 		expect_version(pr);
 	} else if (!strcmp(s, "quiet")) {

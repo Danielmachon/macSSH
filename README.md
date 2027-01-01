@@ -8,7 +8,8 @@ identity with a post-quantum host key (ssh-mldsa44-ed25519). Servers
 that cannot do both are refused, with a message saying what they lack.
 In practice that means OpenSSH 10.6 or newer with an ML-DSA host key.
 
-macSSH 0.1 is the first release. Its supported features are below.
+macSSH 0.1.1 corrects faults of 0.1, the first release, and has the same
+features. They are below.
 
 ## Supported features
 
@@ -40,9 +41,11 @@ macSSH 0.1 is the first release. Its supported features are below.
   fingerprint you got by other means. StrictHostKeyChecking `ask`,
   `yes` or `accept-new`; HashKnownHosts for hashed names.
 - A changed key is always refused, naming both fingerprints and the
-  line to remove; a revoked one, naming its @revoked line. A host
-  known only by older key types is never taken without asking, since
-  it may be an attack.
+  line to remove; a revoked one, naming its @revoked line, which
+  counts for every port if it names the host without one. A host known
+  only by older key types, or by a line whose key cannot be read, is
+  never taken without asking, since it may be an attack; if that line is
+  an @revoked one, the host is refused.
 - Host key rotation (hostkeys-00@openssh.com): after login, keys the
   server proves it holds are added, and ML-DSA keys it no longer lists
   are removed (UpdateHostKeys, on by default).
@@ -109,7 +112,7 @@ You need a C compiler, make and OpenSSL 3.5 or newer with its headers.
 
 `make SAN=1 check` runs the tests with AddressSanitizer and UBSan, and
 `make fuzz` runs a libFuzzer harness for each parser. `make interop`
-builds OpenSSH 10.6p2 and Dropbear 2026.95 from their signed sources
+builds OpenSSH 10.7p1 and Dropbear 2026.95 from their signed sources
 under `tests/ext/build` and runs macSSH against their servers. `make
 ct` checks under valgrind that no secret decides a branch or a memory
 access in macSSH's own code. `make cross TRIPLET=arm-linux-gnueabihf`

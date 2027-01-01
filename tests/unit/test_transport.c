@@ -643,8 +643,8 @@ TEST(memory_pair)
 	CHECK_EQ(transport_read(a, buf, sizeof(buf)), 3);
 	CHECK_EQ(transport_read(a, buf, sizeof(buf)), 0);
 	CHECK_EQ(transport_write(a, "x", 1), -EPIPE);
-	CHECK_EQ(transport_state(a), TRANSPORT_FAILED);
-	CHECK_EQ(transport_read(a, buf, sizeof(buf)), -ENOTCONN);
+	CHECK_EQ(transport_state(a), TRANSPORT_OPEN);
+	CHECK_EQ(transport_read(a, buf, sizeof(buf)), 0);
 	transport_close(a);
 	transport_close(NULL);
 }
@@ -744,7 +744,16 @@ TEST(fd_transport)
 	CHECK_EQ(transport_wait(t, false, NULL, 0, 200), 0);
 	CHECK(now_ms() - t0 >= 150);
 	CHECK_EQ(transport_write(t, "x", 1), -EPIPE);
+
+	/* What comes is still read, to the end. */
+	CHECK_EQ(transport_read(t, &c, 1), -EAGAIN);
+	CHECK_EQ(write(a[1], "y", 1), 1);
+	CHECK_EQ(transport_wait(t, false, NULL, 0, 5000), 0);
+	CHECK_EQ(transport_read(t, &c, 1), 1);
+	CHECK_EQ(c, 'y');
+	CHECK_EQ(transport_write(t, "x", 1), -EPIPE);
 	close(a[1]);
+	CHECK_EQ(transport_read(t, &c, 1), 0);
 	transport_close(t);
 	CHECK_EQ(fcntl(a[0], F_GETFD), -1);
 	CHECK_EQ(fcntl(b[1], F_GETFD), -1);
@@ -888,6 +897,46 @@ static int full_listener(char *port, size_t len, int *filler)
 	return fd;
 }
 
+/* A connection reset after the peer's last words: they are still read. */
+TEST(tcp_reset)
+{
+	const struct linger reset = { .l_onoff = 1 };
+	struct transport *t;
+	uint64_t deadline;
+	char port[16], c;
+	struct pollfd p;
+	int lfd, fd;
+	ssize_t n;
+
+	lfd = tcp_listen(port, sizeof(port), 1);
+	CHECK(lfd >= 0);
+	CHECK_EQ(tcp_try("127.0.0.1", port, 5000, &t), 0);
+	p = (struct pollfd){ lfd, POLLIN, 0 };
+	CHECK_EQ(poll(&p, 1, 5000), 1);
+	fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+	CHECK(fd >= 0);
+	CHECK_EQ(write(fd, "y", 1), 1);
+
+	/* If it were still on its way, the reset could drop it. */
+	CHECK_EQ(transport_wait(t, false, NULL, 0, 5000), 0);
+	CHECK_EQ(setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
+		 0);
+	close(fd);
+
+	/* The reset may take a moment to arrive. */
+	deadline = now_ms() + 5000;
+	while ((n = transport_write(t, "x", 1)) == 1 && now_ms() < deadline)
+		usleep(1000);
+
+	CHECK_EQ(n, -ECONNRESET);
+	CHECK_EQ(transport_write(t, "x", 1), -EPIPE);
+	CHECK_EQ(transport_read(t, &c, 1), 1);
+	CHECK_EQ(c, 'y');
+	CHECK_EQ(transport_read(t, &c, 1), 0);
+	transport_close(t);
+	close(lfd);
+}
+
 /* Each address in turn: refused, then timed out, then the right one. */
 TEST(tcp_fallback)
 {
@@ -988,11 +1037,106 @@ static struct transport *command(const char *cmd)
 	return t;
 }
 
+/* Each program runs one proxy command deeper than we do, up to a limit. */
+TEST(command_depth)
+{
+	char buf[256], want[256];
+	static const struct {
+		const char *ours, *theirs;	/* NULL: none, or refused */
+	} cases[] = {
+		{ NULL, "1" }, { "0", "1" }, { "7", "8" }, { "31", "32" },
+		{ "32", NULL }, { "33", NULL }, { "", NULL }, { "x", NULL },
+		{ "1x", NULL }, { "-1", NULL }, { "+1", NULL }, { " 1", NULL },
+		{ "18446744073709551616", NULL },
+	};
+	struct transport *t;
+
+	/* A longer name that begins with the same is another variable. */
+	CHECK_EQ(setenv(TRANSPORT_DEPTH_ENV "X", "kept", 1), 0);
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		const char *ours = cases[i].ours;
+
+		if (ours)
+			CHECK_EQ(setenv(TRANSPORT_DEPTH_ENV, ours, 1), 0);
+		else
+			CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV), 0);
+
+		if (!cases[i].theirs) {
+			CHECK_EQ(transport_command_new(&t, "true"), 0);
+			CHECK_EQ(transport_connect(t), -EMLINK);
+			transport_close(t);
+			continue;
+		}
+
+		/*
+		 * It is there once, and the rest of ours as it was. Asked of
+		 * the kernel, as the shell would drop a second one.
+		 */
+		t = command("echo $(tr '\\0' '\\n' </proc/$$/environ | "
+			    "grep -c ^SSH_PROXY_DEPTH=) "
+			    "$SSH_PROXY_DEPTH $SSH_PROXY_DEPTHX");
+		CHECK(read_line(t, buf, sizeof(buf)) > 0);
+		snprintf(want, sizeof(want), "1 %s kept\n", cases[i].theirs);
+		CHECK(!strcmp(buf, want));
+		transport_close(t);
+
+		/* Ours stays: other programs are not run for a proxy. */
+		CHECK(ours ? !strcmp(getenv(TRANSPORT_DEPTH_ENV), ours) :
+		      !getenv(TRANSPORT_DEPTH_ENV));
+	}
+
+	CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV), 0);
+	CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV "X"), 0);
+}
+
+/* Whether a command that is started now ignores @sig. */
+static bool command_ignores(int sig)
+{
+	unsigned long long ignored = 0;
+	char buf[256], *line;
+	struct transport *t;
+
+	t = command("grep SigIgn /proc/self/status");
+	CHECK(read_line(t, buf, sizeof(buf)) > 0);
+	line = strstr(buf, "SigIgn:");
+	CHECK(line && sscanf(line, "SigIgn: %llx", &ignored) == 1);
+	transport_close(t);
+
+	return ignored & 1ULL << (sig - 1);
+}
+
+/*
+ * The program ignores what our caller told us to ignore, as nohup does, so
+ * that it does not end before us; but neither SIGPIPE, which we ignore
+ * ourselves, nor SIGCHLD.
+ */
+TEST(command_signals)
+{
+	static const struct {
+		int sig;
+		bool kept;
+	} sigs[] = {
+		{ SIGHUP, true }, { SIGINT, true }, { SIGQUIT, true },
+		{ SIGTERM, true }, { SIGPIPE, false }, { SIGCHLD, false },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(sigs); i++) {
+		struct sigaction before;
+
+		sigaction(sigs[i].sig, NULL, &before);
+		signal(sigs[i].sig, SIG_DFL);
+		CHECK(!command_ignores(sigs[i].sig));
+		signal(sigs[i].sig, SIG_IGN);
+		CHECK_EQ(command_ignores(sigs[i].sig), sigs[i].kept);
+		sigaction(sigs[i].sig, &before, NULL);
+	}
+}
+
 /* The command transport on its own terms. */
 TEST(command_transport)
 {
-	char buf[256], *line, path[TEST_DIR_MAX + 8], cmd[2 * TEST_DIR_MAX];
-	unsigned long long ignored = ~0ULL;
+	char buf[256], path[TEST_DIR_MAX + 8], cmd[2 * TEST_DIR_MAX];
 	struct transport *t;
 	uint64_t t0;
 	pid_t pid;
@@ -1012,14 +1156,6 @@ TEST(command_transport)
 	/* Not found: the shell says so on stderr and the stream ends. */
 	t = command("/nonexistent/x 2>/dev/null");
 	CHECK_EQ(read_line(t, buf, sizeof(buf)), 0);
-	transport_close(t);
-
-	/* We ignore SIGPIPE; the program must not inherit that. */
-	t = command("grep SigIgn /proc/self/status");
-	CHECK(read_line(t, buf, sizeof(buf)) > 0);
-	line = strstr(buf, "SigIgn:");
-	CHECK(line && sscanf(line, "SigIgn: %llx", &ignored) == 1);
-	CHECK(!(ignored & 1ULL << (SIGPIPE - 1)));
 	transport_close(t);
 
 	/*
@@ -1051,13 +1187,14 @@ TEST(command_transport)
 	/*
 	 * What was sent last still reaches a program that takes a while
 	 * to pass it on once its input ends, and closing does not wait
-	 * longer than it takes.
+	 * longer than it takes. The time it takes to start is not counted.
 	 */
-	snprintf(cmd, sizeof(cmd), "sh -c 'read x; sleep 0.1; echo $x >%s'",
-		 path);
+	snprintf(cmd, sizeof(cmd),
+		 "sh -c 'read x; echo got; sleep 0.1; echo $x >%s'", path);
 	unlink(path);
 	t = command(cmd);
 	CHECK_EQ(transport_write(t, "bye\n", 4), 4);
+	CHECK(read_line(t, buf, 16) > 0);
 	t0 = now_ms();
 	transport_close(t);
 	CHECK(now_ms() - t0 < 450);
@@ -1095,8 +1232,11 @@ int main(void)
 	RUN(memory_limits);
 	RUN(fd_transport);
 	RUN(tcp_transport);
+	RUN(tcp_reset);
 	RUN(tcp_fallback);
+	RUN(command_signals);
 	RUN(command_transport);
+	RUN(command_depth);
 	RUN(suite);
 
 	return test_result();

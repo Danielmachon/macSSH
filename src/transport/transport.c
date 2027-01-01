@@ -70,11 +70,18 @@ ssize_t transport_read(struct transport *t, void *buf, size_t len)
 ssize_t transport_write(struct transport *t, const void *buf, size_t len)
 {
 	int err = io_check(t, len);
+	ssize_t n;
 
 	if (err)
 		return err;
 
-	return io_result(t, t->ops->write(t, buf, len));
+	n = t->ops->write(t, buf, len);
+
+	/* The peer takes no more, but what it sent is still to be read. */
+	if (n == -EPIPE || n == -ECONNRESET)
+		return n;
+
+	return io_result(t, n);
 }
 
 int transport_pollfds(struct transport *t, bool want_write,

@@ -19,8 +19,12 @@
 #include "crypto/crypto.h"
 #include "util/buf.h"
 
-/* Longer lines are skipped. An ML-DSA line is about 1900 bytes. */
-#define KH_LINE_MAX	16384
+/*
+ * The longest line taken, without its newline: room for 4000 host names
+ * of 255 characters, but a file without an end does not fill the memory.
+ * A longer one is an error, as no one knows which hosts it names.
+ */
+#define KH_LINE_MAX	(1024 * 1024)
 /* "[" host "]:" port, the name a host is listed under. */
 #define KH_HOST_MAX	255
 #define KH_PORT_MAX	65535
@@ -40,11 +44,13 @@ struct kh_line {
 	enum kh_marker marker;
 	const char *hosts, *type, *key;
 	size_t hosts_len, type_len, key_len;
+	size_t rest_len;	/* from the type to the end of the line */
 };
 
 /*
  * Split a line, without its newline: 1 if it holds an entry, 0 if it
- * is blank or a comment, -EBADMSG if it is malformed.
+ * is blank or a comment, -EBADMSG if it is malformed. Then @l has the
+ * fields there are, or none after a marker that is not known.
  */
 int kh_parse_line(const char *s, size_t len, struct kh_line *l);
 
@@ -98,6 +104,12 @@ struct kh_result {
 	bool other;
 	struct kh_place other_at;
 	char other_type[SSH_NAME_MAX + 1];
+	/*
+	 * Any status: the first line for the host whose key cannot be read,
+	 * the first of them that says it was an ML-DSA key, and the first
+	 * @revoked one; no @file if none.
+	 */
+	struct kh_place damaged, damaged_pq, damaged_revoked;
 };
 
 void kh_result_init(struct kh_result *r);
@@ -105,10 +117,12 @@ void kh_result_init(struct kh_result *r);
 /*
  * Look @pub up for @name in @file, adding to @r, so that several files
  * can be looked in: a revoked key outweighs a known one, which
- * outweighs a changed one. A missing file is not an error. Malformed
- * and overlong lines are skipped. Returns 0 or an error from reading.
+ * outweighs a changed one. An @revoked line for @plain, if that is not
+ * NULL, counts as well. A missing file is not an error. Lines with an
+ * unknown marker are skipped. Returns 0 or an error from reading,
+ * -EMSGSIZE for a line longer than KH_LINE_MAX, which has been said.
  */
-int kh_check_file(const char *file, const char *name,
+int kh_check_file(const char *file, const char *name, const char *plain,
 		  const uint8_t pub[CRYPTO_SIG_PUB_LEN], struct kh_result *r);
 
 /* A line, newline and NUL: a name or its hash, the type and the key. */
@@ -148,8 +162,8 @@ struct kh_scan {
 	size_t n_old;
 	/*
 	 * Not to be updated: a line for the host by a pattern, with other
-	 * names or a marker; an offered or old key under another name;
-	 * more old keys than are kept.
+	 * names or a marker; an offered key revoked for another name; an
+	 * old key under another name; more old keys than are kept.
 	 */
 	bool complex;
 };
@@ -167,7 +181,8 @@ int kh_scan(const char *const *files, size_t n, const char *name,
  * none, hashed if @hash. Only lines for the host alone are touched; the
  * rest, other key types included, stay as they are. As OpenSSH, through
  * a new file renamed over it, the old one kept as @file.old. Sets
- * @changed.
+ * @changed. -ENOENT if there is no @file, and -ELOOP for a symbolic
+ * link, which the new file would take the place of.
  */
 int kh_replace(const char *file, const char *name, const uint8_t *keys,
 	       size_t n_keys, bool add, bool hash, bool *changed);

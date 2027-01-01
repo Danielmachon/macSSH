@@ -234,6 +234,20 @@ TEST(lists_shown)
 		 EXPLAIN_LIST_MAX + strlen("...\n"));
 }
 
+/* known_hosts with @before, a line that is too long, and @after. */
+static void put_endless(const char *before, const char *after)
+{
+	FILE *f = fopen(known, "w");
+
+	CHECK(f);
+
+	if (!f)
+		return;
+
+	fprintf(f, "%s\n#%*s\n%s\n", before, KH_LINE_MAX, "", after);
+	CHECK_EQ(fclose(f), 0);
+}
+
 /* A host known with ML-DSA that now lacks it may be under attack. */
 TEST(known_pq)
 {
@@ -261,9 +275,42 @@ TEST(known_pq)
 	has("has a post-quantum host key in ");
 	refuse(&l, KEX_BAD_SIGNATURE);
 	lacks("has a post-quantum host key in ");
+
+	/* A line that is too long hides what follows, not what it is after. */
+	put_endless(line, "");
+	refuse(&l, KEX_NO_HOST_KEY);
+	has(":1: the server no longer offers what it did");
+	lacks("could not be read");
+	put_endless("", line);
+	refuse(&l, KEX_NO_HOST_KEY);
+	has(" could not be read to its end, so it is not known whether "
+	    "example.org had a post-quantum host key before\n");
+	lacks("has a post-quantum host key in ");
+
+	/* A line whose key cannot be read shows it as well. */
+	f = fopen(known, "w");
+	CHECK(f && fputs("\nexample.org " KEX_HOST_KEY_ALG "\n", f) >= 0);
+	CHECK(f && !fclose(f));
+	refuse(&l, KEX_NO_HOST_KEY);
+	has("example.org has a post-quantum host key in ");
+	has(":2: the server no longer offers what it did");
+
+	/* But not before one that can, nor if it does not say what it was. */
+	f = fopen(known, "w");
+	CHECK(f && fprintf(f, "example.org " KEX_HOST_KEY_ALG "\n%s\n",
+			   line) > 0);
+	CHECK(f && !fclose(f));
+	refuse(&l, KEX_NO_HOST_KEY);
+	has(":2: the server no longer offers what it did");
+	f = fopen(known, "w");
+	CHECK(f && fputs("example.org\nexample.org ssh-\n", f) >= 0);
+	CHECK(f && !fclose(f));
+	refuse(&l, KEX_NO_HOST_KEY);
+	lacks("has a post-quantum host key in ");
 	unlink(known);
 	refuse(&l, KEX_NO_HOST_KEY);
 	lacks("has a post-quantum host key in ");
+	lacks("could not be read");
 }
 
 TEST(kex_errors)
@@ -371,6 +418,19 @@ TEST(errors)
 		s.c.v.done = cases[i].version_done;
 		explain(&s.c, cases[i].err);
 		has(cases[i].msg);
+		teardown(&s);
+	}
+
+	/* A proxy command that was not run, for what the variable holds. */
+	{
+		struct state s;
+
+		setup(&s, NULL);
+		CHECK_EQ(setenv(TRANSPORT_DEPTH_ENV, "", 1), 0);
+		explain(&s.c, -EMLINK);
+		has("example.org: ProxyCommand not run: SSH_PROXY_DEPTH is "
+		    "\"\", not a number below 32: ");
+		CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV), 0);
 		teardown(&s);
 	}
 

@@ -18,7 +18,7 @@
 
 #include "../unit/test.h"
 
-#define OPENSSH		"openssh-10.6p2"
+#define OPENSSH		"openssh-10.7p1"
 #define HOST		"interop-host"
 #define PATH_SIZE	4352
 #define CMD_SIZE	(16 * PATH_SIZE)

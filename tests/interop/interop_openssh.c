@@ -19,14 +19,17 @@
 
 #include "../unit/test.h"
 #include "../lib/tclient.h"
+#include "client/hostkey.h"
 #include "client/keyfile.h"
 #include "core/ssh.h"
 #include "core/userauth.h"
 #include "util/buf.h"
 #include "util/mem.h"
 
-#define OPENSSH		"openssh-10.6p2"
+#define OPENSSH		"openssh-10.7p1"
 #define WAIT_MS		10000
+/* How often to look into sshd's log. */
+#define LOG_POLL_MS	10
 
 static const char *dir;
 static char run_dir[4096];
@@ -41,6 +44,9 @@ static void start(struct tclient *c, const char *name, const char *extra,
 
 	snprintf(cfg, sizeof(cfg), "%s/%s.cfg", run_dir, name);
 	snprintf(log, sizeof(log), "%s/%s.log", run_dir, name);
+
+	/* sshd adds to it. */
+	unlink(log);
 	f = fopen(cfg, "w");
 	CHECK(f);
 
@@ -191,7 +197,7 @@ TEST(exchange)
 
 		start(&c, "exchange", cases[i].ciphers, NULL);
 		CHECK_EQ(tclient_keyed(&c, 1, WAIT_MS), 0);
-		CHECK(!strncmp(c.v.peer, "SSH-2.0-OpenSSH_10.6", 20));
+		CHECK(!strncmp(c.v.peer, "SSH-2.0-OpenSSH_10.7", 20));
 		CHECK_EQ(c.host_key_calls, 1);
 		CHECK_MEM(c.host_pub, pub, sizeof(pub));
 		CHECK_EQ(c.k.algs.cipher_c2s, cases[i].want);
@@ -321,18 +327,49 @@ static int auth_news(struct tclient *c, struct userauth *ua)
 	}
 }
 
+/*
+ * Whether sshd says in its log @name, soon, that it has accepted the key
+ * with the fingerprint @fp.
+ */
+static bool accepted(const char *name, const char *fp)
+{
+	char path[4352], text[65536];
+
+	snprintf(path, sizeof(path), "%s/%s.log", run_dir, name);
+
+	for (int ms = 0; ms < WAIT_MS; ms += LOG_POLL_MS) {
+		FILE *f = fopen(path, "r");
+		size_t n = 0;
+		char *line;
+
+		if (f) {
+			n = fread(text, 1, sizeof(text) - 1, f);
+			fclose(f);
+		}
+
+		text[n] = '\0';
+		line = strstr(text, "Accepted publickey for ");
+		if (line && strchr(line, '\n')) {
+			*strchr(line, '\n') = '\0';
+			return strstr(line, fp);
+		}
+
+		usleep(LOG_POLL_MS * 1000);
+	}
+
+	return false;
+}
+
 /* A key sshd does not list is refused; the user's is taken. */
 TEST(userauth)
 {
 	uint8_t other_pub[CRYPTO_SIG_PUB_LEN], other_priv[CRYPTO_SIG_PRIV_LEN];
-	char path[4352], log[4352], text[65536];
 	struct passwd *pw = getpwuid(getuid());
+	char path[4352], fp[HOSTKEY_FP_SIZE];
 	struct crypto_sig_key *key, *other;
 	struct userauth ua;
 	struct tclient c;
 	struct keyfile k;
-	size_t n;
-	FILE *f;
 
 	snprintf(path, sizeof(path), "%s/keys/user_mldsa", dir);
 	CHECK_EQ(keyfile_read(path, &k), 0);
@@ -357,19 +394,11 @@ TEST(userauth)
 	CHECK_EQ(auth_news(&c, &ua), USERAUTH_NEXT_KEY);
 	CHECK_EQ(userauth_try(&ua, k.pub), 0);
 	CHECK_EQ(auth_news(&c, &ua), USERAUTH_DONE);
+
+	/* sshd says so too, before we go: then it may end. */
+	CHECK_EQ(hostkey_fingerprint(k.pub, fp), 0);
+	CHECK(accepted("userauth", fp));
 	tclient_stop(&c);
-
-	/* sshd says so too. */
-	snprintf(log, sizeof(log), "%s/userauth.log", run_dir);
-	f = fopen(log, "r");
-	n = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
-	text[n] = '\0';
-
-	if (f)
-		fclose(f);
-
-	CHECK(strstr(text, "Accepted publickey for "));
-	CHECK(strstr(text, "ssh-mldsa44-ed25519 SHA256:"));
 	crypto_sig_key_free(key);
 	crypto_sig_key_free(other);
 	mem_wipe(other_priv, sizeof(other_priv));

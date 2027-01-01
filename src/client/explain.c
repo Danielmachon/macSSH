@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "client/explain.h"
@@ -95,16 +96,20 @@ static bool offers(const struct conn *c, enum kex_list l, const char *name)
 }
 
 /*
- * Whether known_hosts has an ML-DSA key for the host, and where: no key
- * is all zeros, so any listed one is "changed".
+ * Say if known_hosts has an ML-DSA key for the host, and where, or that a
+ * file without one could not be read whole. No key is all zeros, so any
+ * listed one is "changed". A line whose key cannot be read counts if it
+ * says that it was one.
  */
-static bool known_pq(const struct conn *c, struct kh_place *at)
+static void say_known_pq(const struct conn *c)
 {
 	uint8_t none[CRYPTO_SIG_PUB_LEN] = { 0 };
 	const struct config_files *lists[] = {
 		&c->cfg->user_known_hosts, &c->cfg->global_known_hosts,
 	};
+	const char *unread = NULL;
 	struct kh_result r;
+	struct kh_place at;
 
 	kh_result_init(&r);
 
@@ -112,22 +117,26 @@ static bool known_pq(const struct conn *c, struct kh_place *at)
 		for (size_t j = 0; j < lists[i]->n; j++) {
 			const char *path = lists[i]->path[j];
 
-			/* One that cannot be read adds nothing here. */
-			if (kh_check_file(path, c->name, none, &r))
-				log_debug("cannot read %s", path);
+			if (kh_check_file(path, c->name, NULL, none, &r))
+				unread = path;
 		}
 	}
 
-	*at = r.at;
+	at = r.status == KH_NEW ? r.damaged_pq : r.at;
 
-	return r.status != KH_NEW;
+	if (at.file)
+		log_err("%s has a post-quantum host key in %s:%lu: the server "
+			"no longer offers what it did, or someone between is "
+			"taking it out", c->name, at.file, at.line);
+	else if (unread)
+		log_err("%s could not be read to its end, so it is not known "
+			"whether %s had a post-quantum host key before", unread,
+			c->name);
 }
 
 /* What the server's KEXINIT lacks; it is not authenticated. */
 static void say_lacks(const struct conn *c, enum kex_refusal why)
 {
-	struct kh_place at;
-
 	switch (why) {
 	case KEX_NO_METHOD:
 		log_err("%s has no post-quantum key exchange in common: macSSH "
@@ -176,10 +185,7 @@ static void say_lacks(const struct conn *c, enum kex_refusal why)
 		return;
 	}
 
-	if (known_pq(c, &at))
-		log_err("%s has a post-quantum host key in %s:%lu: the server "
-			"no longer offers what it did, or someone between is "
-			"taking it out", c->name, at.file, at.line);
+	say_known_pq(c);
 }
 
 static bool said_by_kex(const struct conn *c)
@@ -258,6 +264,12 @@ void conn_explain(const struct conn *c, int err)
 				c->name, c->cfg->connect_timeout);
 		else
 			say_system(c, err);
+		break;
+	case -EMLINK:
+		log_err("%s: ProxyCommand not run: %s is \"%s\", not a "
+			"number below %d: does the configuration lead back to "
+			"itself?", c->name, TRANSPORT_DEPTH_ENV,
+			getenv(TRANSPORT_DEPTH_ENV), TRANSPORT_DEPTH_MAX);
 		break;
 	case -EPROTONOSUPPORT:
 		log_err("%s does not speak SSH 2.0", c->name);

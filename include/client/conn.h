@@ -71,8 +71,14 @@ struct conn {
 	uint32_t disconnect_code;
 	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
 	uint64_t deadline;		/* in ms, 0 for none */
+	/*
+	 * Once the server takes no more: what it sent, which may say why,
+	 * is read until its end or this time, in ms. 0 before.
+	 */
+	uint64_t read_until;
 	/* ServerAliveInterval: when the next keepalive is due, in ms. */
 	uint64_t alive_at;
+	uint64_t read_at;		/* when any bytes last came */
 	int alive_missed;
 	bool alive_lost;		/* too many went unanswered */
 	/* Our global requests that await replies, oldest first. */
@@ -129,10 +135,11 @@ int conn_global_request(struct conn *c, const uint8_t *msg, size_t len,
 /*
  * Keepalives, as OpenSSH sends them for ServerAliveInterval: once an
  * interval has gone with nothing from the server, a keepalive@openssh.com
- * global request that wants a reply. Any message from the server counts
- * as an answer. Past ServerAliveCountMax unanswered, -ETIMEDOUT, with
- * alive_lost set. @timeout_ms is how long to wait before the next call,
- * -1 for ever.
+ * global request that wants a reply. Any whole message from the server
+ * counts as an answer, as of when it came. Past ServerAliveCountMax
+ * unanswered, -ETIMEDOUT, with alive_lost set. @timeout_ms is how long to
+ * wait before the next call, -1 for ever; 0 if something has come that is
+ * still to be taken.
  */
 int conn_alive(struct conn *c, int *timeout_ms);
 

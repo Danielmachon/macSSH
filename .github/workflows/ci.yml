@@ -8,7 +8,17 @@
 #
 # Every job runs in Debian trixie, which has OpenSSL 3.5 with ML-KEM
 # and ML-DSA, as the user ci: the tests must not run as root. A failing
-# step puts the end of its output into an error annotation.
+# step puts the end of its output into an error annotation, and so does
+# a test that could not run and is not in scripts/ci/skips.txt.
+#
+# Some tests make user namespaces, with a network, a host name and mounts
+# of their own. Docker and Ubuntu's AppArmor refuse them, so the jobs that
+# run make check or make interop on the machine's own processor have a
+# privileged container; "deps.sh ns" does the rest.
+#
+# Each job has a time limit, several times what it takes, as a test that
+# hangs would otherwise hold it for GitHub's six hours. RUN_LIMIT is a
+# little less: run.sh ends the command then and shows what it printed.
 
 name: ci
 
@@ -35,10 +45,14 @@ jobs:
   check:
     name: make check (${{ matrix.name }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUN_LIMIT: 25m
     container:
       image: debian:trixie
-      # LeakSanitizer needs ptrace.
-      options: --cap-add SYS_PTRACE
+      # For the namespaces; LeakSanitizer's ptrace comes with it.
+      options: --privileged
+      volumes: ['/lib/modules:/lib/modules:ro']
     strategy:
       fail-fast: false
       matrix:
@@ -54,16 +68,20 @@ jobs:
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
       - uses: actions/checkout@v4
       - name: Install the packages
-        run: scripts/ci/deps.sh
+        run: scripts/ci/deps.sh ns
       - name: make check
         run: scripts/ci/run.sh "make check (${{ matrix.name }})" make -j"$(nproc)" ${{ matrix.make }} check
 
   interop:
     name: make interop
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUN_LIMIT: 25m
     container:
       image: debian:trixie
-      options: --cap-add SYS_PTRACE
+      options: --privileged
+      volumes: ['/lib/modules:/lib/modules:ro']
     steps:
       - name: Install git
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
@@ -75,7 +93,7 @@ jobs:
           path: tests/ext/build
           key: ext-trixie-${{ hashFiles('tests/ext/openssh.sh', 'tests/ext/dropbear.sh', 'tests/ext/*.asc') }}
       - name: Install the packages
-        run: scripts/ci/deps.sh
+        run: scripts/ci/deps.sh ns
       - name: Build OpenSSH and Dropbear
         run: scripts/ci/run.sh "build the servers" sh -c 'tests/ext/openssh.sh tests/ext/build && tests/ext/dropbear.sh tests/ext/build'
       - name: The servers, into the cache
@@ -91,9 +109,13 @@ jobs:
     name: every commit
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      RUN_LIMIT: 230m
     container:
       image: debian:trixie
-      options: --cap-add SYS_PTRACE
+      options: --privileged
+      volumes: ['/lib/modules:/lib/modules:ro']
     steps:
       - name: Install git
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
@@ -101,7 +123,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install the packages
-        run: scripts/ci/deps.sh
+        run: scripts/ci/deps.sh ns
       - name: Fetch checkpatch
         run: scripts/ci/checkpatch.sh /opt/checkpatch
       - name: The commits to check
@@ -131,6 +153,9 @@ jobs:
   fuzz:
     name: make fuzz
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      RUN_LIMIT: 170m
     container:
       image: debian:trixie
       options: --cap-add SYS_PTRACE
@@ -146,6 +171,9 @@ jobs:
   ct:
     name: make ct
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUN_LIMIT: 25m
     container:
       image: debian:trixie
       options: --cap-add SYS_PTRACE
@@ -166,6 +194,9 @@ jobs:
   cross:
     name: make cross (${{ matrix.triplet }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUN_LIMIT: 50m
     container:
       image: debian:trixie
       options: --cap-add SYS_PTRACE

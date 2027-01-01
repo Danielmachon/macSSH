@@ -57,10 +57,14 @@ struct run {
 	/* Written out, or dropped, but not yet told to the channel. */
 	size_t done;
 	bool start_due, started, in_eof, eof_sent;
+	/* The terminal's size has changed since the server heard of it. */
+	bool resized;
 	/* stdin is read only once poll() says so: a terminal blocks. */
 	bool in_ready;
 	/* stdout or stderr can no longer be written: what comes is dropped. */
 	bool out_gone, err_gone;
+	/* And some of the output is lost by that. */
+	bool out_lost;
 	enum request requests[REQUESTS_MAX];
 	size_t n_requests, n_replies;
 };
@@ -196,7 +200,9 @@ static int reply(struct run *r)
 	} else {
 		log_err("%s refused to run %s", name,
 			r->o->command ? "the command" : "a shell");
-		return channel_close(&r->ch);
+
+		/* Unless we have, as when no one reads its output. */
+		return r->ch.close_sent ? 0 : channel_close(&r->ch);
 	}
 
 	return 0;
@@ -294,10 +300,12 @@ static int flush(struct run *r, int fd, struct buf *b, bool *gone)
 
 	if (n < 0) {
 		/* A reader that went away is no news; a full disk is. */
-		if (errno == EPIPE)
+		if (errno == EPIPE) {
 			log_debug("%s: %s", name, strerror(errno));
-		else
+		} else {
 			log_err("%s: %s", name, strerror(errno));
+			r->out_lost |= fd == r->o->out;
+		}
 
 		*gone = true;
 		n = b->len;
@@ -345,13 +353,14 @@ static int read_in(struct run *r)
 	return 0;
 }
 
+/* The size as it is now, however often it has changed. */
 static int window_changed(struct run *r)
 {
 	struct channel_winsize ws;
 
-	tty_winch_clear();
+	r->resized = false;
 
-	if (!r->o->tty || !r->started || r->ch.state != CHANNEL_OPEN ||
+	if (!r->o->tty || r->ch.state != CHANNEL_OPEN || r->ch.close_sent ||
 	    term_size(r->o->in, &ws))
 		return 0;
 
@@ -381,6 +390,10 @@ static int local(struct run *r)
 		err = channel_consumed(&r->ch, r->done);
 		r->done = 0;
 	}
+
+	/* Before what was typed after it. */
+	if (!err && r->resized && r->started)
+		err = window_changed(r);
 
 	if (!err)
 		err = read_in(r);
@@ -454,9 +467,8 @@ static int loop(struct run *r)
 			r->in_ready = true;
 
 		if (fds[SLOT_WINCH].revents & POLLIN) {
-			err = window_changed(r);
-			if (err)
-				return err;
+			tty_winch_clear();
+			r->resized = true;
 		}
 	}
 }
@@ -477,6 +489,42 @@ static int status(const struct run *r)
 			ch->text[0] ? ": " : "", ch->text);
 
 	return SESSION_EXIT_ERROR;
+}
+
+/*
+ * The connection is gone: write out what came before that, for as long
+ * as whoever reads it takes.
+ */
+static void drain(struct run *r)
+{
+	int err = 0;
+
+	while (!err && (r->out.len || r->err.len)) {
+		struct pollfd fds[] = {
+			{ r->out.len ? r->o->out : -1, POLLOUT, 0 },
+			{ r->err.len ? r->o->err : -1, POLLOUT, 0 },
+		};
+
+		if (poll(fds, ARRAY_SIZE(fds), -1) < 0 && errno != EINTR)
+			return;
+
+		err = flush(r, r->o->out, &r->out, &r->out_gone);
+		if (!err)
+			err = flush(r, r->o->err, &r->err, &r->err_gone);
+	}
+}
+
+/*
+ * Whether all of the command's output had come when the connection was
+ * lost with @err, so that a status the server gave still holds: without
+ * the output's end a part of it may be missing, which a status of 0 would
+ * hide. If we ended the connection for what the server sent, none holds.
+ */
+static bool output_whole(const struct run *r, int err)
+{
+	bool lost = err == -ECONNRESET || err == -ETIMEDOUT || err == -ENOLINK;
+
+	return lost && r->ch.eof_rcvd;
 }
 
 int session_run(struct conn *c, const struct session_opts *o)
@@ -500,6 +548,13 @@ int session_run(struct conn *c, const struct session_opts *o)
 	if (!err)
 		err = loop(&r);
 
+	if (err)
+		drain(&r);
+
+	/* The session was over: how the connection ends changes nothing. */
+	if (r.ch.state == CHANNEL_DONE && err != -ECONNREFUSED)
+		err = 0;
+
 	/* The terminal back first, for what is said now. */
 	tty_restore();
 
@@ -507,8 +562,13 @@ int session_run(struct conn *c, const struct session_opts *o)
 		log_err("%s would not open a session: %s", c->name, r.ch.text);
 	else if (err)
 		conn_explain(c, err);
-	else
+
+	if (!err || output_whole(&r, err))
 		ret = status(&r);
+
+	/* A status of 0 would pass what is left of the output for all of it. */
+	if (r.out_lost)
+		ret = SESSION_EXIT_ERROR;
 
 out:
 	tty_end();

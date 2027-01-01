@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: GPL-3.0-or-later
-.TH MACSSH 1 2026-12-21 "macSSH 0.1" "User Commands"
+.TH MACSSH 1 2027-01-01 "macSSH 0.1.1" "User Commands"
 .SH NAME
 macssh \- strictly post-quantum SSH client
 .SH SYNOPSIS
@@ -170,6 +170,12 @@ are the host name, the name given, the port, the user and a percent
 sign.
 .B none
 for TCP.
+.IP
+A command may run another macssh, and that one a command of its own. At
+most 32 run inside each other, also if a configuration leads back to
+itself. They are counted in the environment variable
+.BR SSH_PROXY_DEPTH ;
+if that is set to anything but a number below 32, no command is run.
 .TP
 .BI ConnectTimeout " seconds"
 How long to wait for the connection and its key exchange; 0, the
@@ -195,8 +201,13 @@ to refuse it, or
 .B accept-new
 to add it.
 A changed or revoked key is always refused.
-A host known only with other key types is never accepted without
-asking.
+One that is revoked for the host without a port is so on every port.
+If the key on an @revoked line for the host cannot be read, it may be
+any key, so macssh refuses the host until the line is corrected or
+removed.
+A host known only with other key types, or only by a line whose key
+cannot be read, is never accepted without asking.
+A line whose marker or host name is damaged is passed over.
 .B no
 is refused: macssh always checks host keys.
 .TP
@@ -208,6 +219,15 @@ Take the host keys the server lists after login and proves it holds,
 and remove from known_hosts the host's ML-DSA keys it no longer lists.
 Only for a host whose key came from the user's known_hosts, on lines
 that name it alone; lines with other key types are never touched.
+New keys go to the first file of
+.BR UserKnownHostsFile .
+If it is missing or cannot be changed, the others stay as they are.
+A file that is a symbolic link is not changed.
+Nothing is, if the user's files have the host by a pattern or on a line
+with other names, or one of its keys as revoked, or if another name has
+a key that is to go.
+One forgotten line for another name is enough for that, and macssh then
+refuses the host once it has only keys that came later: remove the line.
 Default yes, unless
 .B UserKnownHostsFile
 names other files than
@@ -249,8 +269,16 @@ and
 the default, asks for a pseudo-terminal for a shell on a terminal.
 .TP
 .BI ServerAliveInterval " seconds"
-After this long with nothing from the server, send it a keepalive
+After this long with no message from the server, send it a keepalive
 that wants a reply. Default 0, none.
+.IP
+Only whole messages count, as anyone on the way could send a few bytes.
+A server so slow that one message of 32 KiB takes longer than all the
+keepalives is therefore taken as lost: with 15 seconds and the default
+count that is below about 550 bytes a second.
+.IP
+The keepalives begin after the login. A server that goes silent during
+the login is waited for without a limit.
 .TP
 .BI ServerAliveCountMax " count"
 How many keepalives may go unanswered before the connection is taken
@@ -278,8 +306,19 @@ strict key exchange, or for its host key, changed, revoked or not
 accepted.
 .TP
 .B 255
-Any other error: usage, configuration, the connection, login, or the
-remote command ended by a signal.
+Any other error: usage, configuration, the connection, login, standard
+output that could not be written, or the remote command ended by a
+signal.
+.PP
+If standard output cannot be written, as on a full disk, it is 255
+whatever the command's status is, as some of the output is missing. If
+it is a pipe whose reader has left, as with
+.BR head (1),
+the status is the command's.
+.PP
+If the connection is lost when the command has ended and all of its output
+has come, macssh says so, and the exit status is still the command's. If
+it is lost before that, some of the output may be missing, and it is 255.
 .SH FILES
 .TP
 .I ~/.config/macssh/config
@@ -287,6 +326,9 @@ The configuration.
 .TP
 .I ~/.ssh/known_hosts
 Host keys, shared with OpenSSH, which reads macssh's lines from 10.6.
+A line longer than 1048576 bytes, here or in any other known_hosts file,
+is an error, and macssh does not connect: it may be for any host, or
+revoke its key.
 .TP
 .I ~/.ssh/id_mldsa44_ed25519
 The default private key.

@@ -29,6 +29,8 @@
 /* For stderr and the terminal. */
 #define OTHER_TYPE_FMT	"%s is known with a %s key in %s:%lu, which macSSH " \
 			"cannot check this key against"
+#define DAMAGED_FMT	"%s is known in %s:%lu, but the key there cannot " \
+			"be read, so this one cannot be checked against it"
 
 static uint64_t now_ms(void)
 {
@@ -58,6 +60,13 @@ static int look_up(struct conn *c, const uint8_t *pub)
 	const struct config_files *lists[] = {
 		&c->cfg->user_known_hosts, &c->cfg->global_known_hosts,
 	};
+	char plain[KH_NAME_MAX + 1];
+	int err;
+
+	/* A key revoked for the host without a port is so on every port. */
+	err = kh_name(plain, c->cfg->host_name, KH_DEFAULT_PORT);
+	if (err)
+		return err;
 
 	kh_result_init(&c->kh);
 
@@ -65,13 +74,16 @@ static int look_up(struct conn *c, const uint8_t *pub)
 		const struct config_files *f = lists[i];
 
 		for (size_t j = 0; j < f->n; j++) {
-			int err = kh_check_file(f->path[j], c->name, pub,
-						&c->kh);
+			err = kh_check_file(f->path[j], c->name, plain, pub,
+					    &c->kh);
 
 			/* Without every file, a changed key could pass. */
 			if (err) {
-				log_err("cannot read %s: %s", f->path[j],
-					strerror(-err));
+				/* It has said that a line is too long. */
+				if (err != -EMSGSIZE)
+					log_err("cannot read %s: %s",
+						f->path[j], strerror(-err));
+
 				return err;
 			}
 		}
@@ -99,6 +111,11 @@ static int say_changed(struct conn *c, const char *fp)
 	log_err("%s: the host key has changed: the server offers %s, but "
 		"%s:%lu has %s", c->name, fp, c->kh.at.file, c->kh.at.line,
 		known);
+
+	if (c->kh.damaged.file)
+		log_err(DAMAGED_FMT, c->name, c->kh.damaged.file,
+			c->kh.damaged.line);
+
 	log_err("someone may be intercepting the connection, or the "
 		"server's key was replaced; if %s is right, remove line %lu "
 		"of %s and connect again", fp, c->kh.at.line, c->kh.at.file);
@@ -114,10 +131,38 @@ static int say_revoked(struct conn *c, const char *fp)
 	return refuse(c);
 }
 
-static void say_other_type(const struct conn *c)
+/* A revoked key that cannot be read may be any, so also the server's. */
+static int say_maybe_revoked(struct conn *c, const char *fp)
 {
-	log_err(OTHER_TYPE_FMT, c->name, c->kh.other_type, c->kh.other_at.file,
-		c->kh.other_at.line);
+	const struct kh_place *at = &c->kh.damaged_revoked;
+
+	log_err("%s: the host key %s may be the one that is revoked in "
+		"%s:%lu: the key there cannot be read", c->name, fp, at->file,
+		at->line);
+	log_err("correct that line, or remove it if its key need not be "
+		"refused, and connect again");
+
+	return refuse(c);
+}
+
+/*
+ * Whether the host is known, but by lines that do not say if this is its
+ * key: one with another type of key, or one that cannot be read.
+ */
+static bool known_otherwise(const struct conn *c)
+{
+	return c->kh.other || c->kh.damaged.file;
+}
+
+static void say_known_otherwise(const struct conn *c)
+{
+	if (c->kh.other)
+		log_err(OTHER_TYPE_FMT, c->name, c->kh.other_type,
+			c->kh.other_at.file, c->kh.other_at.line);
+
+	if (c->kh.damaged.file)
+		log_err(DAMAGED_FMT, c->name, c->kh.damaged.file,
+			c->kh.damaged.line);
 }
 
 /* Add the key to the user's first file; if that fails, still take it. */
@@ -167,6 +212,10 @@ static int ask(struct conn *c, const char *fp)
 				 c->kh.other_type, c->kh.other_at.file,
 				 c->kh.other_at.line);
 
+	if (!err && c->kh.damaged.file)
+		err = prompt_say(fd, DAMAGED_FMT ".", c->name,
+				 c->kh.damaged.file, c->kh.damaged.line);
+
 	if (!err)
 		err = prompt_host_key(fd, fp);
 
@@ -183,14 +232,17 @@ static int new_host(struct conn *c, const char *fp)
 	int answer;
 
 	if (c->opts.probe) {
+		/* The line that is printed may take its place. */
+		if (c->kh.damaged.file)
+			log_warn(DAMAGED_FMT, c->name, c->kh.damaged.file,
+				 c->kh.damaged.line);
+
 		c->key = CONN_KEY_PROBED;
 		return 0;
 	}
 
 	if (c->cfg->strict == CONFIG_STRICT_YES) {
-		if (c->kh.other)
-			say_other_type(c);
-
+		say_known_otherwise(c);
 		log_err("%s: the host key %s is not known, and "
 			"StrictHostKeyChecking yes refuses unknown hosts",
 			c->name, fp);
@@ -199,15 +251,16 @@ static int new_host(struct conn *c, const char *fp)
 
 	/* A key that cannot be remembered would be taken every time. */
 	if (!c->cfg->user_known_hosts.n) {
+		say_known_otherwise(c);
 		log_err("%s: UserKnownHostsFile is none, so the new key %s "
 			"cannot be remembered, and it is not taken", c->name,
 			fp);
 		return refuse(c);
 	}
 
-	/* Only a person who was asked may take it over another type. */
-	if (c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW && c->kh.other) {
-		say_other_type(c);
+	/* Only a person who was asked may take it over another one. */
+	if (c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW && known_otherwise(c)) {
+		say_known_otherwise(c);
 		log_err("%s: StrictHostKeyChecking accept-new does not take "
 			"its new key %s without asking", c->name, fp);
 		return refuse(c);
@@ -232,9 +285,7 @@ static int new_host(struct conn *c, const char *fp)
 		return answer;
 	}
 
-	if (c->kh.other)
-		say_other_type(c);
-
+	say_known_otherwise(c);
 	log_err("%s: the host key %s is not known and there is no terminal "
 		"to ask on; macssh --probe %s shows the line to add to "
 		"known_hosts once the key is checked", c->name, fp,
@@ -262,6 +313,10 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 		c->key = CONN_KEY_REFUSED;
 		return err;
 	}
+
+	/* Whatever else is known of the key. */
+	if (c->kh.status != KH_REVOKED_KEY && c->kh.damaged_revoked.file)
+		return say_maybe_revoked(c, fp);
 
 	switch (c->kh.status) {
 	case KH_KNOWN:
@@ -341,7 +396,10 @@ int conn_open(struct conn *c, const struct config *cfg,
 	return err;
 }
 
-/* Hand what waits to be sent to the transport. */
+/*
+ * Hand what waits to be sent to the transport, or drop it once the
+ * server takes no more.
+ */
 static int write_out(struct conn *c)
 {
 	const uint8_t *data;
@@ -352,9 +410,14 @@ static int write_out(struct conn *c)
 	if (!len)
 		return 0;
 
-	n = transport_write(c->t, data, len);
+	n = c->read_until ? (ssize_t)len : transport_write(c->t, data, len);
 	if (n == -EAGAIN)
 		return 0;
+
+	if (n == -EPIPE || n == -ECONNRESET) {
+		c->read_until = now_ms() + CONN_CLOSE_MS;
+		n = len;
+	}
 
 	if (n < 0)
 		return lost(c, n);
@@ -381,10 +444,7 @@ static int read_in(struct conn *c)
 	if (n < 0)
 		return n == -EAGAIN ? n : lost(c, n);
 
-	/* Heard from: the next keepalive is an interval away. */
-	if (c->cfg->alive_interval > 0)
-		c->alive_at = now_ms() +
-			      (uint64_t)c->cfg->alive_interval * MS_PER_SEC;
+	c->read_at = now_ms();
 
 	if (!c->v.done) {
 		err = version_feed(&c->v, data, n, &used);
@@ -525,6 +585,22 @@ int conn_keyed(struct conn *c)
 	}
 }
 
+/*
+ * A whole packet that passed its check is a sign of life, as of when it
+ * came: the next keepalive is an interval away. Bytes alone are not.
+ * They may be anyone's, who has changed a length on the way and keeps us
+ * waiting for the rest.
+ */
+static void heard(struct conn *c)
+{
+	uint64_t interval = (uint64_t)c->cfg->alive_interval * MS_PER_SEC;
+
+	c->alive_missed = 0;
+
+	if (interval)
+		c->alive_at = c->read_at + interval;
+}
+
 int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 {
 	int err;
@@ -542,7 +618,7 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 		if (err)
 			return err;
 
-		c->alive_missed = 0;
+		heard(c);
 
 		if ((*pl)[0] == SSH_MSG_DISCONNECT) {
 			note_disconnect(c, *pl, *len);
@@ -658,6 +734,14 @@ int conn_alive(struct conn *c, int *timeout_ms)
 		c->alive_at = now + interval;
 
 	if (now >= c->alive_at) {
+		/* We may have been held up since we last read. */
+		err = read_in(c);
+		if (!err)
+			*timeout_ms = 0;
+
+		if (err != -EAGAIN)
+			return err;
+
 		if (++c->alive_missed > c->cfg->alive_count_max) {
 			c->alive_lost = true;
 			return -ETIMEDOUT;
@@ -675,6 +759,33 @@ int conn_alive(struct conn *c, int *timeout_ms)
 	return 0;
 }
 
+/*
+ * Once the server takes no more, it is waited for until read_until, in
+ * @timeout_ms, -1 for ever, if that is less. Then whatever has come
+ * since we last read still counts, as we may have been held up.
+ */
+static int wait_last(struct conn *c, int *timeout_ms)
+{
+	uint64_t now = now_ms();
+	int left = 0, err;
+
+	if (!c->read_until)
+		return 0;
+
+	if (now < c->read_until) {
+		left = c->read_until - now;
+	} else {
+		err = read_in(c);
+		if (err)
+			return err == -EAGAIN ? -ECONNRESET : err;
+	}
+
+	if (*timeout_ms < 0 || left < *timeout_ms)
+		*timeout_ms = left;
+
+	return 0;
+}
+
 int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,
 	      int timeout_ms)
 {
@@ -682,6 +793,10 @@ int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,
 	const uint8_t *data;
 	size_t len;
 
+	if (err)
+		return err;
+
+	err = wait_last(c, &timeout_ms);
 	if (err)
 		return err;
 
@@ -736,6 +851,10 @@ static void say_goodbye(struct conn *c, uint32_t code)
 
 		/* Whatever keeps coming, at most CONN_CLOSE_MS. */
 		if (now >= end || write_out(c))
+			return;
+
+		/* One who takes no more does not hear it. */
+		if (c->read_until)
 			return;
 
 		packet_out(&c->p, &data, &len);

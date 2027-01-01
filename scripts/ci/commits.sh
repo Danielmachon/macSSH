@@ -13,6 +13,11 @@ set -u
 # The longest subject taken, about 70 as a rule.
 SUBJECT_MAX=75
 
+# The time make check has at one commit, and what it then has to end by
+# itself, in seconds.
+CHECK_LIMIT=600
+KILL_AFTER=10
+
 # From where the branch left macssh-next, not from where macssh-next is
 # now: what it got since is not the branch's.
 base=$(git merge-base "$1" "$2") || exit 1
@@ -69,8 +74,11 @@ echo "== make check at every commit"
 log=$(mktemp)
 for c in $(git rev-list --reverse "$base..$head"); do
 	git checkout -q "$c"
-	if make -j"$(nproc)" check >"$log" 2>&1; then
+	if timeout -k "$KILL_AFTER" "$CHECK_LIMIT" \
+	   make -j"$(nproc)" check >"$log" 2>&1; then
 		echo "ok   $(git log -1 --format='%h %s' "$c")"
+		# For run.sh, which refuses tests that skip themselves.
+		grep -aF 'not tested' "$log" | sort -u
 	else
 		echo "FAIL $(git log -1 --format='%h %s' "$c")"
 		tail -n 40 "$log"

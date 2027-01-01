@@ -30,15 +30,18 @@
 #define KEXED		"version\nexpect-version\nhostkey " SEED_HEX \
 			"\nkex\nexpect 1\n"
 #define NO_STRICT	"version\nexpect-version\nkex no-strict\nsleep 2000\n"
-/* Any login is taken, and a command that ends with 3 after our EOF. */
-#define COMMAND		"version\nexpect-version\nhostkey " SEED_HEX \
+/* Any login is taken, and a command, if STARTED follows. */
+#define RUNS		"version\nexpect-version\nhostkey " SEED_HEX \
 			"\nkex\n" \
 			"expect 5\npacket 06 0000000c " \
 			"7373682d7573657261757468\n" \
 			"expect 50\npacket 34\n" \
 			"expect 90\n" \
 			"packet 5b 00000000 00000005 00001000 00001000\n" \
-			"expect 98\npacket 63 00000000\n" \
+			"expect 98\n"
+#define STARTED		"packet 63 00000000\n"
+/* It ends with 3 after our EOF. */
+#define COMMAND		RUNS STARTED \
 			"packet 5e 00000000 00000003 6f7574\n" \
 			"expect 96\n" \
 			"packet 62 00000000 0000000b " \
@@ -46,6 +49,32 @@
 			"packet 60 00000000\npacket 61 00000000\n" \
 			"expect 97\n"
 #define COMMAND_STATUS	3
+/* It says "out" and "err" and has ended, with @status, before we write. */
+#define ENDS(status)	RUNS "together 6\n" STARTED \
+			"packet 5e 00000000 00000003 6f7574\n" \
+			"packet 5f 00000000 00000001 00000003 657272\n" \
+			"packet 62 00000000 0000000b " \
+			"657869742d737461747573 00 000000" status "\n" \
+			"packet 60 00000000\npacket 61 00000000\n" \
+			"expect 1\n"
+/*
+ * It goes on after we said that no one reads it, and ends with 0. Its
+ * first output comes as it starts, before we can tell the end of stdin.
+ */
+#define ENDS_AFTER	RUNS "together 2\n" STARTED \
+			"packet 5e 00000000 00000003 6f7574\n" \
+			"expect 97\n" \
+			"packet 5e 00000000 00000003 6f7574\n" \
+			"packet 62 00000000 0000000b " \
+			"657869742d737461747573 00 00000000\n" \
+			"packet 60 00000000\npacket 61 00000000\n" \
+			"expect 1\n"
+/* It has ended with 0 and its output is whole, and the connection is lost. */
+#define ENDS_LOST	RUNS "together 4\n" STARTED \
+			"packet 5e 00000000 00000003 6f7574\n" \
+			"packet 62 00000000 0000000b " \
+			"657869742d737461747573 00 00000000\n" \
+			"packet 60 00000000\n"
 #define SIG_FLIP	"version\nexpect-version\nkex sig-flip\nsleep 2000\n"
 
 #define ARGS_MAX	32
@@ -56,6 +85,8 @@ static char macssh_path[4096], peer_path[4096];
 static char dir[TEST_DIR_MAX], known[PATH_SIZE], xdg[PATH_SIZE];
 static char proxy[8192], proxy_no_strict[8192], proxy_closes[8192];
 static char proxy_sig_flip[8192], proxy_user[8192], proxy_utf8[8192];
+static char proxy_full[8192], proxy_ends[2][8192], proxy_ends_after[8192];
+static char proxy_ends_lost[8192];
 static uint8_t pub[CRYPTO_SIG_PUB_LEN];
 static char fp[HOSTKEY_FP_SIZE];
 
@@ -63,9 +94,16 @@ static char fp[HOSTKEY_FP_SIZE];
 static const char *xdg_env;
 /* LC_ALL for the run, if any. */
 static const char *locale_env;
-/* Run without HOME, or with this one; with stdout on /dev/full. */
-static bool no_home, full_stdout;
+/* Run without HOME, or with this one. */
+static bool no_home;
 static const char *home_env;
+/*
+ * The stdout of the next runs: a file that is read back, or one that
+ * cannot be written: on a full disk, a terminal that is gone, or a pipe
+ * whose reader has left. And stderr as on a full disk.
+ */
+static enum { OUT_FILE, OUT_FULL, OUT_NO_TTY, OUT_NO_READER, OUTS } out_kind;
+static bool full_stderr;
 
 /*
  * The stdin of the next runs: as it is here, or one that cannot be read:
@@ -77,8 +115,8 @@ static enum {
 	IN_OURS, IN_BAD_FILE, IN_WRITE_ONLY, IN_NOHUP, IN_BACKGROUND, INS
 } in_kind;
 static int bad_file;
-/* A server that runs COMMAND, for these runs. */
-static char proxy_command[8192];
+/* A server that runs COMMAND, for these runs, and one hung up on first. */
+static char proxy_command[8192], proxy_hup[8192];
 
 struct result {
 	int status;	/* the exit status, or -1 */
@@ -159,6 +197,29 @@ static void set_stdin(void)
 		go_to_background(fd);
 }
 
+/* Set up the stdout that is asked for, where @file is the one read back. */
+static void set_stdout(int file)
+{
+	int fd = file, ends[2];
+
+	if (out_kind == OUT_FULL) {
+		fd = open("/dev/full", O_WRONLY);
+	} else if (out_kind == OUT_NO_TTY) {
+		if (openpty(&ends[0], &fd, NULL, NULL, NULL))
+			_exit(EXIT_FAILURE);
+
+		close(ends[0]);
+	} else if (out_kind == OUT_NO_READER) {
+		if (pipe(ends))
+			_exit(EXIT_FAILURE);
+
+		close(ends[0]);
+		fd = ends[1];
+	}
+
+	dup2(fd, STDOUT_FILENO);
+}
+
 /* Run macssh with @args, in a session of its own: no terminal. */
 static void run(struct result *res, const char *const *args)
 {
@@ -207,14 +268,16 @@ static void run(struct result *res, const char *const *args)
 
 	envp[e] = NULL;
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		setsid();
-		dup2(full_stdout ? open("/dev/full", O_WRONLY) : fileno(out),
-		     STDOUT_FILENO);
-		dup2(fileno(err), STDERR_FILENO);
+
+		/* Ignored, if the tests themselves run under nohup. */
+		signal(SIGHUP, SIG_DFL);
+		set_stdout(fileno(out));
+		dup2(full_stderr ? open("/dev/full", O_WRONLY) : fileno(err),
+		     STDERR_FILENO);
 		set_stdin();
 		execve(argv[0], argv, envp);
 		_exit(EXIT_FAILURE);
@@ -496,14 +559,20 @@ TEST(outcomes)
 	MACSSH(&r, "-F", "none", "-o", proxy_closes, "--probe", "testhost");
 	CHECK_EQ(r.status, 255);
 	has(r.err, "testhost closed the connection");
+
+	/* Nor if it went before it read what we sent, and told us why. */
+	MACSSH(&r, "-F", "none", "-o", proxy_full, "--probe", "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "testhost closed the connection: too many connections "
+	    "(12): \"full\"");
 	MACSSH(&r, "-F", "none", "-o", proxy_sig_flip, "--probe", "testhost");
 	CHECK_EQ(r.status, 255);
 	has(r.err, "does not verify");
 
 	/* The line cannot be printed. */
-	full_stdout = true;
+	out_kind = OUT_FULL;
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "testhost");
-	full_stdout = false;
+	out_kind = OUT_FILE;
 	CHECK_EQ(r.status, 255);
 	has(r.err, "cannot print the known_hosts line");
 
@@ -532,19 +601,86 @@ TEST(outcomes)
 	has(r.err, "testhost: no answer within 1 s (ConnectTimeout)");
 }
 
+/* Write a key to log in with and the host's own: the option for the first. */
+static const char *set_up_login(void)
+{
+	static char identity[2 * PATH_SIZE];
+	char key[PATH_SIZE];
+
+	snprintf(key, sizeof(key), "%s/key", dir);
+	snprintf(identity, sizeof(identity), "IdentityFile %s", key);
+	put_file(key, test_user_key);
+	put_file(known, line_for("testhost"));
+
+	return identity;
+}
+
+/*
+ * Under nohup the ProxyCommand ignores SIGHUP as macssh does, or the
+ * session would end with the terminal all the same.
+ */
+TEST(nohup_proxy)
+{
+	const char *identity = set_up_login();
+	struct result r;
+
+	in_kind = IN_NOHUP;
+	MACSSH(&r, "-F", "none", "-o", proxy_hup, "-o", identity, "testhost",
+	       "cmd");
+	CHECK_EQ(r.status, COMMAND_STATUS);
+	CHECK(!strcmp(r.out, "out"));
+
+	/* Without nohup, it ends that. */
+	in_kind = IN_WRITE_ONLY;
+	MACSSH(&r, "-F", "none", "-o", proxy_hup, "-o", identity, "testhost",
+	       "cmd");
+	CHECK_EQ(r.status, 255);
+	in_kind = IN_OURS;
+}
+
+/*
+ * A ProxyCommand that runs macssh with the same configuration, and so
+ * itself: it ends. Should it not, the script does so a little later.
+ */
+TEST(proxy_loop)
+{
+	char text[4 * PATH_SIZE + sizeof(macssh_path)];
+	char conf[PATH_SIZE], script[PATH_SIZE];
+	char runs[PATH_SIZE];
+	struct result r;
+	size_t n = 0;
+
+	snprintf(conf, sizeof(conf), "%s/loop.conf", dir);
+	snprintf(script, sizeof(script), "%s/loop.sh", dir);
+	snprintf(runs, sizeof(runs), "%s/loop.runs", dir);
+	snprintf(text, sizeof(text), "Host *\nProxyCommand sh %s\n", script);
+	put_file(conf, text);
+	snprintf(text, sizeof(text), "echo >>%s\n"
+		 "[ $(wc -l <%s) -gt 40 ] || exec %s -F %s testhost\n",
+		 runs, runs, macssh_path, conf);
+	put_file(script, text);
+	put_file(runs, "");
+	MACSSH(&r, "-F", conf, "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "testhost: ProxyCommand not run: SSH_PROXY_DEPTH is "
+	    "\"32\", not a number below 32: does the configuration lead "
+	    "back to itself?\n");
+	read_file(runs, text, sizeof(text));
+
+	while (text[n] == '\n')
+		n++;
+
+	CHECK_EQ(n, 32);
+}
+
 /*
  * A stdin that gives nothing, as it cannot be read, is at its end: the
  * command runs, and is told so.
  */
 TEST(no_input)
 {
-	char key[PATH_SIZE], identity[2 * PATH_SIZE];
+	const char *identity = set_up_login();
 	struct result r;
-
-	snprintf(key, sizeof(key), "%s/key", dir);
-	snprintf(identity, sizeof(identity), "IdentityFile %s", key);
-	put_file(key, test_user_key);
-	put_file(known, line_for("testhost"));
 
 	for (in_kind = IN_WRITE_ONLY; in_kind < INS; in_kind++) {
 		MACSSH(&r, "-F", "none", "-o", proxy_command, "-o", identity,
@@ -567,6 +703,66 @@ TEST(no_input)
 	has(r.err, "Input/output error");
 	close(bad_file);
 	in_kind = IN_OURS;
+}
+
+/*
+ * Output that could not be written makes the status 255, whatever the
+ * command's is and also if that came first. A reader that leaves has all
+ * it wanted, and stderr is not the command's result.
+ */
+TEST(output_lost)
+{
+	static const char *const says[OUTS] = {
+		[OUT_FULL] = "stdout: No space left on device",
+		[OUT_NO_TTY] = "stdout: Input/output error",
+	};
+	const char *identity = set_up_login();
+	struct result r;
+
+	for (out_kind = OUT_FILE; out_kind < OUTS; out_kind++) {
+		bool lost = says[out_kind];
+
+		/* The command ends with 0, and with 1. */
+		for (int ends = 0; ends < 2; ends++) {
+			MACSSH(&r, "-F", "none", "-o", proxy_ends[ends], "-o",
+			       identity, "testhost", "cmd");
+			CHECK_EQ(r.status, lost ? 255 : ends);
+
+			has(r.err, lost ? says[out_kind] : "err");
+
+			if (!lost)
+				CHECK(!strstr(r.err, "stdout"));
+		}
+
+		/* So does one whose connection is lost after that. */
+		MACSSH(&r, "-F", "none", "-o", proxy_ends_lost, "-o", identity,
+		       "testhost", "cmd");
+		CHECK_EQ(r.status, lost ? 255 : 0);
+		has(r.err, "testhost closed the connection");
+
+		if (out_kind == OUT_FILE)
+			continue;
+
+		/* It goes on for a while, and ends with 0 all the same. */
+		MACSSH(&r, "-F", "none", "-o", proxy_ends_after, "-o",
+		       identity, "testhost", "cmd");
+		CHECK_EQ(r.status, lost ? 255 : 0);
+	}
+
+	out_kind = OUT_FILE;
+	full_stderr = true;
+	MACSSH(&r, "-F", "none", "-o", proxy_ends[0], "-o", identity,
+	       "testhost", "cmd");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strcmp(r.out, "out"));
+
+	/* But stdout is, also if stderr fails after it. */
+	out_kind = OUT_FULL;
+	MACSSH(&r, "-F", "none", "-o", proxy_ends[0], "-o", identity,
+	       "testhost", "cmd");
+	CHECK_EQ(r.status, 255);
+	out_kind = OUT_FILE;
+	full_stderr = false;
 }
 
 /*
@@ -681,14 +877,15 @@ TEST(levels)
 {
 	struct result r;
 
-	put_file(known, "garbage\n");
+	put_file(known, "garbage\n@revoked testhost ssh-rsa AAAA\n");
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "testhost");
 	CHECK(!strstr(r.err, "debug:"));
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-v", "testhost");
 	has(r.err, "debug: ");
-	has(r.err, "known_hosts:1: malformed, skipped");
+	has(r.err, "known_hosts:1: malformed");
+	has(r.err, "known_hosts:2: revokes only a ssh-rsa key");
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-vv", "testhost");
-	has(r.err, "known_hosts:1: malformed, skipped");
+	has(r.err, "known_hosts:1: malformed");
 
 	/* Taken, but it cannot be added. */
 	put_file(known, "");
@@ -760,9 +957,22 @@ int main(int argc, char **argv)
 
 	make_proxy(proxy, sizeof(proxy), "kexed", KEXED);
 	make_proxy(proxy_command, sizeof(proxy_command), "command", COMMAND);
+	snprintf(proxy_hup, sizeof(proxy_hup),
+		 "ProxyCommand sh -c 'kill -HUP $$; exec %s %s/command' "
+		 "2>/dev/null", peer_path, dir);
 	make_proxy(proxy_no_strict, sizeof(proxy_no_strict), "no-strict",
 		   NO_STRICT);
 	make_proxy(proxy_closes, sizeof(proxy_closes), "closes", "close\n");
+	make_proxy(proxy_full, sizeof(proxy_full), "full",
+		   "deaf\nversion\nsleep 100\n"
+		   "packet 01 0000000c 00000004 66756c6c 00000000\n");
+
+	make_proxy(proxy_ends[0], sizeof(proxy_ends[0]), "ends-0", ENDS("00"));
+	make_proxy(proxy_ends[1], sizeof(proxy_ends[1]), "ends-1", ENDS("01"));
+	make_proxy(proxy_ends_after, sizeof(proxy_ends_after), "ends-after",
+		   ENDS_AFTER);
+	make_proxy(proxy_ends_lost, sizeof(proxy_ends_lost), "ends-lost",
+		   ENDS_LOST);
 
 	/* "Hej Søren", U+202E RIGHT-TO-LEFT OVERRIDE, "!" */
 	make_proxy(proxy_utf8, sizeof(proxy_utf8), "utf8",
@@ -779,11 +989,14 @@ int main(int argc, char **argv)
 	RUN(config_errors);
 	RUN(probe);
 	RUN(outcomes);
+	RUN(proxy_loop);
+	RUN(output_lost);
 	RUN(utf8);
 	RUN(changed);
 	RUN(user);
 	RUN(levels);
 	RUN(no_input);
+	RUN(nohup_proxy);
 	RUN(home);
 	crypto_exit();
 

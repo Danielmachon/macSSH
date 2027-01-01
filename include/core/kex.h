@@ -264,7 +264,10 @@ int kex_ext_info(struct kex *k, const uint8_t *payload, size_t len);
 /* True until our first NEWKEYS, and from our KEXINIT to our NEWKEYS. */
 bool kex_busy(const struct kex *k);
 
-/* Whether the keys in use are due for renewal. */
+/*
+ * Whether the keys in use are due for renewal: not before the first are
+ * there, nor while an exchange runs, which ends with the peer's NEWKEYS.
+ */
 bool kex_rekey_due(const struct kex *k);
 
 /* Start a rekey: -EBUSY while an exchange runs or before the first. */

@@ -22,7 +22,7 @@
 #include "client/keyfile.h"
 #include "util/mem.h"
 
-#define OPENSSH		"openssh-10.6p2"
+#define OPENSSH		"openssh-10.7p1"
 #define PATH_SIZE	4352
 /* The agent has 10 s to answer, in steps of 10 ms. */
 #define WAIT_STEPS	1000
@@ -50,8 +50,7 @@ static pid_t start_agent(void)
 
 	snprintf(path, sizeof(path), "%s/" OPENSSH "/ssh-agent", dir);
 	unlink(sock);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		if (!freopen("/dev/null", "w", stdout) ||

@@ -111,7 +111,11 @@ static bool lists(const struct hostkeys *h, const uint8_t *pub)
 	return false;
 }
 
-/* Rewrite the user's files: the first with the keys, the rest without. */
+/*
+ * Rewrite the user's files: the first with the keys, the rest without.
+ * If the first does not take them, as OpenSSH 10.7 the rest stay: what
+ * they have of the host may be all there is.
+ */
 static void rewrite(const struct hostkeys *h, const struct conn *c)
 {
 	const struct config_files *f = &c->cfg->user_known_hosts;
@@ -121,9 +125,16 @@ static void rewrite(const struct hostkeys *h, const struct conn *c)
 		int err = kh_replace(f->path[i], c->name, h->keys[0], h->n,
 				     !i, c->cfg->hash_known_hosts, &changed);
 
-		if (err)
+		if (err == -ENOENT || err == -ELOOP)
+			log_debug("%s: %s: not updated", f->path[i],
+				  err == -ENOENT ? "no such file" :
+						   "a symbolic link");
+		else if (err)
 			log_warn("%s: cannot update the host keys of %s: %s",
 				 f->path[i], c->name, strerror(-err));
+
+		if (err && !i)
+			return;
 	}
 }
 
@@ -198,9 +209,9 @@ int hostkeys_offered(struct hostkeys *h, struct conn *c, struct rd *r)
 	}
 
 	if (s.complex) {
-		log_debug("%s: known_hosts lists it by a pattern, with other "
-			  "names or its keys under others: not updated",
-			  c->name);
+		log_debug("%s: not updated: known_hosts has it by a pattern or "
+			  "with other names, or one of its keys as revoked, "
+			  "or another name has one that is to go", c->name);
 		return 0;
 	}
 

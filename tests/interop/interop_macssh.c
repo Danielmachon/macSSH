@@ -26,10 +26,12 @@
 #include "../unit/test.h"
 #include "util/mem.h"
 
-#define OPENSSH		"openssh-10.6p2"
+#define OPENSSH		"openssh-10.7p1"
 #define HOST		"interop-host"
 #define PATH_SIZE	4352
 #define OUT_MAX		65536
+/* Names of other hosts on a line of known_hosts, in bytes. */
+#define MANY_NAMES	32768
 #define WAIT_MS		10000
 #define ARGS_MAX	32
 #define POLL_MS		100
@@ -110,8 +112,8 @@ static void make_argv(char **argv, const char *const *args)
 
 /* What a run reads as its stdin; NULL for /dev/null. */
 static const char *stdin_path;
-/* Run with stderr closed, and stdin too. */
-static bool closed_err, closed_in;
+/* Run with stderr closed, and stdin too, or with stdout on a full disk. */
+static bool closed_err, closed_in, full_out;
 /* What is typed on a run's terminal at once. */
 static const char *pty_input;
 
@@ -141,8 +143,7 @@ static void run(struct result *res, const char *const *args)
 	CHECK(out && err);
 	make_argv(argv, args);
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		int in = open(stdin_path ? stdin_path : "/dev/null", O_RDONLY);
@@ -160,6 +161,9 @@ static void run(struct result *res, const char *const *args)
 
 		if (closed_err)
 			close(STDERR_FILENO);
+
+		if (full_out)
+			dup2(open("/dev/full", O_WRONLY), STDOUT_FILENO);
 
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
@@ -474,6 +478,72 @@ TEST(changed_and_revoked)
 	CHECK_EQ(r.status, 1);
 	has(r.err, "is revoked in");
 	CHECK(!r.out[0]);
+
+	/* For the host without a port, though known for the one in use. */
+	snprintf(text, sizeof(text), "[" HOST "]:2222 %s\n@revoked %s\n",
+		 strchr(host_line, ' ') + 1, host_line);
+	put_known(text);
+	MACSSH(&r, "-p", "2222", "-o", proxy("revoked-port", NULL, log),
+	       "--probe", HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.err, "[" HOST "]:2222: the host key ");
+	has(r.err, "is revoked in");
+	CHECK(!r.out[0]);
+}
+
+/* The host as the last of many names on its line. */
+TEST(many_names)
+{
+	static char names[OUT_MAX], text[2 * OUT_MAX];
+	char log[PATH_SIZE];
+	struct result r;
+	size_t n = 0;
+
+	while (n < MANY_NAMES)
+		n += sprintf(names + n, "host%zu.example.net,", n);
+
+	snprintf(text, sizeof(text), "%s\n@revoked %s%s\n", host_line, names,
+		 host_line);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("many-revoked", NULL, log), HOST, "true");
+	CHECK_EQ(r.status, 1);
+	has(r.err, "is revoked in");
+
+	/* Known, so that no line is added. */
+	snprintf(text, sizeof(text), "%s%s\n", names, host_line);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("many", NULL, log), "-o", identity, HOST,
+	       "true");
+	CHECK_EQ(r.status, 0);
+	read_file(known, names, sizeof(names));
+	CHECK(!strcmp(names, text));
+}
+
+/* The server's key with a letter lost, as an editor may do. */
+TEST(damaged_lines)
+{
+	char bad[sizeof(host_line)], log[PATH_SIZE];
+	static char text[OUT_MAX];
+	struct result r;
+	size_t n;
+
+	n = strlen(host_line) / 2;
+	memcpy(bad, host_line, n);
+	strcpy(bad + n, host_line + n + 1);
+
+	snprintf(text, sizeof(text), "%s\n", bad);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("damaged", NULL, log), "-o",
+	       "StrictHostKeyChecking accept-new", HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.err, ":1, but the key there cannot be read");
+
+	snprintf(text, sizeof(text), "%s\n@revoked %s\n", host_line, bad);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("damaged-revoked", NULL, log), HOST, "true");
+	CHECK_EQ(r.status, 1);
+	has(r.err, "may be the one that is revoked in");
+	has(r.err, ":2: the key there cannot be read");
 }
 
 TEST(refusals)
@@ -609,8 +679,7 @@ TEST(login)
 	/* The agent's key, with no file. */
 	snprintf(sock, sizeof(sock), "%s/login-agent.sock", run_dir);
 	unlink(sock);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		if (!freopen("/dev/null", "w", stdout) ||
@@ -895,6 +964,16 @@ TEST(update_host_keys)
 	read_file(cmd, text, sizeof(text));
 	CHECK(!strcmp(text, before));
 
+	/* Another name with the same key does not keep the host from it. */
+	snprintf(text, sizeof(text), "%s\nanother %s\n", host_line,
+		 strchr(host_line, ' ') + 1);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("update-names", extra, log), "-o", identity,
+	       HOST, "true");
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(known_count(host_line), 1);
+	CHECK_EQ(known_count(line2), 1);
+
 	/* UpdateHostKeys no: as it was. */
 	snprintf(text, sizeof(text), "%s\n", host_line);
 	put_known(text);
@@ -996,8 +1075,7 @@ TEST(terminal)
 		CHECK_EQ(openpty(&master, &slave, NULL, NULL, NULL), 0);
 		CHECK_EQ(tcgetattr(slave, &before), 0);
 		fflush(stderr);
-		pid = fork();
-		CHECK(pid >= 0);
+		pid = test_fork();
 
 		if (!pid) {
 			close(master);
@@ -1060,8 +1138,7 @@ TEST(pixels)
 		  "size()\nsys.stdin.readline()\nsize()'", NULL });
 	CHECK_EQ(openpty(&master, &slave, NULL, NULL, &ws), 0);
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		close(master);
@@ -1113,8 +1190,7 @@ TEST(resize_rekey)
 		  "-tt", HOST, "yes | head -c 3000000", NULL });
 	CHECK_EQ(openpty(&master, &slave, NULL, NULL, &ws), 0);
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		close(master);
@@ -1180,8 +1256,7 @@ TEST(descriptors)
 	out = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK, 0600);
 	CHECK(in >= 0 && out >= 0);
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		signal(SIGPIPE, SIG_DFL);
@@ -1217,8 +1292,7 @@ TEST(fatal_signal)
 		  HOST, "echo started; sleep 10", NULL });
 	CHECK(!pipe(in) && !pipe(out));
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		signal(SIGPIPE, SIG_DFL);
@@ -1245,8 +1319,7 @@ TEST(fatal_signal)
 		  HOST, "echo started; sleep 1; echo done", NULL });
 	CHECK(!pipe(out));
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		signal(SIGPIPE, SIG_DFL);
@@ -1291,6 +1364,30 @@ TEST(closed_fds)
 	closed_in = false;
 }
 
+/*
+ * On a full disk the status is 255 though the command ends with 0, for
+ * output that fits into one message as for more than the window.
+ */
+TEST(full_disk)
+{
+	static const char *const cmds[] = {
+		"echo ok", "head -c 10000000 /dev/zero; exit 0",
+	};
+	char log[PATH_SIZE];
+	struct result r;
+
+	full_out = true;
+
+	for (size_t i = 0; i < ARRAY_SIZE(cmds); i++) {
+		MACSSH(&r, "-o", proxy("full-disk", NULL, log), "-o",
+		       identity, HOST, cmds[i]);
+		CHECK_EQ(r.status, 255);
+		has(r.err, "stdout: No space left on device");
+	}
+
+	full_out = false;
+}
+
 /* Its reader gone, the command is ended, and nothing is said of it. */
 TEST(reader_gone)
 {
@@ -1306,8 +1403,7 @@ TEST(reader_gone)
 		  HOST, "yes", NULL });
 	CHECK(err && !pipe(fds));
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		int in = open("/dev/null", O_RDONLY);
@@ -1400,6 +1496,8 @@ int main(int argc, char **argv)
 	RUN(accept_new);
 	RUN(hashed);
 	RUN(changed_and_revoked);
+	RUN(many_names);
+	RUN(damaged_lines);
 	RUN(refusals);
 	RUN(probe);
 	RUN(login);
@@ -1412,6 +1510,7 @@ int main(int argc, char **argv)
 	RUN(pixels);
 	RUN(resize_rekey);
 	RUN(descriptors);
+	RUN(full_disk);
 	RUN(reader_gone);
 	RUN(closed_fds);
 	RUN(fatal_signal);
