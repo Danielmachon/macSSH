@@ -7,81 +7,14 @@
 
 #include "test.h"
 #include "../lib/tmpdir.h"
+#include "../lib/userkey.h"
 #include "client/hostkey.h"
 #include "client/keyfile.h"
 #include "util/base64.h"
 #include "util/buf.h"
 #include "util/mem.h"
 
-/*
- * Made by OpenSSH 10.6p2: ssh-keygen -t mldsa44-ed25519 -C test, with
- * no passphrase and with "secret", the base64 wrapped at 64 rather
- * than 70. Test keys, used nowhere else.
- */
-static const char plain_key[] =
-	"-----BEGIN OPENSSH PRIVATE KEY-----\n"
-	"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAFWwAAABNz\n"
-	"c2gtbWxkc2E0NC1lZDI1NTE5AAAFQMWvATEU8t9wbI3zboz/Y9mzP7vmtJKEVWTr\n"
-	"om+N5CZY/wDFNJk+EZOinV9oL0OXOQFdKAesS0y8Cg9uyI8KzhbWeo7mBna5yg9G\n"
-	"Od4VBwF7fThTuprhbZ9qAyS7FI4EIe1urOB38berQu//WiVYgEKv5C6j8rHCtZVC\n"
-	"WxtUMlrunBYUJKeIiQ6q8beLJFwY1SIPy7//7ZKfOzW5sD8DsvuBR1Eep8ZWHA1o\n"
-	"aEZhVToEVOVtlk+cld19M2I4PlGCpAOU4kd23EIwOJbU7HciY2JuIjxx7zyWCW07\n"
-	"DqI8WSYGRNVru2+xEP9yf3YWy73i0k8/tDp0pGfjt/icIP1mBKCYUdqjjqW+k1TO\n"
-	"0KqZLVDsGwyXl/3uqsuO9HtG7s37AXuxTIyFnRrXVM+7xT/3RWbI0cflAwLLL2W8\n"
-	"xZ5xAMrWJdZVytQFYIX3s7Aze0kawCI8VrrWcO65F2l4pIvdbXNjS5dDRy231imC\n"
-	"ZalvglcWsA1dA5a5WmuIeN+T7rkQeDwEzjX0UQt/Usks5WPsNYNk56pb7ELXm75V\n"
-	"clItCS683wB6W2eXeLumXxJ5ojbJfaWVqHFkhAUClJkmyVit3anxj3eJBwc+LeQx\n"
-	"K/1iCdxPxARLePMd5o5+ADNLrcSINA4wRCILiN1XtTmZRPrswdY1E6S8UMd63L7S\n"
-	"xmeupyFxA0jMbGwLCjDVk4K7gdsVj2CQBLuZAg4R37shFHaOgv6hIPj3HmpGP6Yd\n"
-	"6Tie48sgDp3d4Ksc4s+oa5xht5RkLfq2DFz0bP3IPWeEknOjRnBAOQMU8XDTnmxo\n"
-	"z6eX4udiRHKqO4m8NKFdCMpiYkYyUF2rMS/sgeDpFFuRImV8SOvGtsCv9Wcyj63L\n"
-	"Jq6G876N277n2AT9Q88lRxAPeEQ9GD/rknhIIduGWJlOu3YZZfjqh7n6uhe3ACTs\n"
-	"dkTQY0O1zBrJKqtxiO/Wx76eiRwjF2GsZP9qN3bbDzOqT9l2XJ+8mxjslR3DGotk\n"
-	"xzfC6vJzycRBxuFaDaDTBNHIpf7Oh5O0WUUAwA6JDWYvwpACuLH4Ea+slv2EsHeb\n"
-	"fBAlkuajyKvcNr0NGtyMbBnf1W4+Mn9QK5Eqamto3rEopQAPd/HfuRUD2om1mZGi\n"
-	"JdLyLF+SppHwEAWtiBgf2wDi0J+jSibLUtZLFn9F+rmWihaiSlgs7755erU2is25\n"
-	"6KgvrWQE6+eIkrhxdrKKOmvEAPWeAAeejmDR0xjpnx0oah4TbCAWtye12fo6eYrX\n"
-	"Yd4Tyco48xvGa4qPGz6bgMJYsrmyWRKi2QIKIdZAs/VSwyRSDCBDCmxr43r6z2Gg\n"
-	"SRNzHjqlg/CLKYmDBh1dC8PDenVevD1rAI98BTd6NmpBUeYBtSykrC6ShB3vqOsL\n"
-	"+eFPs02VMqI8WGpyt69IXYhKDy6jMslLw0tFR58SzV273VlMOPJeT5vMOmf4Onoj\n"
-	"Kxgok+90HruVq7n+Q60aqzBheNHyUwLWTlP/E+6fit9IHP7awHh6MY8z1wBS4+es\n"
-	"B/pNwGD5d6ZNUFjk7wzBKRUhaBGRTs8Ncmizui6qDaFRoVavQDl5PEC8YEXIS9Y+\n"
-	"tMh7COlV9WnSbs7+cD9Lzfp94fTnDMmgGw2plvLrDCmOepWn/90n7s38GgRTfB87\n"
-	"9GZFnKZK9mtXDHuHhQF+r0RuJdbtlLtU/1DqHDrBXbQB0Xz0VgQgyzvISVvKp2Oo\n"
-	"QOM38wyay/T/mMmWrtnagA9zv6CR7cnpX+ffpyXqgh1Z5GMuTRk9Run4hLGSIWCD\n"
-	"Nwt4Xluikn/2gc096MA31Swo+ZnJTwAABbCuPCgSrjwoEgAAABNzc2gtbWxkc2E0\n"
-	"NC1lZDI1NTE5AAAFQMWvATEU8t9wbI3zboz/Y9mzP7vmtJKEVWTrom+N5CZY/wDF\n"
-	"NJk+EZOinV9oL0OXOQFdKAesS0y8Cg9uyI8KzhbWeo7mBna5yg9GOd4VBwF7fThT\n"
-	"uprhbZ9qAyS7FI4EIe1urOB38berQu//WiVYgEKv5C6j8rHCtZVCWxtUMlrunBYU\n"
-	"JKeIiQ6q8beLJFwY1SIPy7//7ZKfOzW5sD8DsvuBR1Eep8ZWHA1oaEZhVToEVOVt\n"
-	"lk+cld19M2I4PlGCpAOU4kd23EIwOJbU7HciY2JuIjxx7zyWCW07DqI8WSYGRNVr\n"
-	"u2+xEP9yf3YWy73i0k8/tDp0pGfjt/icIP1mBKCYUdqjjqW+k1TO0KqZLVDsGwyX\n"
-	"l/3uqsuO9HtG7s37AXuxTIyFnRrXVM+7xT/3RWbI0cflAwLLL2W8xZ5xAMrWJdZV\n"
-	"ytQFYIX3s7Aze0kawCI8VrrWcO65F2l4pIvdbXNjS5dDRy231imCZalvglcWsA1d\n"
-	"A5a5WmuIeN+T7rkQeDwEzjX0UQt/Usks5WPsNYNk56pb7ELXm75VclItCS683wB6\n"
-	"W2eXeLumXxJ5ojbJfaWVqHFkhAUClJkmyVit3anxj3eJBwc+LeQxK/1iCdxPxARL\n"
-	"ePMd5o5+ADNLrcSINA4wRCILiN1XtTmZRPrswdY1E6S8UMd63L7SxmeupyFxA0jM\n"
-	"bGwLCjDVk4K7gdsVj2CQBLuZAg4R37shFHaOgv6hIPj3HmpGP6Yd6Tie48sgDp3d\n"
-	"4Ksc4s+oa5xht5RkLfq2DFz0bP3IPWeEknOjRnBAOQMU8XDTnmxoz6eX4udiRHKq\n"
-	"O4m8NKFdCMpiYkYyUF2rMS/sgeDpFFuRImV8SOvGtsCv9Wcyj63LJq6G876N277n\n"
-	"2AT9Q88lRxAPeEQ9GD/rknhIIduGWJlOu3YZZfjqh7n6uhe3ACTsdkTQY0O1zBrJ\n"
-	"KqtxiO/Wx76eiRwjF2GsZP9qN3bbDzOqT9l2XJ+8mxjslR3DGotkxzfC6vJzycRB\n"
-	"xuFaDaDTBNHIpf7Oh5O0WUUAwA6JDWYvwpACuLH4Ea+slv2EsHebfBAlkuajyKvc\n"
-	"Nr0NGtyMbBnf1W4+Mn9QK5Eqamto3rEopQAPd/HfuRUD2om1mZGiJdLyLF+SppHw\n"
-	"EAWtiBgf2wDi0J+jSibLUtZLFn9F+rmWihaiSlgs7755erU2is256KgvrWQE6+eI\n"
-	"krhxdrKKOmvEAPWeAAeejmDR0xjpnx0oah4TbCAWtye12fo6eYrXYd4Tyco48xvG\n"
-	"a4qPGz6bgMJYsrmyWRKi2QIKIdZAs/VSwyRSDCBDCmxr43r6z2GgSRNzHjqlg/CL\n"
-	"KYmDBh1dC8PDenVevD1rAI98BTd6NmpBUeYBtSykrC6ShB3vqOsL+eFPs02VMqI8\n"
-	"WGpyt69IXYhKDy6jMslLw0tFR58SzV273VlMOPJeT5vMOmf4OnojKxgok+90HruV\n"
-	"q7n+Q60aqzBheNHyUwLWTlP/E+6fit9IHP7awHh6MY8z1wBS4+esB/pNwGD5d6ZN\n"
-	"UFjk7wzBKRUhaBGRTs8Ncmizui6qDaFRoVavQDl5PEC8YEXIS9Y+tMh7COlV9WnS\n"
-	"bs7+cD9Lzfp94fTnDMmgGw2plvLrDCmOepWn/90n7s38GgRTfB879GZFnKZK9mtX\n"
-	"DHuHhQF+r0RuJdbtlLtU/1DqHDrBXbQB0Xz0VgQgyzvISVvKp2OoQOM38wyay/T/\n"
-	"mMmWrtnagA9zv6CR7cnpX+ffpyXqgh1Z5GMuTRk9Run4hLGSIWCDNwt4Xluikn/2\n"
-	"gc096MA31Swo+ZnJTwAAAEBnbx5HE3d4HJ/zG0JSDkk+4cX6Lzj6bA1bVjJ1FOzd\n"
-	"0pELp8HAg6A4a1GH50xtkCH5xvjzdaQ+BgGait3MmsRXAAAABHRlc3QB\n"
-	"-----END OPENSSH PRIVATE KEY-----\n";
-
+/* Made as test_user_key was, but with the passphrase "secret". */
 static const char enc_key[] =
 	"-----BEGIN OPENSSH PRIVATE KEY-----\n"
 	"b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABDM\n"
@@ -155,13 +88,13 @@ static const char enc_key[] =
 
 static char dir[TEST_DIR_MAX];
 
-/* The decoded contents of plain_key. */
+/* The decoded contents of test_user_key. */
 static uint8_t plain_blob[BLOB_MAX];
 static size_t plain_blob_len;
 
 static void decode_plain(void)
 {
-	const char *s = plain_key + strlen(BEGIN);
+	const char *s = test_user_key + strlen(BEGIN);
 	static char b64[TEXT_MAX];
 	size_t n = 0;
 
@@ -198,7 +131,7 @@ TEST(openssh_key)
 	char fp[HOSTKEY_FP_SIZE];
 	struct keyfile k;
 
-	CHECK_EQ(keyfile_parse(plain_key, strlen(plain_key), &k), 0);
+	CHECK_EQ(keyfile_parse(test_user_key, strlen(test_user_key), &k), 0);
 	CHECK_EQ(hostkey_fingerprint(k.pub, fp), 0);
 	CHECK(!strcmp(fp, PLAIN_FP));
 	CHECK(!strcmp(k.comment, "test"));
@@ -225,7 +158,7 @@ TEST(text)
 	/* CR LF line ends, and text around the key. */
 	n = snprintf(text, sizeof(text), "junk\r\n");
 
-	for (const char *s = plain_key; *s; s++) {
+	for (const char *s = test_user_key; *s; s++) {
 		if (*s == '\n')
 			text[n++] = '\r';
 
@@ -237,14 +170,14 @@ TEST(text)
 	keyfile_wipe(&k);
 
 	/* Every cut is refused. */
-	for (size_t i = 0; i < strlen(plain_key) - 1; i++)
-		CHECK(keyfile_parse(plain_key, i, &k) < 0);
+	for (size_t i = 0; i < strlen(test_user_key) - 1; i++)
+		CHECK(keyfile_parse(test_user_key, i, &k) < 0);
 
 	CHECK_EQ(keyfile_parse("", 0, &k), -EBADMSG);
 	CHECK_EQ(keyfile_parse(BEGIN END, strlen(BEGIN END), &k), -EBADMSG);
 
 	/* Whitespace inside the base64 is not base64. */
-	snprintf(text, sizeof(text), "%s", plain_key);
+	snprintf(text, sizeof(text), "%s", test_user_key);
 	text[strlen(BEGIN) + 5] = ' ';
 	CHECK_EQ(keyfile_parse(text, strlen(text), &k), -EBADMSG);
 }
@@ -314,7 +247,7 @@ static void put_header(struct buf *b, const char *cipher, uint32_t keys)
 }
 
 /*
- * plain_key's key rebuilt with a private key of @priv_len bytes, a
+ * test_user_key's key rebuilt with a private key of @priv_len bytes, a
  * comment of @comment_len bytes and @pad bytes of padding 1, 2, ...
  */
 static int rebuilt(size_t priv_len, size_t comment_len, size_t pad,
@@ -326,7 +259,7 @@ static int rebuilt(size_t priv_len, size_t comment_len, size_t pad,
 	struct keyfile from;
 	int err;
 
-	CHECK_EQ(keyfile_parse(plain_key, strlen(plain_key), &from), 0);
+	CHECK_EQ(keyfile_parse(test_user_key, strlen(test_user_key), &from), 0);
 	memcpy(priv, from.priv, sizeof(from.priv));
 	memset(comment, 'c', sizeof(comment));
 	buf_init(&b, BLOB_MAX);
@@ -457,7 +390,7 @@ TEST(read)
 	struct keyfile k;
 
 	snprintf(path, sizeof(path), "%s/key", dir);
-	put(path, plain_key, strlen(plain_key), 0600);
+	put(path, test_user_key, strlen(test_user_key), 0600);
 	CHECK_EQ(keyfile_read(path, &k), 0);
 	CHECK(!strcmp(k.comment, "test"));
 	keyfile_wipe(&k);
