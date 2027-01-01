@@ -209,9 +209,9 @@ int hostkeys_offered(struct hostkeys *h, struct conn *c, struct rd *r)
 	}
 
 	if (s.complex) {
-		log_debug("%s: known_hosts lists it by a pattern, with other "
-			  "names or its keys under others: not updated",
-			  c->name);
+		log_debug("%s: not updated: known_hosts has it by a pattern or "
+			  "with other names, or one of its keys as revoked, "
+			  "or another name has one that is to go", c->name);
 		return 0;
 	}
 

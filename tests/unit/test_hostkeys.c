@@ -266,6 +266,48 @@ static int prove(struct side *s, const int *idx, int bad, bool trailing)
 	return err;
 }
 
+/* The key is known for another name of the host as well, such as h. */
+TEST(two_names)
+{
+	static const int one[] = { 1, -1 };
+	char want[3 * TEXT_MAX];
+	int idx[KEYS];
+	struct side s;
+
+	snprintf(want, sizeof(want), "%s\nh%s\n", line[0],
+		 line[0] + strlen(HOST));
+	put_known(want);
+	setup(&s, NULL);
+	CHECK_EQ(OFFER(&s, 0, 1), 0);
+	CHECK_EQ(asked(&s, idx), 1);
+	CHECK_EQ(prove(&s, one, -1, false), 0);
+	strcat(want, line[1]);
+	strcat(want, "\n");
+	CHECK(!strcmp(slurp(), want));
+	teardown(&s);
+
+	/* A key that is revoked for the other name is not learned. */
+	snprintf(want, sizeof(want), "%s\n@revoked h%s\n", line[0],
+		 line[1] + strlen(HOST));
+	put_known(want);
+	setup(&s, NULL);
+	CHECK_EQ(OFFER(&s, 0, 1), 0);
+	CHECK_EQ(asked(&s, idx), 0);
+	CHECK(!strcmp(slurp(), want));
+	teardown(&s);
+
+	/* One that is to go stays, as the other name may still need it. */
+	snprintf(want, sizeof(want), "%s\n%s\nh%s\n", line[0], line[1],
+		 line[0] + strlen(HOST));
+	put_known(want);
+	setup(&s, NULL);
+	memcpy(s.c.host_pub, pub[1], CRYPTO_SIG_PUB_LEN);
+	CHECK_EQ(OFFER(&s, 1), 0);
+	CHECK_EQ(asked(&s, idx), 0);
+	CHECK(!strcmp(slurp(), want));
+	teardown(&s);
+}
+
 /* Key 0 known; 1 offered too, proved, then added; 2 never offered. */
 TEST(learn)
 {
@@ -629,6 +671,7 @@ int main(void)
 
 	mem_wipe(seed, sizeof(seed));
 	RUN(learn);
+	RUN(two_names);
 	RUN(bad_proofs);
 	RUN(not_updated);
 	RUN(remove);

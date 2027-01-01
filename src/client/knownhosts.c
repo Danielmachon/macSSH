@@ -556,8 +556,10 @@ static void scan_line(const struct kh_line *l, struct scan_arg *a)
 		return;
 	}
 
+	/* A key that these files have as revoked is not one to learn. */
 	if (!m) {
-		if (ml && key_index(a->keys, a->n_keys, pub) >= 0)
+		if (l->marker == KH_REVOKED && ml &&
+		    key_index(a->keys, a->n_keys, pub) >= 0)
 			s->complex = true;
 
 		return;

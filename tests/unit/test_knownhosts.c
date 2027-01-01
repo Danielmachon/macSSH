@@ -688,8 +688,8 @@ TEST(scan)
 		"example.com,example.org " T KA "\n",
 		"@revoked example.com " T KB "\n",
 		"@cert-authority example.com " T KB "\n",
-		/* An offered key under another name. */
-		"example.org " T KA "\n",
+		/* An offered key that is revoked for another name. */
+		"@revoked example.org " T KA "\n",
 		/* A key to be removed, which another name has too. */
 		"example.com " T KA "\nexample.org " T KA "\n",
 	};
@@ -715,6 +715,12 @@ TEST(scan)
 		sc = scan(f, ab + (i == ARRAY_SIZE(complex) - 1), 1);
 		CHECK(sc.complex);
 	}
+
+	/* An offered key that another name has, too, is as good as any. */
+	f = put_keys("scan", "example.com " T KA "\nexample.org " T KA "\n"
+			     "example.org " T KB "\n");
+	sc = scan(f, ab, 2);
+	CHECK(sc.listed[0] && !sc.listed[1] && !sc.n_old && !sc.complex);
 
 	/* No file, and too many keys. */
 	CHECK_EQ(kh_scan(&none, 1, "example.com", many[0], 1, &sc), 0);

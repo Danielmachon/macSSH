@@ -148,8 +148,8 @@ struct kh_scan {
 	size_t n_old;
 	/*
 	 * Not to be updated: a line for the host by a pattern, with other
-	 * names or a marker; an offered or old key under another name;
-	 * more old keys than are kept.
+	 * names or a marker; an offered key revoked for another name; an
+	 * old key under another name; more old keys than are kept.
 	 */
 	bool complex;
 };
