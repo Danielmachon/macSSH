@@ -63,6 +63,8 @@ struct run {
 	bool in_ready;
 	/* stdout or stderr can no longer be written: what comes is dropped. */
 	bool out_gone, err_gone;
+	/* And some of the output is lost by that. */
+	bool out_lost;
 	enum request requests[REQUESTS_MAX];
 	size_t n_requests, n_replies;
 };
@@ -298,10 +300,12 @@ static int flush(struct run *r, int fd, struct buf *b, bool *gone)
 
 	if (n < 0) {
 		/* A reader that went away is no news; a full disk is. */
-		if (errno == EPIPE)
+		if (errno == EPIPE) {
 			log_debug("%s: %s", name, strerror(errno));
-		else
+		} else {
 			log_err("%s: %s", name, strerror(errno));
+			r->out_lost |= fd == r->o->out;
+		}
 
 		*gone = true;
 		n = b->len;
@@ -561,6 +565,10 @@ int session_run(struct conn *c, const struct session_opts *o)
 
 	if (!err || output_whole(&r, err))
 		ret = status(&r);
+
+	/* A status of 0 would pass what is left of the output for all of it. */
+	if (r.out_lost)
+		ret = SESSION_EXIT_ERROR;
 
 out:
 	tty_end();

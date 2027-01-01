@@ -303,8 +303,15 @@ strict key exchange, or for its host key, changed, revoked or not
 accepted.
 .TP
 .B 255
-Any other error: usage, configuration, the connection, login, or the
-remote command ended by a signal.
+Any other error: usage, configuration, the connection, login, standard
+output that could not be written, or the remote command ended by a
+signal.
+.PP
+If standard output cannot be written, as on a full disk, it is 255
+whatever the command's status is, as some of the output is missing. If
+it is a pipe whose reader has left, as with
+.BR head (1),
+the status is the command's.
 .PP
 If the connection is lost when the command has ended and all of its output
 has come, macssh says so, and the exit status is still the command's. If
