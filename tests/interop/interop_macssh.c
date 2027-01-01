@@ -141,8 +141,7 @@ static void run(struct result *res, const char *const *args)
 	CHECK(out && err);
 	make_argv(argv, args);
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		int in = open(stdin_path ? stdin_path : "/dev/null", O_RDONLY);
@@ -609,8 +608,7 @@ TEST(login)
 	/* The agent's key, with no file. */
 	snprintf(sock, sizeof(sock), "%s/login-agent.sock", run_dir);
 	unlink(sock);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		if (!freopen("/dev/null", "w", stdout) ||
@@ -996,8 +994,7 @@ TEST(terminal)
 		CHECK_EQ(openpty(&master, &slave, NULL, NULL, NULL), 0);
 		CHECK_EQ(tcgetattr(slave, &before), 0);
 		fflush(stderr);
-		pid = fork();
-		CHECK(pid >= 0);
+		pid = test_fork();
 
 		if (!pid) {
 			close(master);
@@ -1060,8 +1057,7 @@ TEST(pixels)
 		  "size()\nsys.stdin.readline()\nsize()'", NULL });
 	CHECK_EQ(openpty(&master, &slave, NULL, NULL, &ws), 0);
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		close(master);
@@ -1113,8 +1109,7 @@ TEST(resize_rekey)
 		  "-tt", HOST, "yes | head -c 3000000", NULL });
 	CHECK_EQ(openpty(&master, &slave, NULL, NULL, &ws), 0);
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		close(master);
@@ -1180,8 +1175,7 @@ TEST(descriptors)
 	out = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK, 0600);
 	CHECK(in >= 0 && out >= 0);
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		signal(SIGPIPE, SIG_DFL);
@@ -1217,8 +1211,7 @@ TEST(fatal_signal)
 		  HOST, "echo started; sleep 10", NULL });
 	CHECK(!pipe(in) && !pipe(out));
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		signal(SIGPIPE, SIG_DFL);
@@ -1245,8 +1238,7 @@ TEST(fatal_signal)
 		  HOST, "echo started; sleep 1; echo done", NULL });
 	CHECK(!pipe(out));
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		signal(SIGPIPE, SIG_DFL);
@@ -1306,8 +1298,7 @@ TEST(reader_gone)
 		  HOST, "yes", NULL });
 	CHECK(err && !pipe(fds));
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		int in = open("/dev/null", O_RDONLY);

@@ -190,8 +190,7 @@ TEST(typed_ahead)
 	CHECK_EQ(openpty(&master, &slave, NULL, NULL, NULL), 0);
 	CHECK_EQ(type(master, "yes\n"), 0);
 	CHECK_EQ(wait_for(master, "yes"), 0);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		if (wait_for(master, "? ") || type(master, "maybe\nyes\n") ||

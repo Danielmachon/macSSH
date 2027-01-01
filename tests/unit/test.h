@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int test_failures;
 
@@ -54,6 +55,22 @@ static inline size_t test_hex(const char *s, unsigned char *out, size_t max)
 bad:
 	fprintf(stderr, "bad hex test input: %.40s\n", s);
 	exit(EXIT_FAILURE);
+}
+
+/*
+ * fork(), or the end of the test if there is no child: with its -1 for a
+ * process, kill() would reach every one the user has.
+ */
+static inline pid_t test_fork(void)
+{
+	pid_t pid = fork();
+
+	if (pid < 0) {
+		perror("fork");
+		exit(EXIT_FAILURE);
+	}
+
+	return pid;
 }
 
 static inline int test_result(void)
