@@ -2,7 +2,8 @@
 /*
  * A terminal that is resized when the server cannot be told at once,
  * against the scripted peer: while keys are renewed, and before the
- * shell has started. The server then hears of the last size, once.
+ * shell has started. The server then hears of the last size, once. And
+ * when it need not be told any more, as we have closed the channel.
  */
 
 #include <errno.h>
@@ -218,6 +219,15 @@ TEST(typing)
 	CHECK_EQ(status, STATUS);
 }
 
+/* Resized once the shell's output can go nowhere and we have closed. */
+TEST(closing)
+{
+	int status = shell(OPENED STARTED "packet 5e 00000000 00000001 6b\n"
+			   "expect 97 00000005\n" GO DONE ASKED ENDS, ONCE);
+
+	CHECK_EQ(status, STATUS);
+}
+
 int main(int argc, char **argv)
 {
 	char *path = realpath(argv[0], NULL), *slash;
@@ -236,6 +246,7 @@ int main(int argc, char **argv)
 	RUN(renewing);
 	RUN(starting);
 	RUN(typing);
+	RUN(closing);
 	crypto_exit();
 
 	return test_result();

@@ -339,7 +339,7 @@ static int window_changed(struct run *r)
 
 	r->resized = false;
 
-	if (!r->o->tty || r->ch.state != CHANNEL_OPEN ||
+	if (!r->o->tty || r->ch.state != CHANNEL_OPEN || r->ch.close_sent ||
 	    term_size(r->o->in, &ws))
 		return 0;
 
