@@ -358,6 +358,41 @@ TEST(disconnect)
 	teardown(&s);
 }
 
+#define LOST	"org: the connection was lost: "
+
+/* The kernel gives up as well, in its own time: that is not our limit. */
+TEST(timeouts)
+{
+	static const struct {
+		uint64_t deadline;
+		bool version_done;
+		unsigned int keyed;
+		const char *msg;
+	} cases[] = {
+		/* Passed, as any time but 0 has. */
+		{ 1, false, 0, "org: no answer within 5 s (ConnectTimeout)\n" },
+		{ 1, true, 0, "org: no answer within 5 s (ConnectTimeout)\n" },
+		/* None, one to come, and one that ended with the keys. */
+		{ 0, false, 0, "org: Connection timed out\n" },
+		{ UINT64_MAX, false, 0, "org: Connection timed out\n" },
+		{ UINT64_MAX, true, 0, LOST "Connection timed out\n" },
+		{ 1, true, 1, LOST "Connection timed out\n" },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		struct state s;
+
+		setup(&s, NULL);
+		s.cfg.connect_timeout = TIMEOUT;
+		s.c.deadline = cases[i].deadline;
+		s.c.v.done = cases[i].version_done;
+		s.c.k.done = cases[i].keyed;
+		explain(&s.c, -ETIMEDOUT);
+		has(cases[i].msg);
+		teardown(&s);
+	}
+}
+
 TEST(errors)
 {
 	static const struct {
@@ -365,7 +400,6 @@ TEST(errors)
 		bool version_done;
 		const char *msg;
 	} cases[] = {
-		{ -ETIMEDOUT, true, "no answer within 5 s (ConnectTimeout)" },
 		{ -EPROTONOSUPPORT, false, "does not speak SSH 2.0" },
 		{ -EBADMSG, false, "did not send a valid SSH identification" },
 		{ -EMSGSIZE, false, "did not send a valid SSH identification" },
@@ -480,6 +514,7 @@ int main(void)
 	RUN(known_pq);
 	RUN(kex_errors);
 	RUN(disconnect);
+	RUN(timeouts);
 	RUN(errors);
 	RUN(verdict);
 	crypto_exit();

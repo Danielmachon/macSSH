@@ -57,6 +57,7 @@ struct conn {
 	struct conn_opts opts;
 	char name[KH_NAME_MAX + 1];	/* the host in known_hosts */
 	struct transport *t;
+	int lost;			/* the system's error, for -ENOLINK */
 	struct version v;
 	struct packet p;
 	struct kex k;
@@ -95,10 +96,17 @@ struct conn {
 int conn_open(struct conn *c, const struct config *cfg,
 	      const struct conn_opts *opts);
 
+/* Whether ConnectTimeout has run out for the first key exchange. */
+bool conn_out_of_time(const struct conn *c);
+
 /*
  * Run until the first key exchange is done. Errors are those of the
  * layers, -ECONNRESET if the server closed or disconnected, and
- * -ETIMEDOUT after ConnectTimeout.
+ * -ETIMEDOUT after ConnectTimeout or if the system gives up.
+ *
+ * Here and below, -ENOLINK is for a connection that the system did not
+ * keep up, with its own error in lost: the same number may mean something
+ * else when it is ours.
  */
 int conn_keyed(struct conn *c);
 

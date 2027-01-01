@@ -228,6 +228,13 @@ static void say_disconnect(const struct conn *c)
 			"before the keys)");
 }
 
+/* The system's @err: of a connection, once the server has answered. */
+static void say_system(const struct conn *c, int err)
+{
+	log_err("%s: %s%s", c->name,
+		c->v.done ? "the connection was lost: " : "", strerror(-err));
+}
+
 void conn_explain(const struct conn *c, int err)
 {
 	/* conn_open() said why it could not name the host. */
@@ -251,8 +258,12 @@ void conn_explain(const struct conn *c, int err)
 
 	switch (err) {
 	case -ETIMEDOUT:
-		log_err("%s: no answer within %d s (ConnectTimeout)", c->name,
-			c->cfg->connect_timeout);
+		/* The kernel gives up on a connection too, in its own time. */
+		if (conn_out_of_time(c))
+			log_err("%s: no answer within %d s (ConnectTimeout)",
+				c->name, c->cfg->connect_timeout);
+		else
+			say_system(c, err);
 		break;
 	case -EMLINK:
 		log_err("%s: ProxyCommand not run: %s is \"%s\", not a "
@@ -282,6 +293,9 @@ void conn_explain(const struct conn *c, int err)
 	case -ECONNRESET:
 		log_err("%s closed the connection%s", c->name,
 			c->v.done ? "" : " before identifying itself");
+		break;
+	case -ENOLINK:
+		say_system(c, c->lost);
 		break;
 	default:
 		log_err("%s: %s", c->name, strerror(-err));
