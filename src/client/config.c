@@ -1127,19 +1127,20 @@ static int default_files(struct config_files *f, const char *const *paths,
 }
 
 /* What ssh -G prints as it is written, and so is expanded only to connect. */
-static int expand_rest(struct config *c, const struct tokens *t,
-		       const char *home)
+static int expand_rest(struct config *c, struct tokens *t, const char *home)
 {
 	int err = 0;
 
 	if (c->proxy_command)
-		err = expand(c, "ProxyCommand", &c->proxy_command, t);
+		err = expand(c, "ProxyCommand", &c->proxy_command, t,
+			     TOKENS_PROXY);
 
 	for (size_t i = 0; !err && i < c->global_known_hosts.n; i++)
 		err = expand_home(c, &c->global_known_hosts.path[i], home);
 
 	for (size_t i = 0; !err && i < c->identities.n; i++)
-		err = expand_home(c, &c->identities.item[i], home);
+		err = expand_path(c, "IdentityFile", &c->identities.item[i],
+				  t);
 
 	return err;
 }
@@ -1218,12 +1219,41 @@ static int one_spelling(char **name)
 	return 0;
 }
 
+/* The User of the configuration, checked as @user if tokens made it. */
+static int expand_user(struct config *c, struct tokens *t)
+{
+	bool check = strchr(c->user, '%');
+	int err;
+
+	err = expand(c, "User", &c->user, t, TOKENS_USER);
+	if (err)
+		return err;
+
+	if (check && !shell_safe(c->user, ""))
+		return config_error(c, "%s: not a user name macSSH takes",
+				    c->user);
+
+	return 0;
+}
+
+/* The agent's socket; a token may have made none of it. */
+static int expand_agent(struct config *c, struct tokens *t)
+{
+	int err = expand_path(c, "IdentityAgent", &c->identity_agent, t);
+
+	if (!err && !strcmp(c->identity_agent, "none")) {
+		free(c->identity_agent);
+		c->identity_agent = NULL;
+	}
+
+	return err;
+}
+
 int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login)
 {
-	struct tokens t = { .h = host, .n = host, .allowed = "h" };
-	char port[CONFIG_PORT_SIZE];
 	struct where w = { 0 };
+	struct tokens t;
 	int err;
 
 	if (!shell_safe(host, ","))
@@ -1234,6 +1264,10 @@ int config_finish(struct config *c, const char *host, const char *user,
 
 	if (!user && c->user_from_option && !shell_safe(c->user, ""))
 		return fail(c, &w, "%s: not a user name macSSH takes", c->user);
+
+	err = tokens_init(&t, host, home, login);
+	if (err)
+		return err;
 
 	if (user) {
 		free(c->user);
@@ -1247,15 +1281,24 @@ int config_finish(struct config *c, const char *host, const char *user,
 
 	/* Only a HostName given is expanded: a host may hold a %. */
 	if (c->host_name)
-		err = expand(c, "HostName", &c->host_name, &t);
+		err = expand(c, "HostName", &c->host_name, &t, TOKENS_HOST);
 	else
 		err = set_string(&c->host_name, host);
 
 	if (!err)
 		err = one_spelling(&c->host_name);
 
+	snprintf(t.port, sizeof(t.port), "%u", c->port);
+	t.value['h'] = c->host_name;
+	t.value['p'] = t.port;
+
+	if (!err && !user && c->user)
+		err = expand_user(c, &t);
+
 	if (!err)
 		err = set_string(&c->user, login);
+
+	t.value['r'] = c->user;
 
 	/* As OpenSSH's CLEAR_ON_NONE: a command of none is none. */
 	for (size_t i = 0; i < ARRAY_SIZE(keywords); i++) {
@@ -1271,12 +1314,9 @@ int config_finish(struct config *c, const char *host, const char *user,
 		}
 	}
 
-	snprintf(port, sizeof(port), "%u", c->port);
-	t = (struct tokens){ .h = c->host_name, .n = host, .p = port,
-			     .r = c->user, .allowed = "hnpr" };
-
 	if (!err && c->remote_command)
-		err = expand(c, "RemoteCommand", &c->remote_command, &t);
+		err = expand(c, "RemoteCommand", &c->remote_command, &t,
+			     TOKENS_ALL);
 
 	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
 	if (c->update_host_keys < 0)
@@ -1294,7 +1334,8 @@ int config_finish(struct config *c, const char *host, const char *user,
 				    ARRAY_SIZE(global_files));
 
 	for (size_t i = 0; !err && i < c->user_known_hosts.n; i++)
-		err = expand_home(c, &c->user_known_hosts.path[i], home);
+		err = expand_path(c, "UserKnownHostsFile",
+				  &c->user_known_hosts.path[i], &t);
 
 	if (!err && !c->identities.n)
 		err = add_item(c, &w, &c->identities, "IdentityFile",
@@ -1304,7 +1345,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 		err = set_string(&c->identity_agent, CONFIG_AGENT_FROM_ENV);
 
 	if (!err && c->identity_agent)
-		err = expand_home(c, &c->identity_agent, home);
+		err = expand_agent(c, &t);
 
 	if (!err && !c->as_written)
 		err = expand_rest(c, &t, home);

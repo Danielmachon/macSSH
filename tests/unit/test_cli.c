@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -60,6 +61,8 @@ static char fp[HOSTKEY_FP_SIZE];
 static const char *xdg_env;
 /* LC_ALL for the run, if any. */
 static const char *locale_env;
+/* A whole variable, for one test. */
+static const char *extra_env;
 /* Run without HOME, or with this one; with stdout on /dev/full. */
 static bool no_home, full_stdout;
 static const char *home_env;
@@ -84,7 +87,7 @@ static void run(struct result *res, const char *const *args)
 {
 	char home[PATH_SIZE], xdg_var[2 * PATH_SIZE], locale_var[PATH_SIZE];
 	FILE *out = tmpfile(), *err = tmpfile();
-	char *argv[ARGS_MAX], *envp[5];
+	char *argv[ARGS_MAX], *envp[6];
 	int n = 0, e = 0, status;
 	pid_t pid;
 
@@ -117,6 +120,9 @@ static void run(struct result *res, const char *const *args)
 			 locale_env);
 		envp[e++] = locale_var;
 	}
+
+	if (extra_env)
+		envp[e++] = (char *)extra_env;
 
 	envp[e] = NULL;
 	fflush(stderr);
@@ -455,6 +461,35 @@ TEST(query)
 	full_stdout = false;
 	CHECK_EQ(r.status, 255);
 	has(r.err, "cannot write the answer: No space left on device");
+}
+
+/* OpenSSL's own configuration has no say: it is not even opened. */
+TEST(openssl_config)
+{
+	char path[2 * PATH_SIZE], var[3 * PATH_SIZE], event[BUFSIZ];
+	int watch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	struct result r;
+
+	snprintf(path, sizeof(path), "%s/openssl.cnf", dir);
+	put_file(path, "");
+	CHECK(watch >= 0 && inotify_add_watch(watch, path, IN_OPEN) >= 0);
+	snprintf(var, sizeof(var), "OPENSSL_CONF=%s", path);
+	extra_env = var;
+	MACSSH(&r, "--selftest");
+	CHECK_EQ(r.status, 0);
+	CHECK(read(watch, event, sizeof(event)) < 0 && errno == EAGAIN);
+
+	/* Nor for the hash of %C, which -G makes without that. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=%C", "h");
+	CHECK_EQ(r.status, 0);
+	CHECK(read(watch, event, sizeof(event)) < 0 && errno == EAGAIN);
+	extra_env = NULL;
+
+	/* It would have been seen. */
+	close(open(path, O_RDONLY));
+	CHECK(read(watch, event, sizeof(event)) > 0);
+	close(watch);
+	unlink(path);
 }
 
 TEST(config_errors)
@@ -893,6 +928,7 @@ int main(int argc, char **argv)
 	RUN(config_errors);
 	RUN(dump);
 	RUN(query);
+	RUN(openssl_config);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(proxy_loop);

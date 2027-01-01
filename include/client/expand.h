@@ -2,21 +2,50 @@
 #ifndef MACSSH_CLIENT_EXPAND_H
 #define MACSSH_CLIENT_EXPAND_H
 
+#include <limits.h>
+
 #include "client/config.h"
+#include "crypto/crypto.h"
 
 /* What a configuration's values may hold: tokens and a ~. */
 
-/* What the % tokens of a string stand for. */
+/*
+ * The tokens HostName takes, those of ProxyCommand, those of User, and
+ * those of the rest, as in OpenSSH 10.7p2.
+ */
+#define TOKENS_HOST	"h"
+#define TOKENS_PROXY	"hknpr"
+#define TOKENS_USER	"dhijkLlnpu"
+#define TOKENS_ALL	TOKENS_USER "Cr"
+/* A byte in hex. */
+#define HEX_DIGITS	2
+/* A user's number as text. */
+#define UID_SIZE	sizeof("18446744073709551615")
+
+/*
+ * What the % tokens stand for, by their character; %C is worked out when
+ * it is first needed, as it takes the others.
+ */
 struct tokens {
-	const char *h, *n, *p, *r;
-	const char *allowed;
+	const char *value[UCHAR_MAX + 1];
+	char port[CONFIG_PORT_SIZE], uid[UID_SIZE];
+	char host[HOST_NAME_MAX + 1], short_host[HOST_NAME_MAX + 1];
+	char hash[HEX_DIGITS * CRYPTO_SHA1_LEN + 1];
 };
 
-/* Replace *@s by its expansion, or fail naming @what. */
-int expand(struct config *c, const char *what, char **s,
-	   const struct tokens *t);
+/* The local tokens, and those known from the command line. */
+int tokens_init(struct tokens *t, const char *host, const char *home,
+		const char *login);
+
+/* Replace *@s by its expansion with @allowed tokens, or fail naming @what. */
+int expand(struct config *c, const char *what, char **s, struct tokens *t,
+	   const char *allowed);
 
 /* A leading ~/ becomes @home; ~user is not taken. */
 int expand_home(struct config *c, char **path, const char *home);
+
+/* The name of a file: a leading ~/, and all tokens in the rest. */
+int expand_path(struct config *c, const char *what, char **path,
+		struct tokens *t);
 
 #endif

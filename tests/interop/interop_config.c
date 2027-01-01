@@ -267,6 +267,26 @@ TEST(as_written)
 	}
 }
 
+/* Each token as ssh has it, in the values that -G expands. */
+TEST(tokens)
+{
+	static const char text[] =
+		"Host a\n"
+		"  HostName %h.Example.org\n"
+		"  User %u-%k-%n\n"
+		"  Port 2222\n"
+		"  RemoteCommand %C %d %h %i %j %k %L %l %n %p %r %u %%\n"
+		"  UserKnownHostsFile /kh/%C /%l/%u ~/%h/%p\n"
+		"  IdentityAgent ~/%r/%n.sock\n"
+		"  IdentityFile ~/%r/%n\n"
+		COMMON;
+
+	compare(text, (const char *const[]){ "a", NULL },
+		"hostname a.example.org");
+	compare(text, (const char *const[]){ "b@a", NULL }, "user b");
+	compare(text, (const char *const[]){ "-p23", "a", NULL }, "port 23");
+}
+
 TEST(command_line)
 {
 	static const char text[] =
@@ -363,6 +383,7 @@ int main(int argc, char **argv)
 	snprintf(cfg, sizeof(cfg), "%s/run/config.cfg", argv[1]);
 	RUN(host_block);
 	RUN(as_written);
+	RUN(tokens);
 	RUN(command_line);
 	RUN(values);
 

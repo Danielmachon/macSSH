@@ -208,19 +208,13 @@ Default 22.
 .TP
 .BI User " name"
 Default: the local user's name.
+Takes tokens.
 .TP
 .BI ProxyCommand " command"
 Run
 .I command
 by the shell and talk SSH over its stdin and stdout, instead of TCP.
-.BR %h ,
-.BR %n ,
-.BR %p ,
-.B %r
-and
-.B %%
-are the host name, the name given, the port, the user and a percent
-sign.
+Takes tokens.
 .B none
 for TCP.
 .IP
@@ -246,6 +240,7 @@ leaves the value to a later line.
 Default
 .IR "~/.ssh/known_hosts ~/.ssh/known_hosts2" ,
 shared with OpenSSH; new keys are added to the first.
+Takes tokens.
 .B none
 for none.
 .TP
@@ -302,6 +297,7 @@ DEBUG2 or DEBUG3.
 .TP
 .BI IdentityFile " file"
 A private key to log in with; adds up, at most 16.
+Takes tokens.
 Default
 .IR ~/.ssh/id_mldsa44_ed25519 .
 Files of other key types are passed over; a file with a passphrase is
@@ -329,6 +325,7 @@ The agent's socket:
 (the default) for the one that variable names,
 .B none
 for no agent.
+Takes tokens.
 .TP
 .BI SendEnv " pattern ..."
 Send the variables whose names match; adds up.
@@ -344,15 +341,7 @@ with exit status 255, as OpenSSH does.
 .TP
 .BI RemoteCommand " command"
 The command to run when none is given on the command line, the rest of
-the line as it is, with
-.BR %h ,
-.BR %n ,
-.BR %p ,
-.B %r
-and
-.B %%
-as for
-.BR ProxyCommand .
+the line as it is, with tokens.
 .B none
 for none.
 Giving both a command and
@@ -407,6 +396,81 @@ or
 are refused: macssh's algorithms are fixed.
 .B Compression
 takes only no.
+.SH TOKENS
+Values of the keywords said to take tokens have these replaced, as with
+OpenSSH 10.7:
+.PP
+.PD 0
+.TP 6
+.B %%
+A percent sign.
+.TP
+.B %C
+A name for the connection: the SHA-1 hash of
+.BR %l ,
+.BR %h ,
+.BR %p ,
+.B %r
+and
+.BR %j ,
+each with a zero byte after it. It is the same as that of OpenSSH 10.7;
+older ones have another.
+.TP
+.B %d
+The home directory, as for ~:
+.B $HOME
+if that belongs to the user, else the one of the password database.
+.TP
+.B %h
+The host name, after
+.BR HostName .
+.TP
+.B %i
+The local user's number.
+.TP
+.B %j
+The jump host; empty, as macssh has none yet.
+.TP
+.B %k
+The host as given on the command line.
+.TP
+.BR %L ", " %l
+This machine's name, without its domain and as it is.
+.TP
+.B %n
+The host as given on the command line.
+.TP
+.B %p
+The port.
+.TP
+.B %r
+The user on the server.
+.TP
+.B %u
+The local user.
+.PD
+.PP
+.B User
+takes all but
+.B %C
+and
+.BR %r ,
+and
+.B ProxyCommand
+only
+.BR %% ,
+.BR %h ,
+.BR %k ,
+.BR %n ,
+.B %p
+and
+.BR %r .
+What they stand for is not expanded again, and not quoted for the shell
+that runs a command.
+So a
+.B User
+that they change may hold no blank and none of the characters that a
+shell treats apart, like one on the command line.
 .SH PROTOCOL
 macssh offers these algorithms and extensions, and no others:
 .TP

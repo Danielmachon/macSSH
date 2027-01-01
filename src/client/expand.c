@@ -4,75 +4,130 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "client/expand.h"
 
-/* How much an expansion's room grows when it runs out. */
-#define EXPAND_GROWTH	2
-
-static const char *token(const struct tokens *t, char k)
+int tokens_init(struct tokens *t, const char *host, const char *home,
+		const char *login)
 {
-	if (!strchr(t->allowed, k))
-		return NULL;
+	memset(t, 0, sizeof(*t));
 
-	switch (k) {
-	case 'h':
-		return t->h;
-	case 'n':
-		return t->n;
-	case 'p':
-		return t->p;
-	case 'r':
-		return t->r;
-	}
+	if (gethostname(t->host, sizeof(t->host)))
+		return -errno;
 
-	return NULL;
+	memcpy(t->short_host, t->host, strcspn(t->host, "."));
+	snprintf(t->uid, sizeof(t->uid), "%lu", (unsigned long)getuid());
+
+	t->value['d'] = home;
+	t->value['i'] = t->uid;
+	t->value['L'] = t->short_host;
+	t->value['l'] = t->host;
+	t->value['n'] = host;
+	t->value['u'] = login;
+
+	/* Until there are HostKeyAlias and ProxyJump. */
+	t->value['k'] = host;
+	t->value['j'] = "";
+
+	/* HostName's own %h. */
+	t->value['h'] = host;
+
+	return 0;
 }
 
-int expand(struct config *c, const char *what, char **s,
-	   const struct tokens *t)
+/*
+ * %C, a name for the connection: that of OpenSSH 10.7p2, for both alike. The
+ * NUL after each part keeps port 222 of 10.0.0.12 and port 2222 of 10.0.0.1
+ * apart, which 10.6p2 and older give one name.
+ */
+static int hash_token(struct tokens *t)
 {
-	size_t len = 0, cap = strlen(*s) + 1;
-	char *out = malloc(cap);
+	uint8_t hash[CRYPTO_SHA1_LEN];
+	int len, err;
+	char *s;
 
-	if (!out)
+	len = asprintf(&s, "%s%c%s%c%s%c%s%c%s%c", t->value['l'], '\0',
+		       t->value['h'], '\0', t->value['p'], '\0',
+		       t->value['r'], '\0', t->value['j'], '\0');
+	if (len < 0)
 		return -ENOMEM;
 
-	for (const char *p = *s; *p; p++) {
-		const char *add = p;
-		size_t n = 1;
+	err = crypto_sha1(s, len, hash);
+	free(s);
 
-		if (*p == '%') {
-			add = p[1] == '%' ? "%" : token(t, p[1]);
-			if (!add) {
-				free(out);
-				return config_error(c, "%s: unknown token "
-						    "%%%.1s", what, p + 1);
-			}
+	if (err)
+		return err;
 
-			n = strlen(add);
-			p++;
-		}
+	for (size_t i = 0; i < sizeof(hash); i++)
+		snprintf(t->hash + HEX_DIGITS * i, HEX_DIGITS + 1, "%02x",
+			 hash[i]);
 
-		if (len + n + 1 > cap) {
-			char *more;
+	t->value['C'] = t->hash;
 
-			cap = EXPAND_GROWTH * (len + n + 1);
-			more = realloc(out, cap);
+	return 0;
+}
 
-			if (!more) {
-				free(out);
-				return -ENOMEM;
-			}
+/* Write what the token %@k of @what stands for, if it is @allowed one. */
+static int put_token(struct config *c, const char *what, FILE *f,
+		     struct tokens *t, const char *allowed, char k)
+{
+	const char *value = NULL;
+	int err;
 
-			out = more;
-		}
-
-		memcpy(out + len, add, n);
-		len += n;
+	if (k == '%') {
+		fputc(k, f);
+		return 0;
 	}
 
-	out[len] = '\0';
+	if (strchr(allowed, k)) {
+		if (k == 'C' && !t->value['C']) {
+			err = hash_token(t);
+			if (err)
+				return err;
+		}
+
+		value = t->value[(unsigned char)k];
+	}
+
+	if (!value)
+		return config_error(c, "%s: unknown token %%%.1s", what, &k);
+
+	fputs(value, f);
+
+	return 0;
+}
+
+int expand(struct config *c, const char *what, char **s, struct tokens *t,
+	   const char *allowed)
+{
+	char *out = NULL;
+	int err = 0;
+	size_t len;
+	FILE *f;
+
+	f = open_memstream(&out, &len);
+	if (!f)
+		return -ENOMEM;
+
+	for (const char *p = *s; !err && *p; p++) {
+		if (*p == '%')
+			err = put_token(c, what, f, t, allowed, *++p);
+		else
+			fputc(*p, f);
+	}
+
+	if (ferror(f) && !err)
+		err = -ENOMEM;
+
+	if (fclose(f) && !err)
+		err = -ENOMEM;
+
+	if (err) {
+		free(out);
+		return err;
+	}
+
 	free(*s);
 	*s = out;
 
@@ -96,4 +151,13 @@ int expand_home(struct config *c, char **path, const char *home)
 	*path = out;
 
 	return 0;
+}
+
+int expand_path(struct config *c, const char *what, char **path,
+		struct tokens *t)
+{
+	/* By its token, as the directory's own name is not to be expanded. */
+	int err = expand_home(c, path, "%d");
+
+	return err ? err : expand(c, what, path, t, TOKENS_ALL);
 }

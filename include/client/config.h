@@ -159,12 +159,12 @@ int config_error(struct config *c, const char *fmt, ...)
  * IdentityFile CONFIG_DEFAULT_IDENTITY, IdentityAgent from the
  * environment, RequestTTY auto, no ServerAliveInterval, UpdateHostKeys
  * yes unless UserKnownHostsFile names other files than the user's
- * known_hosts, as OpenSSH decides. A command of none is NULL. Expand %h
- * and %% in HostName, %h %n %p %r and %% in ProxyCommand and
- * RemoteCommand, and a leading ~/ in file names; but with as_written
- * leave ProxyCommand, IdentityFile and GlobalKnownHostsFile as they
- * are. @host, @user and a User of -o are refused if they have characters
- * a shell treats apart, before they go into ProxyCommand.
+ * known_hosts, as OpenSSH decides. A command of none is NULL. Expand
+ * tokens, each keyword its own set of client/expand.h, and a leading ~/
+ * in file names; but with as_written leave ProxyCommand, IdentityFile
+ * and GlobalKnownHostsFile as they are. @host, @user, a User of -o and
+ * one that tokens changed are refused if they have characters a shell
+ * treats apart, before they go into ProxyCommand.
  */
 int config_finish(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login);

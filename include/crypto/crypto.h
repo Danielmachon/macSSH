@@ -83,6 +83,14 @@ int crypto_hash(enum crypto_hash_alg alg, const void *p, size_t n,
 		uint8_t *out, size_t len);
 
 /*
+ * SHA-1 of @n bytes at @p, written to @out, also before crypto_init().
+ * Not for security: it is used only for names OpenSSH makes with it, as
+ * the %C of a configuration.
+ */
+#define CRYPTO_SHA1_LEN		20
+int crypto_sha1(const void *p, size_t n, uint8_t out[CRYPTO_SHA1_LEN]);
+
+/*
  * HMAC-SHA1 (RFC 2104) of @n bytes at @p, written to @out. It is used
  * only to match host names that OpenSSH hashes in known_hosts.
  */

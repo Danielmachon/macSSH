@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -26,6 +28,23 @@
 #define DIR_SIZE	TEST_DIR_MAX
 #define PATH_SIZE	(DIR_SIZE + 64)
 #define UNSET		CONFIG_UNSET
+#define A16		"aaaaaaaaaaaaaaaa"
+
+/* The name this machine is to have, or NULL for one that is not told. */
+static const char *machine = "box.example.org";
+
+/* In place of libc's. */
+int gethostname(char *name, size_t len)
+{
+	if (!machine || strlen(machine) >= len) {
+		errno = ENAMETOOLONG;
+		return -1;
+	}
+
+	strcpy(name, machine);
+
+	return 0;
+}
 
 /* Parse @text for @host, expecting @want; on error, err must have @msg. */
 static void parse(struct config *c, const char *text, const char *host,
@@ -927,9 +946,193 @@ TEST(remote_command)
 	      "RemoteCommand needs a command");
 	parse(&c, "RemoteCommand = =\n", "h", -EINVAL,
 	      "RemoteCommand needs a command");
-	parse(&c, "RemoteCommand echo %u\n", "h", 0, NULL);
+	parse(&c, "RemoteCommand echo %H\n", "h", 0, NULL);
 	CHECK_EQ(finish(&c, "h"), -EINVAL);
-	CHECK(strstr(c.err, "RemoteCommand: unknown token %u"));
+	CHECK(strstr(c.err, "RemoteCommand: unknown token %H"));
+	config_free(&c);
+}
+
+/*
+ * %l, %L and %C: the hashes are sha1sum's, of the name, h, 22, u and nothing,
+ * each with a NUL after it.
+ */
+TEST(machine_name)
+{
+	const char *usual = machine;
+	static const struct {
+		const char *name, *want;
+	} names[] = {
+		{ "box.example.org", "box.example.org box "
+		  "96d149b540f11d27be42b9f3e1baebae11bf61fd" },
+		/* The longest that Linux allows. */
+		{ A16 A16 A16 A16, A16 A16 A16 A16 " " A16 A16 A16 A16 " "
+		  "9e958cf852df3287338e73260bcd50f2579f233b" },
+	};
+	struct config c;
+
+	for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
+		machine = names[i].name;
+		config_init(&c);
+		parse(&c, "RemoteCommand %l %L %C\n", "h", 0, NULL);
+		CHECK_EQ(finish(&c, "h"), 0);
+		CHECK(!strcmp(c.remote_command, names[i].want));
+		config_free(&c);
+	}
+
+	machine = NULL;
+	config_init(&c);
+	CHECK_EQ(finish(&c, "h"), -ENAMETOOLONG);
+	config_free(&c);
+	machine = usual;
+}
+
+/* Hosts and ports that are the same text once joined. */
+TEST(connection_name)
+{
+	static const struct {
+		const char *host, *text;
+	} at[] = {
+		{ "10.0.0.1", "Port 2222\nRemoteCommand %C\n" },
+		{ "10.0.0.12", "Port 222\nRemoteCommand %C\n" },
+		{ "10.0.0.122", "Port 22\nRemoteCommand %C\n" },
+	};
+	struct config c[ARRAY_SIZE(at)];
+
+	for (size_t i = 0; i < ARRAY_SIZE(at); i++) {
+		config_init(&c[i]);
+		parse(&c[i], at[i].text, at[i].host, 0, NULL);
+		CHECK_EQ(finish(&c[i], at[i].host), 0);
+
+		for (size_t j = 0; j < i; j++)
+			CHECK(strcmp(c[i].remote_command,
+				     c[j].remote_command));
+	}
+
+	for (size_t i = 0; i < ARRAY_SIZE(at); i++)
+		config_free(&c[i]);
+}
+
+/* Every token, in every keyword that takes them. */
+TEST(tokens)
+{
+	char want[1024];
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "HostName Real\nUser %u-%k-%h-%p\nPort 23\n"
+		  "RemoteCommand %d %h %i %j %k %L %l %n %p %r %u %%u\n"
+		  "ProxyCommand nc %k %h %n %p %r %%\n"
+		  "IdentityFile ~/%r@%h\nIdentityAgent %d/%n.sock\n"
+		  "UserKnownHostsFile ~/%k /%p\n"
+		  "GlobalKnownHostsFile ~/%h /%%\n", "Alias", 0, NULL);
+	CHECK_EQ(finish(&c, "Alias"), 0);
+	CHECK(!strcmp(c.user, "u-Alias-real-23"));
+	snprintf(want, sizeof(want), "/home/u real %lu  Alias box "
+		 "box.example.org Alias 23 u-Alias-real-23 u %%u",
+		 (unsigned long)getuid());
+	CHECK(!strcmp(c.remote_command, want));
+	CHECK(!strcmp(c.proxy_command,
+		      "nc Alias real Alias 23 u-Alias-real-23 %"));
+	CHECK(!strcmp(c.identities.item[0], "/home/u/u-Alias-real-23@real"));
+	CHECK(!strcmp(c.identity_agent, "/home/u/Alias.sock"));
+	CHECK(!strcmp(c.user_known_hosts.path[0], "/home/u/Alias"));
+	CHECK(!strcmp(c.user_known_hosts.path[1], "/23"));
+
+	/* Only its ~, as OpenSSH 10.7p2. */
+	CHECK(!strcmp(c.global_known_hosts.path[0], "/home/u/%h"));
+	CHECK(!strcmp(c.global_known_hosts.path[1], "/%%"));
+	config_free(&c);
+
+	/* An agent of none may come from a token as well. */
+	config_init(&c);
+	parse(&c, "IdentityAgent %n\n", "none", 0, NULL);
+	CHECK_EQ(finish(&c, "none"), 0);
+	CHECK(!c.identity_agent);
+	config_free(&c);
+
+	/* The user of the command line is no pattern. */
+	config_init(&c);
+	parse(&c, "User %r\n", "h", 0, NULL);
+	CHECK_EQ(config_finish(&c, "h", "a%u", "/home/u", "u"), 0);
+	CHECK(!strcmp(c.user, "a%u"));
+	config_free(&c);
+
+	/* One that tokens made is checked as that of the command line. */
+	config_init(&c);
+	parse(&c, "User a;%u\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), -EINVAL);
+	CHECK(strstr(c.err, "a;u: not a user name"));
+	config_free(&c);
+}
+
+/* Each keyword takes its own tokens, and no others. */
+TEST(token_sets)
+{
+	char line[64], want[64];
+	static const struct {
+		const char *keyword, *takes;
+	} sets[] = {
+		{ "HostName", "h" },
+		{ "User", "dhijkLlnpu" },
+		{ "ProxyCommand", "hknpr" },
+		{ "RemoteCommand", "CdhijkLlnpru" },
+		{ "IdentityFile", "CdhijkLlnpru" },
+		{ "IdentityAgent", "CdhijkLlnpru" },
+		{ "UserKnownHostsFile", "CdhijkLlnpru" },
+	};
+	struct config c;
+
+	for (size_t i = 0; i < ARRAY_SIZE(sets); i++) {
+		for (int k = ' ' + 1; isprint(k); k++) {
+			bool takes = k == '%' || strchr(sets[i].takes, k);
+
+			snprintf(line, sizeof(line), "%s x%%%c\n",
+				 sets[i].keyword, k);
+			config_init(&c);
+
+			/* Some are not for the line itself, as a quote. */
+			if (config_parse(&c, line, strlen(line), "f", "h")) {
+				CHECK(!isalnum(k));
+				config_free(&c);
+				continue;
+			}
+
+			CHECK_EQ(finish(&c, "h"), takes ? 0 : -EINVAL);
+			snprintf(want, sizeof(want), "%s: unknown token %%%c",
+				 sets[i].keyword, k);
+
+			if (!takes && !strstr(c.err, want))
+				fprintf(stderr, "%s%s\n", line, c.err);
+
+			CHECK(takes || strstr(c.err, want));
+			config_free(&c);
+		}
+
+		/* One without its letter. */
+		snprintf(line, sizeof(line), "%s=x%%", sets[i].keyword);
+		config_init(&c);
+		CHECK_EQ(config_option(&c, line), 0);
+		CHECK_EQ(finish(&c, "h"), -EINVAL);
+		config_free(&c);
+	}
+}
+
+/* What is put in is not expanded again: neither the home nor a user. */
+TEST(expanded_once)
+{
+	struct config c;
+
+	config_init(&c);
+	parse(&c, "IdentityFile ~/%r\nIdentityFile %r/k\nIdentityAgent ~/s\n"
+		  "UserKnownHostsFile ~ %d\nGlobalKnownHostsFile ~/%h\n",
+	      "h", 0, NULL);
+	CHECK_EQ(config_finish(&c, "h", "~", "/h%2F%h", "u"), 0);
+	CHECK(!strcmp(c.identities.item[0], "/h%2F%h/~"));
+	CHECK(!strcmp(c.identities.item[1], "~/k"));
+	CHECK(!strcmp(c.identity_agent, "/h%2F%h/s"));
+	CHECK(!strcmp(c.user_known_hosts.path[0], "/h%2F%h"));
+	CHECK(!strcmp(c.user_known_hosts.path[1], "/h%2F%h"));
+	CHECK(!strcmp(c.global_known_hosts.path[0], "/h%2F%h/%h"));
 	config_free(&c);
 }
 
@@ -1256,6 +1459,11 @@ int main(void)
 	RUN(off_values);
 	RUN(command_none);
 	RUN(remote_command);
+	RUN(machine_name);
+	RUN(connection_name);
+	RUN(tokens);
+	RUN(token_sets);
+	RUN(expanded_once);
 
 	return test_result();
 }

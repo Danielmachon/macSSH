@@ -113,6 +113,30 @@ int crypto_hash(enum crypto_hash_alg alg, const void *p, size_t n,
 	return 0;
 }
 
+int crypto_sha1(const void *p, size_t n, uint8_t out[CRYPTO_SHA1_LEN])
+{
+	struct ossl_lib_ctx_st *ctx = crypto_libctx(), *own = NULL;
+	int err = 0;
+
+	if (!ctx) {
+		if (!OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, NULL))
+			return -EIO;
+
+		own = OSSL_LIB_CTX_new();
+		if (!own)
+			return -ENOMEM;
+
+		ctx = own;
+	}
+
+	if (!EVP_Q_digest(ctx, "SHA1", NULL, p, n, out, NULL))
+		err = -EIO;
+
+	OSSL_LIB_CTX_free(own);
+
+	return err;
+}
+
 int crypto_hmac_sha1(const void *key, size_t key_len, const void *p,
 		     size_t n, uint8_t out[CRYPTO_HMAC_SHA1_LEN])
 {
