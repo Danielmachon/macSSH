@@ -8,7 +8,13 @@
 #
 # Every job runs in Debian trixie, which has OpenSSL 3.5 with ML-KEM
 # and ML-DSA, as the user ci: the tests must not run as root. A failing
-# step puts the end of its output into an error annotation.
+# step puts the end of its output into an error annotation, and so does
+# a test that could not run and is not in scripts/ci/skips.txt.
+#
+# Some tests make user namespaces, with a network, a host name and mounts
+# of their own. Docker and Ubuntu's AppArmor refuse them, so the jobs that
+# run make check or make interop on the machine's own processor have a
+# privileged container; "deps.sh ns" does the rest.
 
 name: ci
 
@@ -38,7 +44,8 @@ jobs:
     container:
       image: debian:trixie
       # LeakSanitizer needs ptrace.
-      options: --cap-add SYS_PTRACE
+      options: --privileged
+      volumes: ['/lib/modules:/lib/modules:ro']
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +61,7 @@ jobs:
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
       - uses: actions/checkout@v4
       - name: Install the packages
-        run: scripts/ci/deps.sh
+        run: scripts/ci/deps.sh ns
       - name: make check
         run: scripts/ci/run.sh "make check (${{ matrix.name }})" make -j"$(nproc)" ${{ matrix.make }} check
 
@@ -63,7 +70,8 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: debian:trixie
-      options: --cap-add SYS_PTRACE
+      options: --privileged
+      volumes: ['/lib/modules:/lib/modules:ro']
     steps:
       - name: Install git
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
@@ -75,7 +83,7 @@ jobs:
           path: tests/ext/build
           key: ext-trixie-${{ hashFiles('tests/ext/openssh.sh', 'tests/ext/dropbear.sh', 'tests/ext/*.asc') }}
       - name: Install the packages
-        run: scripts/ci/deps.sh
+        run: scripts/ci/deps.sh ns
       - name: Build OpenSSH and Dropbear
         run: scripts/ci/run.sh "build the servers" sh -c 'tests/ext/openssh.sh tests/ext/build && tests/ext/dropbear.sh tests/ext/build'
       - name: The servers, into the cache
@@ -93,7 +101,8 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: debian:trixie
-      options: --cap-add SYS_PTRACE
+      options: --privileged
+      volumes: ['/lib/modules:/lib/modules:ro']
     steps:
       - name: Install git
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates zstd >/dev/null
@@ -101,7 +110,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install the packages
-        run: scripts/ci/deps.sh
+        run: scripts/ci/deps.sh ns
       - name: Fetch checkpatch
         run: scripts/ci/checkpatch.sh /opt/checkpatch
       - name: The commits to check
