@@ -1018,6 +1018,11 @@ TEST(rekey_due)
 	struct conn c;
 
 	conn_init(&c, NULL);
+
+	/* There are no keys to renew yet. */
+	c.p.recv_bytes = KEX_REKEY_BYTES;
+	CHECK(!kex_rekey_due(&c.k));
+	c.p.recv_bytes = 0;
 	CHECK_EQ(first_kex(&c), 0);
 	CHECK(!kex_rekey_due(&c.k));
 	c.p.send_seq = KEX_REKEY_PACKETS - 1;
