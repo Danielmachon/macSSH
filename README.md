@@ -42,8 +42,9 @@ macSSH 0.1 is the first release. Its supported features are below.
 - A changed key is always refused, naming both fingerprints and the
   line to remove; a revoked one, naming its @revoked line, which
   counts for every port if it names the host without one. A host known
-  only by older key types is never taken without asking, since it may
-  be an attack.
+  only by older key types, or by a line whose key cannot be read, is
+  never taken without asking, since it may be an attack; if that line is
+  an @revoked one, the host is refused.
 - Host key rotation (hostkeys-00@openssh.com): after login, keys the
   server proves it holds are added, and ML-DSA keys it no longer lists
   are removed (UpdateHostKeys, on by default).

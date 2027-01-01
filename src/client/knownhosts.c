@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#define _GNU_SOURCE	/* memmem() */
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -32,6 +34,8 @@
 #define KH_TEMP_SUFFIX	".XXXXXX"
 #define KH_OLD_SUFFIX	".old"
 #define KH_MODE_BITS	0777
+/* How the base64 of each KEX_HOST_KEY_ALG key begins: with that name. */
+#define KH_KEY_START	"AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MT"
 
 static bool is_blank(char c)
 {
@@ -89,6 +93,7 @@ int kh_parse_line(const char *s, size_t len, struct kh_line *l)
 	l->hosts = f;
 	l->hosts_len = n;
 	l->type_len = field(s, len, &off, &l->type);
+	l->rest_len = s + len - l->type;
 	l->key_len = field(s, len, &off, &l->key);
 
 	/* An empty hosts field leaves the others empty too. */
@@ -285,21 +290,45 @@ static int read_line(FILE *f, struct kh_place *at, struct buf *b, size_t *len)
 	return err ? err : b->len > 0;
 }
 
+/* Whether a line says by its type, or the start of a key, that it is ours. */
+static bool says_ours(const struct kh_line *l)
+{
+	return equals(l->type, l->type_len, KEX_HOST_KEY_ALG) ||
+	       memmem(l->type, l->rest_len, KH_KEY_START,
+		      strlen(KH_KEY_START));
+}
+
+/* Whether a line ends before one can tell that it is not. */
+static bool ends_early(const struct kh_line *l)
+{
+	return !l->key_len && l->type_len < strlen(KEX_HOST_KEY_ALG) &&
+	       !memcmp(l->type, KEX_HOST_KEY_ALG, l->type_len);
+}
+
+static void note(struct kh_place *first, const struct kh_place *at)
+{
+	if (!first->file)
+		*first = *at;
+}
+
 static void check_line(const struct kh_line *l, enum kh_match m,
 		       const struct kh_place *at,
 		       const uint8_t pub[CRYPTO_SIG_PUB_LEN],
 		       struct kh_result *r)
 {
 	uint8_t key[CRYPTO_SIG_PUB_LEN];
-	bool same;
+	bool ours = says_ours(l), same;
 
-	if (!equals(l->type, l->type_len, KEX_HOST_KEY_ALG)) {
-		if (l->marker == KH_PLAIN && !r->other) {
-			size_t n = l->type_len;
+	if (!ours && !ends_early(l)) {
+		size_t n = l->type_len;
 
-			if (n > SSH_NAME_MAX)
-				n = SSH_NAME_MAX;
+		if (n > SSH_NAME_MAX)
+			n = SSH_NAME_MAX;
 
+		if (l->marker == KH_REVOKED) {
+			log_debug("%s:%lu: revokes only a %.*s key", at->file,
+				  at->line, (int)n, l->type);
+		} else if (!r->other) {
 			memcpy(r->other_type, l->type, n);
 			r->other_type[n] = '\0';
 			r->other_at = *at;
@@ -309,9 +338,21 @@ static void check_line(const struct kh_line *l, enum kh_match m,
 		return;
 	}
 
-	if (hostkey_from_base64(l->key, l->key_len, key)) {
-		log_debug("%s:%lu: not a valid %s key, skipped", at->file,
-			  at->line, KEX_HOST_KEY_ALG);
+	if (!equals(l->type, l->type_len, KEX_HOST_KEY_ALG) ||
+	    hostkey_from_base64(l->key, l->key_len, key)) {
+		log_debug("%s:%lu: not a valid %s key", at->file, at->line,
+			  KEX_HOST_KEY_ALG);
+
+		if (l->marker == KH_REVOKED) {
+			note(&r->damaged_revoked, at);
+			return;
+		}
+
+		note(&r->damaged, at);
+
+		if (ours)
+			note(&r->damaged_pq, at);
+
 		return;
 	}
 
@@ -354,9 +395,10 @@ int kh_check_file(const char *file, const char *name, const char *plain,
 
 		ret = kh_parse_line((const char *)b.data, len, &l);
 		if (ret < 0)
-			log_debug("%s:%lu: malformed, skipped", file, at.line);
+			log_debug("%s:%lu: malformed", file, at.line);
 
-		if (ret <= 0 || l.marker == KH_CA)
+		/* No hosts: a blank line, a comment or an unknown marker. */
+		if (!l.hosts_len || l.marker == KH_CA)
 			continue;
 
 		m = kh_match_hosts(l.hosts, l.hosts_len, name);

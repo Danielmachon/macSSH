@@ -98,7 +98,8 @@ static bool offers(const struct conn *c, enum kex_list l, const char *name)
 /*
  * Say if known_hosts has an ML-DSA key for the host, and where, or that a
  * file without one could not be read whole. No key is all zeros, so any
- * listed one is "changed".
+ * listed one is "changed". A line whose key cannot be read counts if it
+ * says that it was one.
  */
 static void say_known_pq(const struct conn *c)
 {
@@ -108,6 +109,7 @@ static void say_known_pq(const struct conn *c)
 	};
 	const char *unread = NULL;
 	struct kh_result r;
+	struct kh_place at;
 
 	kh_result_init(&r);
 
@@ -120,10 +122,12 @@ static void say_known_pq(const struct conn *c)
 		}
 	}
 
-	if (r.status != KH_NEW)
+	at = r.status == KH_NEW ? r.damaged_pq : r.at;
+
+	if (at.file)
 		log_err("%s has a post-quantum host key in %s:%lu: the server "
 			"no longer offers what it did, or someone between is "
-			"taking it out", c->name, r.at.file, r.at.line);
+			"taking it out", c->name, at.file, at.line);
 	else if (unread)
 		log_err("%s could not be read to its end, so it is not known "
 			"whether %s had a post-quantum host key before", unread,

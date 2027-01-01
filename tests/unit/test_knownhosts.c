@@ -644,6 +644,189 @@ TEST(read_cut_short)
 	close(fd);
 }
 
+/* A letter, in the key's own type name and in its key. */
+#define IN_NAME		6
+#define IN_KEY		900
+
+/* Ways in which the type and key of a line can be damaged. */
+enum damage {
+	NAME_LETTER,	/* another letter in the key's own type name */
+	LOST_LETTER,
+	DOUBLE_LETTER,
+	NO_LETTER,	/* one that base64 does not have */
+	CUT_KEY,
+	SHORT_KEY,
+	NO_KEY,
+	CUT_TYPE,
+	NOTHING,	/* only the host */
+	TYPE_LETTER,
+	TYPE_BLANK,
+	NO_TYPE,
+	DAMAGES,
+};
+
+/* The type and key @b64 of a line, with the damage @how. */
+static const char *damaged(enum damage how, const char *b64)
+{
+	static char text[sizeof(T) + HOSTKEY_BASE64_SIZE + 1];
+	char key[HOSTKEY_BASE64_SIZE + 1];
+	const char *type = T;
+
+	strcpy(key, b64);
+
+	switch (how) {
+	case NAME_LETTER:
+		key[IN_NAME] = 'x';
+		break;
+	case LOST_LETTER:
+		strcpy(key + IN_KEY, b64 + IN_KEY + 1);
+		break;
+	case DOUBLE_LETTER:
+		strcpy(key + IN_KEY + 1, b64 + IN_KEY);
+		break;
+	case NO_LETTER:
+		key[IN_KEY] = '!';
+		break;
+	case CUT_KEY:
+		key[IN_KEY] = '\0';
+		break;
+	case SHORT_KEY:
+		key[IN_NAME] = '\0';
+		break;
+	case NO_KEY:
+		return KEX_HOST_KEY_ALG;
+	case CUT_TYPE:
+		return "ssh-mld";
+	case NOTHING:
+		return "";
+	case TYPE_LETTER:
+		type = "ssh-mldsa44-ed25518 ";
+		break;
+	case TYPE_BLANK:
+		type = "ssh-mldsa44- ed25519 ";
+		break;
+	case NO_TYPE:
+		type = "";
+		break;
+	case DAMAGES:
+		break;
+	}
+
+	snprintf(text, sizeof(text), "%s%s", type, key);
+
+	return text;
+}
+
+/* Look key A up for [h]:2, in the lines of @text. */
+static struct kh_result check_port(const char *text)
+{
+	const char *f = put_file("damaged", text, strlen(text));
+	struct kh_result r;
+
+	kh_result_init(&r);
+	CHECK_EQ(kh_check_file(f, "[h]:2", "h", key_a, &r), 0);
+
+	return r;
+}
+
+/* A line with a damaged key still says that there was one. */
+TEST(damaged_lines)
+{
+	char good[KH_ENTRY_MAX], text[3 * KH_ENTRY_MAX];
+	struct kh_result r;
+
+	CHECK_EQ(kh_entry(good, "[h]:2", key_a, false), 0);
+
+	for (int i = 0; i < DAMAGES; i++) {
+		bool says_ours = i != CUT_TYPE && i != NOTHING;
+
+		snprintf(text, sizeof(text), "\n[h]:2 %s\r\n[h]:2 %s\n",
+			 damaged(i, b64_a), damaged(i, b64_a));
+		r = check_port(text);
+		CHECK_EQ(r.status, KH_NEW);
+		CHECK_EQ(r.damaged.line, 2);
+		CHECK_EQ(r.damaged_pq.line, says_ours ? 2 : 0);
+		CHECK(!r.damaged_revoked.file);
+		CHECK(!r.other);
+
+		/* Another line has the key. */
+		snprintf(text, sizeof(text), "[h]:2 %s\n%s\n",
+			 damaged(i, b64_a), good);
+		r = check_port(text);
+		CHECK_EQ(r.status, KH_KNOWN);
+		CHECK_EQ(r.at.line, 2);
+
+		/* Revoked, for the port and for the host without one. */
+		for (int j = 0; j < 2; j++) {
+			snprintf(text, sizeof(text), "%s\n@revoked %s %s\n",
+				 good, j ? "h*" : "[h]:2", damaged(i, b64_b));
+			r = check_port(text);
+			CHECK_EQ(r.status, KH_KNOWN);
+			CHECK_EQ(r.damaged_revoked.line, 2);
+			CHECK(!r.damaged.file);
+		}
+
+		/* For another host, and a plain one without the port. */
+		snprintf(text, sizeof(text), "@revoked [h]:3 %s\nh %s\n",
+			 damaged(i, b64_a), damaged(i, b64_a));
+		r = check_port(text);
+		CHECK_EQ(r.status, KH_NEW);
+		CHECK(!r.damaged.file && !r.damaged_revoked.file && !r.other);
+	}
+}
+
+/* Lines that have no key of ours, damaged or not, and markers. */
+TEST(not_damaged)
+{
+	static const char *const lines[] = {
+		"@revoked h ssh-ed25519 AAAA\n", "@revoked h ssh-ed25519\n",
+		"@revoked h ssh-mldsa44-ed25519x\n", "@revoked h ssh- AAAA\n",
+		"@revokd h " T "AAAA\n", "@cert-authority h " T "AAAA\n",
+		"@revoked\n", "#h " T "AAAA\n",
+	};
+	static const char *const types[] = {
+		"h ssh-rsa\n", "h ssh- AAAA\n", "h ssh-mldsa44-ed2551 AAAA\n",
+		"h ssh-mldsa44-ed25519x\n",
+	};
+	struct kh_result r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(lines); i++) {
+		r = check(put_keys("sound", lines[i]), "h", key_a);
+		CHECK_EQ(r.status, KH_NEW);
+		CHECK(!r.damaged.file && !r.damaged_revoked.file && !r.other);
+	}
+
+	/* A plain one is known with that type, with a key or without. */
+	for (size_t i = 0; i < ARRAY_SIZE(types); i++) {
+		r = check(put_keys("type", types[i]), "h", key_a);
+		CHECK_EQ(r.status, KH_NEW);
+		CHECK(r.other && !r.damaged.file);
+	}
+}
+
+/* Wherever a letter is lost after the name, the line does not go unseen. */
+TEST(lost_letters)
+{
+	char good[KH_ENTRY_MAX], text[sizeof("@revoked ") + KH_ENTRY_MAX];
+	struct kh_result r;
+	size_t at, len;
+
+	CHECK_EQ(kh_entry(good, "h", key_a, false), 0);
+	len = strlen(good);
+
+	for (size_t i = strlen("h "); i < len; i++) {
+		at = sprintf(text, "%.*s%s\n", (int)i, good, good + i + 1);
+		r = check(put_file("lost", text, at), "h", key_a);
+		CHECK_EQ(r.status, KH_NEW);
+		CHECK(r.damaged.file);
+
+		at = sprintf(text, "@revoked %.*s%s\n", (int)i, good,
+			     good + i + 1);
+		r = check(put_file("lost", text, at), "h", key_a);
+		CHECK(r.damaged_revoked.file);
+	}
+}
+
 /* Lines that are skipped do not stop the reading or its count. */
 TEST(skipped_lines)
 {
@@ -1115,6 +1298,9 @@ int main(void)
 	RUN(long_lines);
 	RUN(longest_line);
 	RUN(read_cut_short);
+	RUN(damaged_lines);
+	RUN(not_damaged);
+	RUN(lost_letters);
 	RUN(skipped_lines);
 	RUN(read_errors);
 	RUN(entry);

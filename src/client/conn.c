@@ -29,6 +29,8 @@
 /* For stderr and the terminal. */
 #define OTHER_TYPE_FMT	"%s is known with a %s key in %s:%lu, which macSSH " \
 			"cannot check this key against"
+#define DAMAGED_FMT	"%s is known in %s:%lu, but the key there cannot " \
+			"be read, so this one cannot be checked against it"
 
 static uint64_t now_ms(void)
 {
@@ -104,6 +106,11 @@ static int say_changed(struct conn *c, const char *fp)
 	log_err("%s: the host key has changed: the server offers %s, but "
 		"%s:%lu has %s", c->name, fp, c->kh.at.file, c->kh.at.line,
 		known);
+
+	if (c->kh.damaged.file)
+		log_err(DAMAGED_FMT, c->name, c->kh.damaged.file,
+			c->kh.damaged.line);
+
 	log_err("someone may be intercepting the connection, or the "
 		"server's key was replaced; if %s is right, remove line %lu "
 		"of %s and connect again", fp, c->kh.at.line, c->kh.at.file);
@@ -119,10 +126,38 @@ static int say_revoked(struct conn *c, const char *fp)
 	return refuse(c);
 }
 
-static void say_other_type(const struct conn *c)
+/* A revoked key that cannot be read may be any, so also the server's. */
+static int say_maybe_revoked(struct conn *c, const char *fp)
 {
-	log_err(OTHER_TYPE_FMT, c->name, c->kh.other_type, c->kh.other_at.file,
-		c->kh.other_at.line);
+	const struct kh_place *at = &c->kh.damaged_revoked;
+
+	log_err("%s: the host key %s may be the one that is revoked in "
+		"%s:%lu: the key there cannot be read", c->name, fp, at->file,
+		at->line);
+	log_err("correct that line, or remove it if its key need not be "
+		"refused, and connect again");
+
+	return refuse(c);
+}
+
+/*
+ * Whether the host is known, but by lines that do not say if this is its
+ * key: one with another type of key, or one that cannot be read.
+ */
+static bool known_otherwise(const struct conn *c)
+{
+	return c->kh.other || c->kh.damaged.file;
+}
+
+static void say_known_otherwise(const struct conn *c)
+{
+	if (c->kh.other)
+		log_err(OTHER_TYPE_FMT, c->name, c->kh.other_type,
+			c->kh.other_at.file, c->kh.other_at.line);
+
+	if (c->kh.damaged.file)
+		log_err(DAMAGED_FMT, c->name, c->kh.damaged.file,
+			c->kh.damaged.line);
 }
 
 /* Add the key to the user's first file; if that fails, still take it. */
@@ -172,6 +207,10 @@ static int ask(struct conn *c, const char *fp)
 				 c->kh.other_type, c->kh.other_at.file,
 				 c->kh.other_at.line);
 
+	if (!err && c->kh.damaged.file)
+		err = prompt_say(fd, DAMAGED_FMT ".", c->name,
+				 c->kh.damaged.file, c->kh.damaged.line);
+
 	if (!err)
 		err = prompt_host_key(fd, fp);
 
@@ -188,14 +227,17 @@ static int new_host(struct conn *c, const char *fp)
 	int answer;
 
 	if (c->opts.probe) {
+		/* The line that is printed may take its place. */
+		if (c->kh.damaged.file)
+			log_warn(DAMAGED_FMT, c->name, c->kh.damaged.file,
+				 c->kh.damaged.line);
+
 		c->key = CONN_KEY_PROBED;
 		return 0;
 	}
 
 	if (c->cfg->strict == CONFIG_STRICT_YES) {
-		if (c->kh.other)
-			say_other_type(c);
-
+		say_known_otherwise(c);
 		log_err("%s: the host key %s is not known, and "
 			"StrictHostKeyChecking yes refuses unknown hosts",
 			c->name, fp);
@@ -204,15 +246,16 @@ static int new_host(struct conn *c, const char *fp)
 
 	/* A key that cannot be remembered would be taken every time. */
 	if (!c->cfg->user_known_hosts.n) {
+		say_known_otherwise(c);
 		log_err("%s: UserKnownHostsFile is none, so the new key %s "
 			"cannot be remembered, and it is not taken", c->name,
 			fp);
 		return refuse(c);
 	}
 
-	/* Only a person who was asked may take it over another type. */
-	if (c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW && c->kh.other) {
-		say_other_type(c);
+	/* Only a person who was asked may take it over another one. */
+	if (c->cfg->strict == CONFIG_STRICT_ACCEPT_NEW && known_otherwise(c)) {
+		say_known_otherwise(c);
 		log_err("%s: StrictHostKeyChecking accept-new does not take "
 			"its new key %s without asking", c->name, fp);
 		return refuse(c);
@@ -237,9 +280,7 @@ static int new_host(struct conn *c, const char *fp)
 		return answer;
 	}
 
-	if (c->kh.other)
-		say_other_type(c);
-
+	say_known_otherwise(c);
 	log_err("%s: the host key %s is not known and there is no terminal "
 		"to ask on; macssh --probe %s shows the line to add to "
 		"known_hosts once the key is checked", c->name, fp,
@@ -267,6 +308,10 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 		c->key = CONN_KEY_REFUSED;
 		return err;
 	}
+
+	/* Whatever else is known of the key. */
+	if (c->kh.status != KH_REVOKED_KEY && c->kh.damaged_revoked.file)
+		return say_maybe_revoked(c, fp);
 
 	switch (c->kh.status) {
 	case KH_KNOWN:
