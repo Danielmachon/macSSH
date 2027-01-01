@@ -124,7 +124,7 @@ int conn_global_request(struct conn *c, const uint8_t *msg, size_t len,
  * global request that wants a reply. Any message from the server counts
  * as an answer. Past ServerAliveCountMax unanswered, -ETIMEDOUT, with
  * alive_lost set. @timeout_ms is how long to wait before the next call,
- * -1 for ever.
+ * -1 for ever; 0 if something has come that is still to be taken.
  */
 int conn_alive(struct conn *c, int *timeout_ms);
 

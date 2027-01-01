@@ -599,6 +599,7 @@ static int keep_alive(struct run *r, int *passed)
  */
 TEST(keepalive)
 {
+	static const char *const slow[] = { "ServerAliveInterval 2", NULL };
 	static const char *const opts[] = {
 		"ServerAliveInterval 1", "ServerAliveCountMax 2", NULL,
 	};
@@ -628,7 +629,8 @@ TEST(keepalive)
 		"packet 02 00000000\nsleep 300\npacket 02 00000000\nsleep 300\n"
 		"packet 02 00000000\nsleep 300\npacket 02 00000000\nsleep 300\n"
 		"packet 02 00000000\nsleep 300\npacket 02 00000000\nsleep 300\n"
-		"packet 02 00000000\nsleep 300\n", opts, false);
+		"packet 02 00000000\nsleep 300\npacket 02 00000000\nsleep 300\n"
+		"packet 02 00000000\nsleep 300\n", slow, false);
 	CHECK_EQ(r.err, 0);
 	CHECK_EQ(keep_alive(&r, &passed), -ECONNRESET);
 	CHECK_EQ(r.c.n_replies, 0);
@@ -657,6 +659,44 @@ TEST(keepalive)
 	fclose(tmp);
 	check_said("testhost did not answer for 3 s: the connection is taken "
 		   "as lost (ServerAliveInterval 1, ServerAliveCountMax 2)");
+	done(&r);
+}
+
+/* A reply counts also if it came after we last read, and we were held up. */
+TEST(alive_held_up)
+{
+	const struct timespec held = { .tv_sec = 1, .tv_nsec = 200000000 };
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
+	static const char *const opts[] = {
+		"ServerAliveInterval 1", "ServerAliveCountMax 1", NULL,
+	};
+	const uint8_t *pl;
+	struct run r;
+	int timeout;
+	size_t len;
+
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"expect 80 " KEEPALIVE_HEX "\npacket 52\nsleep 15000\n", opts,
+	    false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(conn_alive(&r.c, &timeout), 0);
+	nanosleep(&held, NULL);
+	CHECK_EQ(conn_take(&r.c, &pl, &len), -EAGAIN);
+	CHECK_EQ(conn_alive(&r.c, &timeout), 0);
+	CHECK_EQ(r.c.n_replies, 1);
+	CHECK_EQ(conn_flush(&r.c), 0);
+	CHECK_EQ(transport_pollfds(r.c.t, false, fds, ARRAY_SIZE(fds)), 1);
+	CHECK_EQ(poll(fds, 1, WAIT_MS), 1);
+	nanosleep(&held, NULL);
+	CHECK_EQ(conn_alive(&r.c, &timeout), 0);
+	CHECK_EQ(timeout, 0);
+	CHECK_EQ(conn_take(&r.c, &pl, &len), -EAGAIN);
+	CHECK_EQ(r.c.n_replies, 0);
+
+	/* And then it is an interval until the next. */
+	CHECK_EQ(conn_alive(&r.c, &timeout), 0);
+	CHECK(timeout > 0);
 	done(&r);
 }
 
@@ -1104,6 +1144,7 @@ int main(int argc, char **argv)
 	RUN(goodbye);
 	RUN(unimplemented);
 	RUN(keepalive);
+	RUN(alive_held_up);
 	RUN(replies);
 	RUN(comments);
 	RUN(early_message);

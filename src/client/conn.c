@@ -640,6 +640,14 @@ int conn_alive(struct conn *c, int *timeout_ms)
 		c->alive_at = now + interval;
 
 	if (now >= c->alive_at) {
+		/* We may have been held up since we last read. */
+		err = read_in(c);
+		if (!err)
+			*timeout_ms = 0;
+
+		if (err != -EAGAIN)
+			return err;
+
 		if (++c->alive_missed > c->cfg->alive_count_max) {
 			c->alive_lost = true;
 			return -ETIMEDOUT;
