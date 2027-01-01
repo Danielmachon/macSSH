@@ -16,6 +16,8 @@
  *			milliseconds apart; 0 for all at once
  *	sleep MS	wait, or end if the other side closes meanwhile
  *	close		close the stream and end
+ *	deaf		take no more: what the other side writes from now on
+ *			fails, and what we send still reaches it
  *	expect-version	read the other side's identification line
  *	quiet MS	nothing may have come after that line, and nothing
  *			may come for MS milliseconds
@@ -49,6 +51,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -71,6 +74,7 @@ struct peer {
 	long flip;		/* bit to flip in it, or -1 */
 	size_t chunk;
 	long chunk_ms;
+	bool deaf;		/* our stdin is shut */
 	unsigned int lineno;
 	struct kex k;
 	struct crypto_sig_key *key;	/* NULL until the first kex */
@@ -134,7 +138,10 @@ static void sleep_open(struct peer *pr, long ms)
 {
 	struct pollfd in = { .fd = STDIN_FILENO, .events = POLLRDHUP };
 
-	if (poll(&in, 1, ms) > 0)
+	/* Once deaf, our own end looks like the other side's. */
+	if (pr->deaf)
+		sleep_ms(ms);
+	else if (poll(&in, 1, ms) > 0)
 		peer_exit(pr, 0);
 }
 
@@ -643,6 +650,11 @@ static void run_action(struct peer *pr, char *s)
 		sleep_open(pr, parse_number(pr, arg, &end));
 	} else if (!strcmp(s, "close")) {
 		peer_exit(pr, 0);
+	} else if (!strcmp(s, "deaf")) {
+		if (shutdown(STDIN_FILENO, SHUT_RD))
+			die(2, pr, "deaf: %s", strerror(errno));
+
+		pr->deaf = true;
 	} else if (!strcmp(s, "expect-version")) {
 		expect_version(pr);
 	} else if (!strcmp(s, "quiet")) {

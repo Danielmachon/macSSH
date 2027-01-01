@@ -643,8 +643,8 @@ TEST(memory_pair)
 	CHECK_EQ(transport_read(a, buf, sizeof(buf)), 3);
 	CHECK_EQ(transport_read(a, buf, sizeof(buf)), 0);
 	CHECK_EQ(transport_write(a, "x", 1), -EPIPE);
-	CHECK_EQ(transport_state(a), TRANSPORT_FAILED);
-	CHECK_EQ(transport_read(a, buf, sizeof(buf)), -ENOTCONN);
+	CHECK_EQ(transport_state(a), TRANSPORT_OPEN);
+	CHECK_EQ(transport_read(a, buf, sizeof(buf)), 0);
 	transport_close(a);
 	transport_close(NULL);
 }
@@ -744,7 +744,16 @@ TEST(fd_transport)
 	CHECK_EQ(transport_wait(t, false, NULL, 0, 200), 0);
 	CHECK(now_ms() - t0 >= 150);
 	CHECK_EQ(transport_write(t, "x", 1), -EPIPE);
+
+	/* What comes is still read, to the end. */
+	CHECK_EQ(transport_read(t, &c, 1), -EAGAIN);
+	CHECK_EQ(write(a[1], "y", 1), 1);
+	CHECK_EQ(transport_wait(t, false, NULL, 0, 5000), 0);
+	CHECK_EQ(transport_read(t, &c, 1), 1);
+	CHECK_EQ(c, 'y');
+	CHECK_EQ(transport_write(t, "x", 1), -EPIPE);
 	close(a[1]);
+	CHECK_EQ(transport_read(t, &c, 1), 0);
 	transport_close(t);
 	CHECK_EQ(fcntl(a[0], F_GETFD), -1);
 	CHECK_EQ(fcntl(b[1], F_GETFD), -1);
@@ -886,6 +895,46 @@ static int full_listener(char *port, size_t len, int *filler)
 	CHECK_EQ(poll(&pfd, 1, 5000), 1);
 
 	return fd;
+}
+
+/* A connection reset after the peer's last words: they are still read. */
+TEST(tcp_reset)
+{
+	const struct linger reset = { .l_onoff = 1 };
+	struct transport *t;
+	uint64_t deadline;
+	char port[16], c;
+	struct pollfd p;
+	int lfd, fd;
+	ssize_t n;
+
+	lfd = tcp_listen(port, sizeof(port), 1);
+	CHECK(lfd >= 0);
+	CHECK_EQ(tcp_try("127.0.0.1", port, 5000, &t), 0);
+	p = (struct pollfd){ lfd, POLLIN, 0 };
+	CHECK_EQ(poll(&p, 1, 5000), 1);
+	fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC);
+	CHECK(fd >= 0);
+	CHECK_EQ(write(fd, "y", 1), 1);
+
+	/* If it were still on its way, the reset could drop it. */
+	CHECK_EQ(transport_wait(t, false, NULL, 0, 5000), 0);
+	CHECK_EQ(setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
+		 0);
+	close(fd);
+
+	/* The reset may take a moment to arrive. */
+	deadline = now_ms() + 5000;
+	while ((n = transport_write(t, "x", 1)) == 1 && now_ms() < deadline)
+		usleep(1000);
+
+	CHECK_EQ(n, -ECONNRESET);
+	CHECK_EQ(transport_write(t, "x", 1), -EPIPE);
+	CHECK_EQ(transport_read(t, &c, 1), 1);
+	CHECK_EQ(c, 'y');
+	CHECK_EQ(transport_read(t, &c, 1), 0);
+	transport_close(t);
+	close(lfd);
 }
 
 /* Each address in turn: refused, then timed out, then the right one. */
@@ -1096,6 +1145,7 @@ int main(void)
 	RUN(memory_limits);
 	RUN(fd_transport);
 	RUN(tcp_transport);
+	RUN(tcp_reset);
 	RUN(tcp_fallback);
 	RUN(command_transport);
 	RUN(suite);

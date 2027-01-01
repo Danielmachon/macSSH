@@ -37,6 +37,7 @@ static char macssh_path[4096], peer_path[4096];
 static char dir[TEST_DIR_MAX], known[PATH_SIZE], xdg[PATH_SIZE];
 static char proxy[8192], proxy_no_strict[8192], proxy_closes[8192];
 static char proxy_sig_flip[8192], proxy_user[8192], proxy_utf8[8192];
+static char proxy_full[8192];
 static uint8_t pub[CRYPTO_SIG_PUB_LEN];
 static char fp[HOSTKEY_FP_SIZE];
 
@@ -392,6 +393,12 @@ TEST(outcomes)
 	MACSSH(&r, "-F", "none", "-o", proxy_closes, "--probe", "testhost");
 	CHECK_EQ(r.status, 255);
 	has(r.err, "testhost closed the connection");
+
+	/* Nor if it went before it read what we sent, and told us why. */
+	MACSSH(&r, "-F", "none", "-o", proxy_full, "--probe", "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "testhost closed the connection: too many connections "
+	    "(12): \"full\"");
 	MACSSH(&r, "-F", "none", "-o", proxy_sig_flip, "--probe", "testhost");
 	CHECK_EQ(r.status, 255);
 	has(r.err, "does not verify");
@@ -615,6 +622,9 @@ int main(int argc, char **argv)
 	make_proxy(proxy_no_strict, sizeof(proxy_no_strict), "no-strict",
 		   NO_STRICT);
 	make_proxy(proxy_closes, sizeof(proxy_closes), "closes", "close\n");
+	make_proxy(proxy_full, sizeof(proxy_full), "full",
+		   "deaf\nversion\nsleep 100\n"
+		   "packet 01 0000000c 00000004 66756c6c 00000000\n");
 
 	/* "Hej Søren", U+202E RIGHT-TO-LEFT OVERRIDE, "!" */
 	make_proxy(proxy_utf8, sizeof(proxy_utf8), "utf8",

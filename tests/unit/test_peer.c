@@ -102,7 +102,7 @@ static void client_stop(struct client *c)
 	packet_free(&c->p);
 }
 
-/* Hand what waits to be sent to the transport. */
+/* Hand what waits to be sent to the transport, or drop it at its end. */
 static int client_write(struct client *c)
 {
 	const uint8_t *data;
@@ -116,6 +116,10 @@ static int client_write(struct client *c)
 	n = transport_write(c->t, data, len);
 	if (n == -EAGAIN)
 		return 0;
+
+	/* The peer may have closed already: what it sent is still read. */
+	if (n == -EPIPE || n == -ECONNRESET)
+		n = len;
 
 	if (n < 0)
 		return n;
