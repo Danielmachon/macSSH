@@ -559,8 +559,10 @@ static void scan_line(const struct kh_line *l, struct scan_arg *a)
 		return;
 	}
 
+	/* A key that these files have as revoked is not one to learn. */
 	if (!m) {
-		if (ml && key_index(a->keys, a->n_keys, pub) >= 0)
+		if (l->marker == KH_REVOKED && ml &&
+		    key_index(a->keys, a->n_keys, pub) >= 0)
 			s->complex = true;
 
 		return;
@@ -767,6 +769,25 @@ static int swap_in(const char *file, const char *temp)
 	return err;
 }
 
+/* Open @file for reading, but not through a symbolic link: -ELOOP. */
+static int open_no_link(const char *file, FILE **f)
+{
+	int err, fd;
+
+	fd = open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return -errno;
+
+	*f = fdopen(fd, "r");
+	if (*f)
+		return 0;
+
+	err = -errno;
+	close(fd);
+
+	return err;
+}
+
 int kh_replace(const char *file, const char *name, const uint8_t *keys,
 	       size_t n_keys, bool add, bool hash, bool *changed)
 {
@@ -780,9 +801,9 @@ int kh_replace(const char *file, const char *name, const uint8_t *keys,
 	if (n_keys > KH_UPDATE_KEYS_MAX)
 		return -E2BIG;
 
-	in = fopen(file, "re");
-	if (!in)
-		return errno == ENOENT ? 0 : -errno;
+	err = open_no_link(file, &in);
+	if (err)
+		return err;
 
 	if (fstat(fileno(in), &st))
 		err = -errno;

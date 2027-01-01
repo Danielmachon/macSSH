@@ -209,6 +209,15 @@ Take the host keys the server lists after login and proves it holds,
 and remove from known_hosts the host's ML-DSA keys it no longer lists.
 Only for a host whose key came from the user's known_hosts, on lines
 that name it alone; lines with other key types are never touched.
+New keys go to the first file of
+.BR UserKnownHostsFile .
+If it is missing or cannot be changed, the others stay as they are.
+A file that is a symbolic link is not changed.
+Nothing is, if the user's files have the host by a pattern or on a line
+with other names, or one of its keys as revoked, or if another name has
+a key that is to go.
+One forgotten line for another name is enough for that, and macssh then
+refuses the host once it has only keys that came later: remove the line.
 Default yes, unless
 .B UserKnownHostsFile
 names other files than

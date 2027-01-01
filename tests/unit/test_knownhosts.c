@@ -718,8 +718,8 @@ TEST(scan)
 		"example.com,example.org " T KA "\n",
 		"@revoked example.com " T KB "\n",
 		"@cert-authority example.com " T KB "\n",
-		/* An offered key under another name. */
-		"example.org " T KA "\n",
+		/* An offered key that is revoked for another name. */
+		"@revoked example.org " T KA "\n",
 		/* A key to be removed, which another name has too. */
 		"example.com " T KA "\nexample.org " T KA "\n",
 	};
@@ -745,6 +745,12 @@ TEST(scan)
 		sc = scan(f, ab + (i == ARRAY_SIZE(complex) - 1), 1);
 		CHECK(sc.complex);
 	}
+
+	/* An offered key that another name has, too, is as good as any. */
+	f = put_keys("scan", "example.com " T KA "\nexample.org " T KA "\n"
+			     "example.org " T KB "\n");
+	sc = scan(f, ab, 2);
+	CHECK(sc.listed[0] && !sc.listed[1] && !sc.n_old && !sc.complex);
 
 	/* No file, and too many keys. */
 	CHECK_EQ(kh_scan(&none, 1, "example.com", many[0], 1, &sc), 0);
@@ -780,7 +786,9 @@ TEST(replace)
 	static char before[FILE_MAX], longline[KH_LINE_MAX + 2];
 	char want[FILE_MAX], old[PATH_SIZE + sizeof(".old")];
 	struct kh_result r;
+	struct stat st;
 	const char *f;
+	bool changed;
 	size_t n;
 
 	f = put_keys("replace", "# kept\r\nexample.com " T KA "\n"
@@ -839,8 +847,24 @@ TEST(replace)
 	CHECK(replace(f, bc, 2, false, false));
 	CHECK(n && !slurp(f)[0]);
 
-	/* No file: nothing to do. */
-	CHECK(!replace("/nonexistent/known_hosts", bc, 2, true, false));
+	/* No file: none is made. */
+	snprintf(old, sizeof(old), "%s/none", dir);
+	changed = true;
+	CHECK_EQ(kh_replace(old, "example.com", key_b, 1, true, false,
+			    &changed), -ENOENT);
+	CHECK(!changed);
+	CHECK(access(old, F_OK));
+
+	/* A link, and what it leads to, stay as they are. */
+	f = put_keys("replace", "example.com " T KA "\n");
+	strcpy(before, slurp(f));
+	CHECK_EQ(symlink(f, old), 0);
+	CHECK_EQ(kh_replace(old, "example.com", key_b, 1, true, false,
+			    &changed), -ELOOP);
+	CHECK(!changed);
+	CHECK(!lstat(old, &st) && S_ISLNK(st.st_mode));
+	CHECK(!strcmp(slurp(f), before));
+	unlink(old);
 }
 
 static void make_key(uint8_t *pub, char *b64)

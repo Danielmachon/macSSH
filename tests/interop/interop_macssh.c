@@ -904,6 +904,16 @@ TEST(update_host_keys)
 	read_file(cmd, text, sizeof(text));
 	CHECK(!strcmp(text, before));
 
+	/* Another name with the same key does not keep the host from it. */
+	snprintf(text, sizeof(text), "%s\nanother %s\n", host_line,
+		 strchr(host_line, ' ') + 1);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("update-names", extra, log), "-o", identity,
+	       HOST, "true");
+	CHECK_EQ(r.status, 0);
+	CHECK_EQ(known_count(host_line), 1);
+	CHECK_EQ(known_count(line2), 1);
+
 	/* UpdateHostKeys no: as it was. */
 	snprintf(text, sizeof(text), "%s\n", host_line);
 	put_known(text);
