@@ -27,6 +27,13 @@ enum log_level log_get_level(void);
 void log_set_utf8(bool on);
 
 /*
+ * Whether the terminal is in raw mode, where the driver does not move the
+ * cursor back at a line's end: a message on it then ends in CR LF. A
+ * signal handler may call this.
+ */
+void log_set_raw(bool on);
+
+/*
  * Print one line to stderr; a trailing newline is added. Text is shown
  * as log_escape() puts it.
  */
