@@ -872,6 +872,36 @@ TEST(user)
 	unlink(path);
 }
 
+/*
+ * A name that the ProxyCommand's shell would take for files, a directory
+ * or a comment. The host's gets there as %n, whatever HostName says.
+ */
+TEST(shell_names)
+{
+	char path[PATH_SIZE], command[2 * PATH_SIZE];
+	static const char *const names[] = {
+		"*", "us?r", "us[e]r", "~", "~root", "#x",
+	};
+	struct result r;
+
+	snprintf(path, sizeof(path), "%s/ran", dir);
+	snprintf(command, sizeof(command), "ProxyCommand echo %%n %%r >%s",
+		 path);
+
+	for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
+		MACSSH(&r, "-F", "none", "-o", "HostName testhost", "-o",
+		       command, "--probe", names[i]);
+		CHECK_EQ(r.status, 255);
+		has(r.err, "not a host name macSSH takes");
+		MACSSH(&r, "-F", "none", "-o", command, "-l", names[i],
+		       "--probe", "testhost");
+		CHECK_EQ(r.status, 255);
+		has(r.err, "not a user name macSSH takes");
+	}
+
+	CHECK(access(path, F_OK));
+}
+
 /* -q hides warnings, -v shows debug messages. */
 TEST(levels)
 {
@@ -994,6 +1024,7 @@ int main(int argc, char **argv)
 	RUN(utf8);
 	RUN(changed);
 	RUN(user);
+	RUN(shell_names);
 	RUN(levels);
 	RUN(no_input);
 	RUN(nohup_proxy);

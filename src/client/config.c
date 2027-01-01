@@ -18,6 +18,9 @@
 
 #define DECIMAL		10
 #define ASCII_DEL	0x7f
+/* What a shell takes for more than itself: anywhere, and as the first. */
+#define SHELL_ANYWHERE	"'`\"$\\;&<>|(){}*?[]"
+#define SHELL_FIRST	"-~#"
 /* How much an expansion's room grows when it runs out. */
 #define EXPAND_GROWTH	2
 /* Who besides us may write to the file. */
@@ -942,13 +945,12 @@ static int default_files(struct config_files *f, const char *const *paths,
 
 /*
  * A host or user name from the command line, which a shell may see in
- * ProxyCommand: none of its special characters, no blank, control or
- * leading '-' (OpenSSH's ssh_valid_hostname() and ssh_valid_ruser(),
- * CVE-2023-51385).
+ * ProxyCommand: no character that it takes for more than itself, and no
+ * blank or control (CVE-2023-51385).
  */
 static bool shell_safe(const char *s, const char *also)
 {
-	if (!s[0] || s[0] == '-' || strpbrk(s, "'`\"$\\;&<>|(){}") ||
+	if (!s[0] || strchr(SHELL_FIRST, s[0]) || strpbrk(s, SHELL_ANYWHERE) ||
 	    strpbrk(s, also))
 		return false;
 

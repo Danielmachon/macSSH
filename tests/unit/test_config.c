@@ -299,12 +299,14 @@ TEST(host_case)
 TEST(names)
 {
 	static const char *const good_hosts[] = {
-		"example.com", "fe80::1%eth0", "a_b", "[a]", "\xc3\xa6",
+		"example.com", "fe80::1%eth0", "a_b", "\xc3\xa6",
+		"a~", "a#b",
 	};
 	static const char *const bad_hosts[] = {
 		"a;touch /tmp/x;", "-oProxyCommand=x", "a b", "a$b", "a`b`",
 		"a\"b", "a'b", "a\\b", "a&b", "a|b", "a<b", "a>b", "a(b)",
-		"a{b}", "a\x01", "a\x7f", "a\tb", "",
+		"a{b}", "a\x01", "a\x7f", "a\tb", "", "a*", "a?", "[a", "a]",
+		"~", "~root", "#a",
 	};
 	struct config c;
 
@@ -357,6 +359,13 @@ TEST(names)
 	CHECK_EQ(config_finish(&c, "h", NULL, "/h", "u"), 0);
 	config_free(&c);
 
+	/* %n is the name given, whatever HostName says. */
+	config_init(&c);
+	parse(&c, "HostName real\nProxyCommand nc %n\n", "h", 0, NULL);
+	CHECK_EQ(config_finish(&c, "h*", NULL, "/h", "u"), -EINVAL);
+	CHECK(strstr(c.err, "not a host name"));
+	config_free(&c);
+
 	/* The command line's user is taken over User; a User is not checked. */
 	config_init(&c);
 	parse(&c, "User file\n", "h", 0, NULL);
@@ -367,6 +376,12 @@ TEST(names)
 	parse(&c, "User $(odd)\nProxyCommand x %r\n", "h", 0, NULL);
 	CHECK_EQ(config_finish(&c, "h", NULL, "/h", "u"), 0);
 	CHECK(!strcmp(c.proxy_command, "x $(odd)"));
+	config_free(&c);
+	config_init(&c);
+	parse(&c, "Host web\nHostName [ab]*\nUser u?\n", "web", 0, NULL);
+	CHECK_EQ(config_finish(&c, "web", NULL, "/h", "u"), 0);
+	CHECK(!strcmp(c.host_name, "[ab]*"));
+	CHECK(!strcmp(c.user, "u?"));
 	config_free(&c);
 }
 
