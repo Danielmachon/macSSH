@@ -47,6 +47,11 @@ static void set_deadline(struct conn *c)
 	c->deadline = secs > 0 ? now_ms() + (uint64_t)secs * MS_PER_SEC : 0;
 }
 
+bool conn_out_of_time(const struct conn *c)
+{
+	return !c->k.done && c->deadline && now_ms() >= c->deadline;
+}
+
 static int look_up(struct conn *c, const uint8_t *pub)
 {
 	/* The user's files, then the system's. */
@@ -276,6 +281,20 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 	return err;
 }
 
+/*
+ * What to return if the transport gave @err in use, 0 if it is none. An
+ * end and a timeout mean the same whoever finds them, and stay.
+ */
+static int lost(struct conn *c, int err)
+{
+	if (!err || err == -ECONNRESET || err == -ETIMEDOUT)
+		return err;
+
+	c->lost = err;
+
+	return -ENOLINK;
+}
+
 static int start_transport(struct conn *c)
 {
 	const struct config *cfg = c->cfg;
@@ -338,7 +357,7 @@ static int write_out(struct conn *c)
 		return 0;
 
 	if (n < 0)
-		return n;
+		return lost(c, n);
 
 	return packet_out_done(&c->p, n);
 }
@@ -360,7 +379,7 @@ static int read_in(struct conn *c)
 		return -ECONNRESET;
 
 	if (n < 0)
-		return n;
+		return n == -EAGAIN ? n : lost(c, n);
 
 	/* Heard from: the next keepalive is an interval away. */
 	if (c->cfg->alive_interval > 0)
@@ -460,9 +479,9 @@ static int take(struct conn *c, const uint8_t *pl, size_t len)
 
 int conn_keyed(struct conn *c)
 {
-	const uint8_t *pl, *data;
-	size_t len, out_len;
+	const uint8_t *pl;
 	int err = 0, wait;
+	size_t len;
 
 	for (;;) {
 		while (c->v.done &&
@@ -500,8 +519,7 @@ int conn_keyed(struct conn *c)
 			wait = c->deadline - now;
 		}
 
-		packet_out(&c->p, &data, &out_len);
-		err = transport_wait(c->t, out_len, NULL, 0, wait);
+		err = conn_wait(c, NULL, 0, wait);
 		if (err)
 			return err;
 	}
@@ -669,7 +687,7 @@ int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,
 
 	packet_out(&c->p, &data, &len);
 
-	return transport_wait(c->t, len, extra, nextra, timeout_ms);
+	return lost(c, transport_wait(c->t, len, extra, nextra, timeout_ms));
 }
 
 /* A local -EPERM, such as a firewall's, is no refusal. */
