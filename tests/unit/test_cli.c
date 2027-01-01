@@ -877,13 +877,15 @@ TEST(levels)
 {
 	struct result r;
 
-	put_file(known, "garbage\n@revoked testhost ssh-rsa AAAA\n");
+	put_file(known, "garbage\n@revoked testhost ssh-rsa AAAA\n"
+			"@revokd g ssh-rsa AAAA\n");
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "testhost");
 	CHECK(!strstr(r.err, "debug:"));
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-v", "testhost");
 	has(r.err, "debug: ");
 	has(r.err, "known_hosts:1: malformed");
 	has(r.err, "known_hosts:2: revokes only a ssh-rsa key");
+	has(r.err, "known_hosts:3: the marker is not known");
 	MACSSH(&r, "-F", "none", "-o", proxy, "--probe", "-vv", "testhost");
 	has(r.err, "known_hosts:1: malformed");
 

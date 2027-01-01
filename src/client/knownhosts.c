@@ -36,6 +36,8 @@
 #define KH_MODE_BITS	0777
 /* How the base64 of each KEX_HOST_KEY_ALG key begins: with that name. */
 #define KH_KEY_START	"AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MT"
+/* And that of any key: with the length of its type's name. */
+#define KH_ANY_KEY_START	"AAAA"
 
 static bool is_blank(char c)
 {
@@ -65,10 +67,43 @@ static size_t field(const char *s, size_t len, size_t *off, const char **f)
 	return *off - start;
 }
 
+static enum kh_marker marker(const char *f, size_t n)
+{
+	if (equals(f, n, "@revoked"))
+		return KH_REVOKED;
+
+	if (equals(f, n, "@cert-authority"))
+		return KH_CA;
+
+	return KH_UNKNOWN;
+}
+
+/*
+ * Where the fields from @off end that may name hosts, if the marker before
+ * them may go on in the next ones: with the one before the type of a key,
+ * or with the last one if no key is seen.
+ */
+static size_t names_end(const char *s, size_t len, size_t off)
+{
+	size_t next, type_len, key_len;
+	const char *name, *type, *key;
+
+	do {
+		field(s, len, &off, &name);
+		next = off;
+		type_len = field(s, len, &next, &type);
+		key_len = field(s, len, &next, &key);
+	} while (type_len && !equals(type, type_len, KEX_HOST_KEY_ALG) &&
+		 (key_len < strlen(KH_ANY_KEY_START) ||
+		  memcmp(key, KH_ANY_KEY_START, strlen(KH_ANY_KEY_START))));
+
+	return off;
+}
+
 int kh_parse_line(const char *s, size_t len, struct kh_line *l)
 {
-	size_t off = 0, n;
-	const char *f;
+	size_t off = 0, n, end;
+	const char *f, *first;
 
 	memset(l, 0, sizeof(*l));
 
@@ -80,14 +115,20 @@ int kh_parse_line(const char *s, size_t len, struct kh_line *l)
 		return 0;
 
 	if (f[0] == '@') {
-		if (equals(f, n, "@revoked"))
-			l->marker = KH_REVOKED;
-		else if (equals(f, n, "@cert-authority"))
-			l->marker = KH_CA;
-		else
-			return -EBADMSG;
-
+		first = f;
+		l->marker = marker(f, n);
+		end = names_end(s, len, off);
 		n = field(s, len, &off, &f);
+
+		/* A second marker, or, if the key follows, the hosts. */
+		if (n && f[0] == '@' && off != end)
+			l->marker = KH_UNKNOWN;
+
+		if (l->marker == KH_UNKNOWN) {
+			f = first;
+			n = s + end - f;
+			off = end;
+		}
 	}
 
 	l->hosts = f;
@@ -252,6 +293,22 @@ int kh_name(char out[KH_NAME_MAX + 1], const char *host, unsigned int port)
 	return 0;
 }
 
+/* With a marker that is not known, each field up to the key may name it. */
+static enum kh_match match_line(const struct kh_line *l, const char *name)
+{
+	enum kh_match m = KH_NO_MATCH;
+	size_t off = 0, n;
+	const char *f;
+
+	if (l->marker != KH_UNKNOWN)
+		return kh_match_hosts(l->hosts, l->hosts_len, name);
+
+	while (!m && (n = field(l->hosts, l->hosts_len, &off, &f)))
+		m = kh_match_hosts(f, n, name);
+
+	return m;
+}
+
 void kh_result_init(struct kh_result *r)
 {
 	memset(r, 0, sizeof(*r));
@@ -318,6 +375,12 @@ static void check_line(const struct kh_line *l, enum kh_match m,
 {
 	uint8_t key[CRYPTO_SIG_PUB_LEN];
 	bool ours = says_ours(l), same;
+
+	/* Whatever its key: no one knows what the line says of it. */
+	if (l->marker == KH_UNKNOWN) {
+		note(&r->unknown, at);
+		return;
+	}
 
 	if (!ours && !ends_early(l)) {
 		size_t n = l->type_len;
@@ -394,16 +457,19 @@ int kh_check_file(const char *file, const char *name, const char *plain,
 		enum kh_match m;
 
 		ret = kh_parse_line((const char *)b.data, len, &l);
-		if (ret < 0)
+		if (l.marker == KH_UNKNOWN)
+			log_debug("%s:%lu: the marker is not known", file,
+				  at.line);
+		else if (ret < 0)
 			log_debug("%s:%lu: malformed", file, at.line);
 
-		/* No hosts: a blank line, a comment or an unknown marker. */
+		/* No hosts: a blank line, a comment or a marker alone. */
 		if (!l.hosts_len || l.marker == KH_CA)
 			continue;
 
-		m = kh_match_hosts(l.hosts, l.hosts_len, name);
-		if (!m && plain && l.marker == KH_REVOKED)
-			m = kh_match_hosts(l.hosts, l.hosts_len, plain);
+		m = match_line(&l, name);
+		if (!m && plain && l.marker != KH_PLAIN)
+			m = match_line(&l, plain);
 
 		if (m)
 			check_line(&l, m, &at, pub, r);
@@ -575,7 +641,7 @@ struct scan_arg {
 /* The first pass takes the host's lines, the second looks for its old keys. */
 static void scan_line(const struct kh_line *l, struct scan_arg *a)
 {
-	enum kh_match m = kh_match_hosts(l->hosts, l->hosts_len, a->name);
+	enum kh_match m = match_line(l, a->name);
 	uint8_t pub[CRYPTO_SIG_PUB_LEN];
 	struct kh_scan *s = a->s;
 	bool ml;
@@ -590,9 +656,9 @@ static void scan_line(const struct kh_line *l, struct scan_arg *a)
 		return;
 	}
 
-	/* A key that these files have as revoked is not one to learn. */
+	/* A key that these files have as revoked, or may, is not learnt. */
 	if (!m) {
-		if (l->marker == KH_REVOKED && ml &&
+		if (l->marker != KH_PLAIN && l->marker != KH_CA && ml &&
 		    key_index(a->keys, a->n_keys, pub) >= 0)
 			s->complex = true;
 

@@ -39,6 +39,9 @@
 /* What is said of one that is revoked, before its place and after. */
 #define MAYBE		" may be the one that is revoked in "
 #define DAMAGED		": the key there cannot be read"
+/* Of a marker that is not known, the same. */
+#define MAY_BE		" may be revoked in "
+#define MARKER		": macSSH does not know the marker there"
 /* And after the place of any other. */
 #define UNREADABLE	", but the key there cannot be read"
 
@@ -497,6 +500,21 @@ TEST(damaged_lines)
 		  CONN_KEY_REFUSED, 2, MAYBE, DAMAGED },
 		{ port, "[testhost]:2222 KEY\n@revoked [testhost]:2223 "
 			BAD_KEY "\n", CONN_KEY_KNOWN, 0, NULL, NULL },
+		/* So it is with a marker that may be a misspelt one. */
+		{ accept_new, "@revokd testhost KEY\n", CONN_KEY_REFUSED, 1,
+		  MAY_BE, MARKER },
+		{ yes, "testhost KEY\n@revokd testhost OTHER\n",
+		  CONN_KEY_REFUSED, 2, MAY_BE, MARKER },
+		{ NULL, "testhost OTHER\n@revokd * KEY\n", CONN_KEY_REFUSED,
+		  2, MAY_BE, MARKER },
+		{ NULL, "@revokd testhost KEY\n@revoked testhost KEY\n",
+		  CONN_KEY_REFUSED, 2, " is revoked in ", "\n" },
+		{ port, "[testhost]:2222 KEY\n@revokd testhost KEY\n",
+		  CONN_KEY_REFUSED, 2, MAY_BE, MARKER },
+		{ NULL, "testhost KEY\n@revokd other.host KEY\n",
+		  CONN_KEY_KNOWN, 0, NULL, NULL },
+		{ NULL, "testhost KEY\n@cert-authority testhost KEY\n",
+		  CONN_KEY_KNOWN, 0, NULL, NULL },
 	};
 	struct run r;
 
@@ -567,6 +585,13 @@ TEST(damaged_and_more)
 	put_known("@revoked testhost " BAD_KEY "\n", 0600);
 	run(&r, KEXED, NULL, true);
 	CHECK_EQ(r.err, -EPERM);
+	done(&r);
+	put_known("@revokd testhost " BAD_KEY "\n", 0600);
+	run(&r, KEXED, NULL, true);
+	CHECK_EQ(r.err, -EPERM);
+	check_said(":1" MARKER);
+	check_said("testhost: the host key SHA256:");
+	check_said("correct that line, or remove it if its key need not be");
 	done(&r);
 }
 

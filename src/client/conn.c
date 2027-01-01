@@ -145,6 +145,20 @@ static int say_maybe_revoked(struct conn *c, const char *fp)
 	return refuse(c);
 }
 
+/* A marker that is not known may be meant as @revoked. */
+static int say_unknown_marker(struct conn *c, const char *fp)
+{
+	const struct kh_place *at = &c->kh.unknown;
+
+	log_err("%s: the host key %s may be revoked in %s:%lu: macSSH does "
+		"not know the marker there", c->name, fp, at->file, at->line);
+	log_err("markers are @revoked and @cert-authority, one for a line; "
+		"correct that line, or remove it if its key need not be "
+		"refused, and connect again");
+
+	return refuse(c);
+}
+
 /*
  * Whether the host is known, but by lines that do not say if this is its
  * key: one with another type of key, or one that cannot be read.
@@ -317,6 +331,9 @@ static int check_host_key(void *arg, const uint8_t *pub, size_t len)
 	/* Whatever else is known of the key. */
 	if (c->kh.status != KH_REVOKED_KEY && c->kh.damaged_revoked.file)
 		return say_maybe_revoked(c, fp);
+
+	if (c->kh.status != KH_REVOKED_KEY && c->kh.unknown.file)
+		return say_unknown_marker(c, fp);
 
 	switch (c->kh.status) {
 	case KH_KNOWN:

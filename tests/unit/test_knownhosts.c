@@ -81,7 +81,18 @@ TEST(parse_line)
 		{ "\th \t t  k\r", 1, KH_PLAIN, "h", "t", "k" },
 		{ "@revoked * t k", 1, KH_REVOKED, "*", "t", "k" },
 		{ "@cert-authority *.a t k", 1, KH_CA, "*.a", "t", "k" },
+		{ "@revoked @x,h t AAAA", 1, KH_REVOKED, "@x,h", "t", "AAAA" },
+		/* All up to the key, as the marker may go on. */
+		{ "@revoke * t AAAA c AAAA", 1, KH_UNKNOWN, "@revoke *", "t",
+		  "AAAA" },
+		{ " @  a b " T "k", 1, KH_UNKNOWN, "@  a b",
+		  KEX_HOST_KEY_ALG, "k" },
+		{ "@revoked @revoked * t AAAA", 1, KH_UNKNOWN,
+		  "@revoked @revoked *", "t", "AAAA" },
+		{ "@x @cert-authority * t AAAA", 1, KH_UNKNOWN,
+		  "@x @cert-authority *", "t", "AAAA" },
 		NONE("@revoke * t k", -EBADMSG),
+		NONE("@revoke", -EBADMSG),
 		NONE("@revoked", -EBADMSG),
 		NONE("@revoked * t", -EBADMSG),
 		NONE("h", -EBADMSG),
@@ -775,13 +786,13 @@ TEST(damaged_lines)
 	}
 }
 
-/* Lines that have no key of ours, damaged or not, and markers. */
+/* Lines that have no key of ours, damaged or not, and a CA's. */
 TEST(not_damaged)
 {
 	static const char *const lines[] = {
 		"@revoked h ssh-ed25519 AAAA\n", "@revoked h ssh-ed25519\n",
 		"@revoked h ssh-mldsa44-ed25519x\n", "@revoked h ssh- AAAA\n",
-		"@revokd h " T "AAAA\n", "@cert-authority h " T "AAAA\n",
+		"@cert-authority h " T "AAAA\n",
 		"@revoked\n", "#h " T "AAAA\n",
 	};
 	static const char *const types[] = {
@@ -802,6 +813,75 @@ TEST(not_damaged)
 		CHECK_EQ(r.status, KH_NEW);
 		CHECK(r.other && !r.damaged.file);
 	}
+}
+
+/* A marker that is not known may be @revoked, whatever follows the name. */
+TEST(unknown_marker)
+{
+	char hashed[KH_ENTRY_MAX], text[sizeof("@revokd ") + KH_ENTRY_MAX];
+	static const char *const counts[] = {
+		"@revokd h " T KA "\n", "@Revoked h " T KA "\n",
+		"@ h " T KA "\n", "@revoked @revoked h " T KA "\n",
+		"@cert-authority @x h " T KA "\n", "@revokd g,H* " T KA "\n",
+		"@revokd h " T KB "\n", "@revokd h " T "AAAA\n",
+		"@revokd h ssh-ed25519 AAAA\n", "@revokd h\n", "@revokd h",
+		"@revokedx h " T KA "\n", "@cert-authorityx h " T KA "\n",
+		/* In pieces, or two, and with a name that begins with @. */
+		"@revo ked h " T KA "\n", "@revo ked h\n",
+		"@ revoked h " T KA "\n",
+		"@ re vok ed g,h ssh-ed25519 AAAA\n",
+		"@revokd @x,h " T KA "\n", "@x,h " T KA "\n",
+		"@revoked @revokd h " T KA "\n",
+		"@revoked @cert-authority h " T KA "\n",
+	};
+	static const char *const not[] = {
+		"@revokd g " T KA "\n", "@revokd !h,* " T KA "\n",
+		"@revokd [h]:2 " T KA "\n", "@revokd\n", "@revoked @x\n",
+		"#@revokd h " T KA "\n", "@cert-authority h " T KA "\n",
+		"@revokd |1|h|h " T KA "\n",
+		/* In the comment, and with no blank after the marker. */
+		"@revokd g " T KA " h\n", "@revokd g " T "AAA h\n",
+		"@revokd g ssh-ed25519 AAAA h\n", "@revokedh " T KA "\n",
+	};
+	struct kh_result r;
+	const char *f;
+
+	for (size_t i = 0; i < ARRAY_SIZE(counts); i++) {
+		r = check(put_keys("marker", counts[i]), "h", key_a);
+		CHECK_EQ(r.status, KH_NEW);
+		CHECK_EQ(r.unknown.line, 1);
+		CHECK(!r.damaged.file && !r.damaged_revoked.file && !r.other);
+	}
+
+	for (size_t i = 0; i < ARRAY_SIZE(not); i++) {
+		r = check(put_keys("marker", not[i]), "h", key_a);
+		CHECK_EQ(r.status, KH_NEW);
+		CHECK(!r.unknown.file);
+	}
+
+	/* A hashed name, and a good line beside it. */
+	for (int i = 0; i < 2; i++) {
+		CHECK_EQ(kh_entry(hashed, i ? "g" : "h", key_a, true), 0);
+		snprintf(text, sizeof(text), "@revokd %s\n", hashed);
+		r = check(put_file("marker", text, strlen(text)), "h", key_a);
+		CHECK_EQ(r.unknown.line, i ? 0 : 1);
+	}
+
+	/* A name that begins with @ is no marker after one. */
+	r = check(put_keys("marker", "@revoked @x,h " T KA "\n"), "h", key_a);
+	CHECK_EQ(r.status, KH_REVOKED_KEY);
+	CHECK(!r.unknown.file);
+
+	f = put_keys("marker", "h " T KA "\n@revokd h " T KB "\n@x h\n");
+	r = check(f, "h", key_a);
+	CHECK_EQ(r.status, KH_KNOWN);
+	CHECK_EQ(r.unknown.line, 2);
+
+	/* On every port, if the line has none, as @revoked. */
+	r = check_port("@revokd [h]:3\n@revokd h\n");
+	CHECK_EQ(r.unknown.line, 2);
+	r = check_port("@revokd [h]:2\n");
+	CHECK_EQ(r.unknown.line, 1);
 }
 
 /* Wherever a letter is lost after the name, the line does not go unseen. */
@@ -1039,8 +1119,11 @@ TEST(scan)
 		"example.com,example.org " T KA "\n",
 		"@revoked example.com " T KB "\n",
 		"@cert-authority example.com " T KB "\n",
-		/* An offered key that is revoked for another name. */
+		"@revokd example.com " T KB "\n",
+		/* An offered key revoked for another name, or maybe. */
 		"@revoked example.org " T KA "\n",
+		"@revokd example.org " T KA "\n",
+		"@ revoked example.org " T KA "\n",
 		/* A key to be removed, which another name has too. */
 		"example.com " T KA "\nexample.org " T KA "\n",
 	};
@@ -1069,7 +1152,8 @@ TEST(scan)
 
 	/* An offered key that another name has, too, is as good as any. */
 	f = put_keys("scan", "example.com " T KA "\nexample.org " T KA "\n"
-			     "example.org " T KB "\n");
+			     "example.org " T KB "\n"
+			     "@cert-authority example.org " T KB "\n");
 	sc = scan(f, ab, 2);
 	CHECK(sc.listed[0] && !sc.listed[1] && !sc.n_old && !sc.complex);
 
@@ -1300,6 +1384,7 @@ int main(void)
 	RUN(read_cut_short);
 	RUN(damaged_lines);
 	RUN(not_damaged);
+	RUN(unknown_marker);
 	RUN(lost_letters);
 	RUN(skipped_lines);
 	RUN(read_errors);

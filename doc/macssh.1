@@ -207,7 +207,12 @@ any key, so macssh refuses the host until the line is corrected or
 removed.
 A host known only with other key types, or only by a line whose key
 cannot be read, is never accepted without asking.
-A line whose marker or host name is damaged is passed over.
+A line for the host with a marker other than @revoked and
+@cert-authority, such as a misspelt one, may be meant to revoke any key.
+So macssh refuses the host until the line is corrected or removed,
+whatever other lines say, and on every port if the line has none.
+A line whose host name is damaged, or has run into the marker, is passed
+over.
 .B no
 is refused: macssh always checks host keys.
 .TP
