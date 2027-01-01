@@ -43,12 +43,13 @@ skipped()
 annotate()
 {
 	msg=$(sed 's/%/%25/g; s/\r/%0D/g' | awk '{ printf "%s%%0A", $0 }')
-	echo "::error title=$1::$msg"
+	printf '::error title=%s::%s\n' "$1" "$msg"
 }
 
 # A line without a text would allow every skip of its step.
-if grep -vE '^(#.*)?$' "$SKIPS" | grep -vE '^[^|]+\|.*[^[:space:]]'; then
-	echo "run.sh: skips.txt: a line above is not STEP|TEXT" >&2
+bad=$(grep -vE '^(#.*)?$' "$SKIPS" | grep -vE '^[^|]+\|.*[^[:space:]]')
+if [ -n "$bad" ]; then
+	printf '%s\n' "$bad" | annotate "skips.txt: a line is not STEP|TEXT"
 	exit 1
 fi
 
@@ -64,7 +65,7 @@ if [ "$status" -ne 0 ]; then
 else
 	skips=$(skipped "$log" "$title")
 	if [ -n "$skips" ]; then
-		echo "$skips" | annotate "$title: tests that did not run"
+		printf '%s\n' "$skips" | annotate "$title: tests that did not run"
 		status=1
 	fi
 fi
