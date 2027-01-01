@@ -8,12 +8,20 @@
 # A test that cannot run on a machine says so in a line with "not tested"
 # and passes. Here that is an error, unless skips.txt allows it.
 #
+# The command is ended after RUN_LIMIT, if that is set, such as 25m.
+#
 # usage: run.sh TITLE COMMAND [ARG...]
 
 set -u
 
 # The lines of output an annotation keeps.
 TAIL_LINES=80
+
+# The seconds a command has to end by itself after its time is up.
+KILL_AFTER=10
+
+# What timeout exits with then.
+TIMED_OUT=124
 
 SKIPS=$(dirname "$0")/skips.txt
 
@@ -57,8 +65,12 @@ title=$1
 shift
 log=$(mktemp)
 chmod 644 "$log"
-runuser -u ci -- env HOME=/home/ci USER=ci LOGNAME=ci "$@" >"$log" 2>&1
+runuser -u ci -- env HOME=/home/ci USER=ci LOGNAME=ci \
+	timeout -k "$KILL_AFTER" "${RUN_LIMIT:-0}" "$@" >"$log" 2>&1
 status=$?
+if [ -n "${RUN_LIMIT:-}" ] && [ "$status" -eq "$TIMED_OUT" ]; then
+	echo "run.sh: ended after $RUN_LIMIT" >>"$log"
+fi
 cat "$log"
 if [ "$status" -ne 0 ]; then
 	tail -n "$TAIL_LINES" "$log" | annotate "$title"
