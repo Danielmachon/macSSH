@@ -78,8 +78,8 @@ static enum {
 	IN_OURS, IN_BAD_FILE, IN_WRITE_ONLY, IN_NOHUP, IN_BACKGROUND, INS
 } in_kind;
 static int bad_file;
-/* A server that runs COMMAND, for these runs. */
-static char proxy_command[8192];
+/* A server that runs COMMAND, for these runs, and one hung up on first. */
+static char proxy_command[8192], proxy_hup[8192];
 
 struct result {
 	int status;	/* the exit status, or -1 */
@@ -212,6 +212,9 @@ static void run(struct result *res, const char *const *args)
 
 	if (!pid) {
 		setsid();
+
+		/* Ignored, if the tests themselves run under nohup. */
+		signal(SIGHUP, SIG_DFL);
 		dup2(full_stdout ? open("/dev/full", O_WRONLY) : fileno(out),
 		     STDOUT_FILENO);
 		dup2(fileno(err), STDERR_FILENO);
@@ -538,6 +541,43 @@ TEST(outcomes)
 	has(r.err, "testhost: no answer within 1 s (ConnectTimeout)");
 }
 
+/* Write a key to log in with and the host's own: the option for the first. */
+static const char *set_up_login(void)
+{
+	static char identity[2 * PATH_SIZE];
+	char key[PATH_SIZE];
+
+	snprintf(key, sizeof(key), "%s/key", dir);
+	snprintf(identity, sizeof(identity), "IdentityFile %s", key);
+	put_file(key, test_user_key);
+	put_file(known, line_for("testhost"));
+
+	return identity;
+}
+
+/*
+ * Under nohup the ProxyCommand ignores SIGHUP as macssh does, or the
+ * session would end with the terminal all the same.
+ */
+TEST(nohup_proxy)
+{
+	const char *identity = set_up_login();
+	struct result r;
+
+	in_kind = IN_NOHUP;
+	MACSSH(&r, "-F", "none", "-o", proxy_hup, "-o", identity, "testhost",
+	       "cmd");
+	CHECK_EQ(r.status, COMMAND_STATUS);
+	CHECK(!strcmp(r.out, "out"));
+
+	/* Without nohup, it ends that. */
+	in_kind = IN_WRITE_ONLY;
+	MACSSH(&r, "-F", "none", "-o", proxy_hup, "-o", identity, "testhost",
+	       "cmd");
+	CHECK_EQ(r.status, 255);
+	in_kind = IN_OURS;
+}
+
 /*
  * A ProxyCommand that runs macssh with the same configuration, and so
  * itself: it ends. Should it not, the script does so a little later.
@@ -579,13 +619,8 @@ TEST(proxy_loop)
  */
 TEST(no_input)
 {
-	char key[PATH_SIZE], identity[2 * PATH_SIZE];
+	const char *identity = set_up_login();
 	struct result r;
-
-	snprintf(key, sizeof(key), "%s/key", dir);
-	snprintf(identity, sizeof(identity), "IdentityFile %s", key);
-	put_file(key, test_user_key);
-	put_file(known, line_for("testhost"));
 
 	for (in_kind = IN_WRITE_ONLY; in_kind < INS; in_kind++) {
 		MACSSH(&r, "-F", "none", "-o", proxy_command, "-o", identity,
@@ -802,6 +837,9 @@ int main(int argc, char **argv)
 
 	make_proxy(proxy, sizeof(proxy), "kexed", KEXED);
 	make_proxy(proxy_command, sizeof(proxy_command), "command", COMMAND);
+	snprintf(proxy_hup, sizeof(proxy_hup),
+		 "ProxyCommand sh -c 'kill -HUP $$; exec %s %s/command' "
+		 "2>/dev/null", peer_path, dir);
 	make_proxy(proxy_no_strict, sizeof(proxy_no_strict), "no-strict",
 		   NO_STRICT);
 	make_proxy(proxy_closes, sizeof(proxy_closes), "closes", "close\n");
@@ -830,6 +868,7 @@ int main(int argc, char **argv)
 	RUN(user);
 	RUN(levels);
 	RUN(no_input);
+	RUN(nohup_proxy);
 	RUN(home);
 	crypto_exit();
 

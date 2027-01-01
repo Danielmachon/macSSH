@@ -34,10 +34,13 @@ extern char **environ;
 /* What an environment may need beside ours: the depth, and its end. */
 #define ENV_MORE		2
 
-/* Signals the program must get with their default action. */
-static const int default_signals[] = {
-	SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD,
-};
+/*
+ * Signals the program must get with their default action: we ignore
+ * SIGPIPE, which a pipe in it relies on, and with SIGCHLD ignored it could
+ * not wait for programs of its own. Any other it ignores as we do if our
+ * caller did, as under nohup: it has to last as long as we.
+ */
+static const int default_signals[] = { SIGPIPE, SIGCHLD };
 
 struct command_transport {
 	struct transport t;
