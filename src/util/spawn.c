@@ -9,7 +9,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "util/mem.h"
 #include "util/spawn.h"
 
 extern char **environ;
@@ -20,10 +19,17 @@ extern char **environ;
 /* What an environment may need beside ours: the depth, and its end. */
 #define ENV_MORE		2
 
-/* Signals the program must get with their default action. */
-static const int default_signals[] = {
-	SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD,
-};
+/*
+ * Whoever started us may have left SIGCHLD ignored: the kernel would reap
+ * the program by itself then, and how it ended be lost.
+ */
+static void stop_ignoring_children(void)
+{
+	struct sigaction sa;
+
+	if (!sigaction(SIGCHLD, NULL, &sa) && sa.sa_handler == SIG_IGN)
+		signal(SIGCHLD, SIG_DFL);
+}
 
 /* Run @shell -c @command in @env, as spawn_shell() says. */
 static int spawn_in(char *const *env, const char *shell, const char *command,
@@ -37,11 +43,12 @@ static int spawn_in(char *const *env, const char *shell, const char *command,
 	};
 	int err;
 
+	stop_ignoring_children();
 	sigemptyset(&none);
-	sigemptyset(&defaults);
 
-	for (size_t i = 0; i < ARRAY_SIZE(default_signals); i++)
-		sigaddset(&defaults, default_signals[i]);
+	/* The only one that we ignore; those we catch are reset anyway. */
+	sigemptyset(&defaults);
+	sigaddset(&defaults, SIGPIPE);
 
 	err = posix_spawn_file_actions_init(&fa);
 	if (err)

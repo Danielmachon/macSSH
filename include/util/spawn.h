@@ -15,10 +15,14 @@
 
 /*
  * Run @shell -c @command with @fd as its stdin and stdout and our
- * stderr, no signal blocked, and those we may ignore or catch back at
- * their defaults: its process in *@pid. It counts as @levels in its
- * SPAWN_DEPTH_ENV: -EMLINK if that were too many, or ours is no number,
- * as a configuration may lead back to itself, ever deeper.
+ * stderr, no signal blocked, and SIGPIPE, which we ignore, back at its
+ * default; what was ignored when we started stays so. Its process is in
+ * *@pid. SIGCHLD is not ignored by us from then on, so that waitpid()
+ * can tell how the program ended.
+ *
+ * It counts as @levels in its SPAWN_DEPTH_ENV: -EMLINK if that were too
+ * many, or ours is no number, as a configuration may lead back to itself,
+ * ever deeper.
  */
 int spawn_shell(const char *shell, const char *command, int fd, int levels,
 		pid_t *pid);
