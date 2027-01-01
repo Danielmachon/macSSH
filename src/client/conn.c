@@ -377,10 +377,7 @@ static int read_in(struct conn *c)
 	if (n < 0)
 		return n;
 
-	/* Heard from: the next keepalive is an interval away. */
-	if (c->cfg->alive_interval > 0)
-		c->alive_at = now_ms() +
-			      (uint64_t)c->cfg->alive_interval * MS_PER_SEC;
+	c->read_at = now_ms();
 
 	if (!c->v.done) {
 		err = version_feed(&c->v, data, n, &used);
@@ -521,6 +518,22 @@ int conn_keyed(struct conn *c)
 	}
 }
 
+/*
+ * A whole packet that passed its check is a sign of life, as of when it
+ * came: the next keepalive is an interval away. Bytes alone are not.
+ * They may be anyone's, who has changed a length on the way and keeps us
+ * waiting for the rest.
+ */
+static void heard(struct conn *c)
+{
+	uint64_t interval = (uint64_t)c->cfg->alive_interval * MS_PER_SEC;
+
+	c->alive_missed = 0;
+
+	if (interval)
+		c->alive_at = c->read_at + interval;
+}
+
 int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 {
 	int err;
@@ -538,7 +551,7 @@ int conn_take(struct conn *c, const uint8_t **pl, size_t *len)
 		if (err)
 			return err;
 
-		c->alive_missed = 0;
+		heard(c);
 
 		if ((*pl)[0] == SSH_MSG_DISCONNECT) {
 			note_disconnect(c, *pl, *len);
@@ -654,6 +667,14 @@ int conn_alive(struct conn *c, int *timeout_ms)
 		c->alive_at = now + interval;
 
 	if (now >= c->alive_at) {
+		/* We may have been held up since we last read. */
+		err = read_in(c);
+		if (!err)
+			*timeout_ms = 0;
+
+		if (err != -EAGAIN)
+			return err;
+
 		if (++c->alive_missed > c->cfg->alive_count_max) {
 			c->alive_lost = true;
 			return -ETIMEDOUT;
