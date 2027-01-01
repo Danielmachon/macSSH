@@ -322,7 +322,10 @@ int conn_open(struct conn *c, const struct config *cfg,
 	return err;
 }
 
-/* Hand what waits to be sent to the transport. */
+/*
+ * Hand what waits to be sent to the transport, or drop it once the
+ * server takes no more.
+ */
 static int write_out(struct conn *c)
 {
 	const uint8_t *data;
@@ -333,9 +336,14 @@ static int write_out(struct conn *c)
 	if (!len)
 		return 0;
 
-	n = transport_write(c->t, data, len);
+	n = c->read_until ? (ssize_t)len : transport_write(c->t, data, len);
 	if (n == -EAGAIN)
 		return 0;
+
+	if (n == -EPIPE || n == -ECONNRESET) {
+		c->read_until = now_ms() + CONN_CLOSE_MS;
+		n = len;
+	}
 
 	if (n < 0)
 		return n;
@@ -460,9 +468,9 @@ static int take(struct conn *c, const uint8_t *pl, size_t len)
 
 int conn_keyed(struct conn *c)
 {
-	const uint8_t *pl, *data;
-	size_t len, out_len;
+	const uint8_t *pl;
 	int err = 0, wait;
+	size_t len;
 
 	for (;;) {
 		while (c->v.done &&
@@ -500,8 +508,7 @@ int conn_keyed(struct conn *c)
 			wait = c->deadline - now;
 		}
 
-		packet_out(&c->p, &data, &out_len);
-		err = transport_wait(c->t, out_len, NULL, 0, wait);
+		err = conn_wait(c, NULL, 0, wait);
 		if (err)
 			return err;
 	}
@@ -657,6 +664,33 @@ int conn_alive(struct conn *c, int *timeout_ms)
 	return 0;
 }
 
+/*
+ * Once the server takes no more, it is waited for until read_until, in
+ * @timeout_ms, -1 for ever, if that is less. Then whatever has come
+ * since we last read still counts, as we may have been held up.
+ */
+static int wait_last(struct conn *c, int *timeout_ms)
+{
+	uint64_t now = now_ms();
+	int left = 0, err;
+
+	if (!c->read_until)
+		return 0;
+
+	if (now < c->read_until) {
+		left = c->read_until - now;
+	} else {
+		err = read_in(c);
+		if (err)
+			return err == -EAGAIN ? -ECONNRESET : err;
+	}
+
+	if (*timeout_ms < 0 || left < *timeout_ms)
+		*timeout_ms = left;
+
+	return 0;
+}
+
 int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,
 	      int timeout_ms)
 {
@@ -664,6 +698,10 @@ int conn_wait(struct conn *c, struct pollfd *extra, size_t nextra,
 	const uint8_t *data;
 	size_t len;
 
+	if (err)
+		return err;
+
+	err = wait_last(c, &timeout_ms);
 	if (err)
 		return err;
 
@@ -718,6 +756,10 @@ static void say_goodbye(struct conn *c, uint32_t code)
 
 		/* Whatever keeps coming, at most CONN_CLOSE_MS. */
 		if (now >= end || write_out(c))
+			return;
+
+		/* One who takes no more does not hear it. */
+		if (c->read_until)
 			return;
 
 		packet_out(&c->p, &data, &len);

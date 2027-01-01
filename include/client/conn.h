@@ -70,6 +70,11 @@ struct conn {
 	uint32_t disconnect_code;
 	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
 	uint64_t deadline;		/* in ms, 0 for none */
+	/*
+	 * Once the server takes no more: what it sent, which may say why,
+	 * is read until its end or this time, in ms. 0 before.
+	 */
+	uint64_t read_until;
 	/* ServerAliveInterval: when the next keepalive is due, in ms. */
 	uint64_t alive_at;
 	int alive_missed;

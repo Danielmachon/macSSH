@@ -66,7 +66,11 @@ const char *transport_desc(const struct transport *t);
 /* Up to @len bytes; 0 at end of stream, -EAGAIN if none are ready. */
 ssize_t transport_read(struct transport *t, void *buf, size_t len);
 
-/* Up to @len bytes; -EAGAIN if none can be taken now. */
+/*
+ * Up to @len bytes; -EAGAIN if none can be taken now. -EPIPE or
+ * -ECONNRESET once the peer takes no more: what it sent before that can
+ * still be read. Any other error ends the transport.
+ */
 ssize_t transport_write(struct transport *t, const void *buf, size_t len);
 
 /*

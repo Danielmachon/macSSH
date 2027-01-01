@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
 #include <pty.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -20,9 +23,9 @@
 #include "util/log.h"
 #include "util/mem.h"
 
-/* The peer's fixed host key: 32 bytes of ML-DSA seed, 32 of Ed25519. */
 /* How long a test waits for the peer at most. */
 #define WAIT_MS		5000
+/* The peer's fixed host key: 32 bytes of ML-DSA seed, 32 of Ed25519. */
 #define SEED_HEX	"000102030405060708090a0b0c0d0e0f" \
 			"101112131415161718191a1b1c1d1e1f" \
 			"202122232425262728292a2b2c2d2e2f" \
@@ -452,6 +455,245 @@ TEST(disconnect)
 	CHECK_EQ(r.c.disconnect_code, SSH_DISCONNECT_PROTOCOL_ERROR);
 	CHECK_EQ(strlen(r.c.disconnect_text), 255);
 	done(&r);
+}
+
+/* The one letter of the server's next global request, or an error. */
+static int next_letter(struct run *r)
+{
+	const uint8_t *pl;
+	size_t len;
+	int err;
+
+	while ((err = conn_take(&r->c, &pl, &len)) == -EAGAIN)
+		CHECK_EQ(conn_wait(&r->c, NULL, 0, WAIT_MS), 0);
+
+	return err ? err : pl[1 + BUF_U32_LEN];
+}
+
+static long ms_since(const struct timespec *a)
+{
+	struct timespec b;
+
+	clock_gettime(CLOCK_MONOTONIC, &b);
+
+	return (b.tv_sec - a->tv_sec) * 1000 +
+	       (b.tv_nsec - a->tv_nsec) / 1000000;
+}
+
+/* Longer than the server has to say why it ended. */
+static void hold_up(int sig)
+{
+	const struct timespec t = { .tv_sec = 1, .tv_nsec = 300000000 };
+	int err = errno;
+
+	nanosleep(&t, NULL);
+	errno = err;
+}
+
+/*
+ * A server that takes no more, so that our writes fail: what it sends
+ * after that still says why it ended, and it has a second to do so.
+ */
+TEST(takes_no_more)
+{
+	static const uint8_t req[] = { SSH_MSG_GLOBAL_REQUEST, 0, 0, 0, 0, 0 };
+	/* Much later than the second. */
+	static const char *const opts[] = { "ConnectTimeout 30", NULL };
+	const struct itimerval soon = { .it_value.tv_usec = 150000 };
+	struct sigaction act = { .sa_handler = hold_up }, old;
+	struct timespec since;
+	struct run r;
+
+	/* Our KEXINIT fails, between its line and its DISCONNECT. */
+	run(&r, "deaf\nversion\nsleep 100\n"
+		"packet 01 0000000c 00000004 66756c6c 00000000\n",
+	    NULL, false);
+	CHECK_EQ(r.err, -ECONNRESET);
+	CHECK(r.c.disconnected);
+	CHECK_EQ(r.c.disconnect_code, SSH_DISCONNECT_TOO_MANY_CONNECTIONS);
+	CHECK(!strcmp(r.c.disconnect_text, "full"));
+	done(&r);
+
+	/* It ends without a word. */
+	run(&r, "deaf\nversion\nsleep 100\n", NULL, false);
+	CHECK_EQ(r.err, -ECONNRESET);
+	CHECK(r.c.v.done);
+	CHECK(!r.c.disconnected);
+	done(&r);
+
+	/* It says so in time, but we are held up and read it later. */
+	CHECK_EQ(sigaction(SIGALRM, &act, &old), 0);
+	CHECK_EQ(setitimer(ITIMER_REAL, &soon, NULL), 0);
+	run(&r, "deaf\nversion\nsleep 300\n"
+		"packet 01 0000000c 00000004 66756c6c 00000000\n",
+	    NULL, false);
+	CHECK_EQ(r.err, -ECONNRESET);
+	CHECK(r.c.disconnected);
+	done(&r);
+	CHECK_EQ(sigaction(SIGALRM, &old, NULL), 0);
+
+	/* It does not end. */
+	clock_gettime(CLOCK_MONOTONIC, &since);
+	run(&r, "deaf\nversion\nsleep 15000\n", opts, false);
+	CHECK_EQ(r.err, -ECONNRESET);
+	CHECK(ms_since(&since) < WAIT_MS);
+	done(&r);
+
+	/* Once keyed: its messages are taken, in their order, to the end. */
+	put_known(line_for("testhost", pub), 0600);
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"deaf\npacket 50 00000001 78 00\nsleep 100\n"
+		"packet 50 00000001 79 00\n"
+		"packet 01 0000000b 00000003 627965 00000000\n", NULL, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(next_letter(&r), 'x');
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
+				     CONN_REPLY_PROVE), 0);
+	CHECK_EQ(conn_flush(&r.c), 0);
+	CHECK_EQ(next_letter(&r), 'y');
+	CHECK_EQ(next_letter(&r), -ECONNRESET);
+	CHECK(r.c.disconnected && r.c.disconnect_keyed);
+	CHECK(!strcmp(r.c.disconnect_text, "bye"));
+	done(&r);
+
+	/* We have read all there was, and are held up before we wait. */
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"deaf\npacket 50 00000001 78 00\nsleep 300\n"
+		"packet 01 0000000b 00000003 627965 00000000\n", NULL, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(next_letter(&r), 'x');
+	CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
+				     CONN_REPLY_NONE), 0);
+	CHECK_EQ(conn_flush(&r.c), 0);
+	hold_up(0);
+	CHECK_EQ(conn_wait(&r.c, NULL, 0, -1), 0);
+	CHECK_EQ(next_letter(&r), -ECONNRESET);
+	CHECK(r.c.disconnected);
+	done(&r);
+
+	/* Nor does it end here, and what we go on sending changes nothing. */
+	run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+		"deaf\npacket 50 00000001 78 00\nsleep 15000\n", NULL, false);
+	CHECK_EQ(r.err, 0);
+	CHECK_EQ(next_letter(&r), 'x');
+	clock_gettime(CLOCK_MONOTONIC, &since);
+
+	while (!r.err && ms_since(&since) < WAIT_MS) {
+		CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
+					     CONN_REPLY_NONE), 0);
+		r.err = conn_wait(&r.c, NULL, 0, 200);
+	}
+
+	CHECK_EQ(r.err, -ECONNRESET);
+	CHECK(ms_since(&since) < WAIT_MS);
+	done(&r);
+}
+
+/*
+ * How long it takes to close the connection to a server that takes no
+ * more, which a write shows first, if @write. The shortest of three, as
+ * the machine may be slow now and then.
+ */
+static long closed_in(bool write)
+{
+	static const uint8_t req[] = { SSH_MSG_GLOBAL_REQUEST, 0, 0, 0, 0, 0 };
+	long best = WAIT_MS;
+
+	put_known(line_for("testhost", pub), 0600);
+
+	for (int i = 0; i < 3; i++) {
+		struct timespec since;
+		struct run r;
+		long ms;
+
+		run(&r, "version\nexpect-version\nhostkey " SEED_HEX "\nkex\n"
+			"deaf\npacket 50 00000001 78 00\nsleep 15000\n", NULL,
+		    false);
+		CHECK_EQ(r.err, 0);
+		CHECK_EQ(next_letter(&r), 'x');
+
+		if (write)
+			CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
+						     CONN_REPLY_NONE), 0);
+
+		CHECK_EQ(conn_flush(&r.c), 0);
+		clock_gettime(CLOCK_MONOTONIC, &since);
+		done(&r);
+		ms = ms_since(&since);
+
+		if (ms < best)
+			best = ms;
+	}
+
+	return best;
+}
+
+/*
+ * It hears no goodbye, so its end is not waited for: that would take a
+ * second, and the half that the command gets to end comes on top.
+ */
+TEST(no_goodbye)
+{
+	CHECK(closed_in(true) < 1000);
+	CHECK(closed_in(false) < 1000);
+}
+
+/* A server's line, and "full" as above in a packet before any keys. */
+static const char said_why[] =
+	"SSH-2.0-x\r\n"
+	"\0\0\0\x1c\x0a"
+	"\x01\0\0\0\x0c\0\0\0\x04" "full\0\0\0\0"
+	"\0\0\0\0\0\0\0\0\0";
+
+/* A server over TCP that says why, and resets the connection at once. */
+TEST(says_why_and_resets)
+{
+	const struct linger reset = { .l_onoff = 1 };
+	struct conn_opts o = { .ssh_dir = ssh_dir };
+	struct pollfd fds[TRANSPORT_POLLFDS_MAX];
+	struct sockaddr_in sin = { 0 };
+	socklen_t len = sizeof(sin);
+	int lfd, fd, n, err = 0;
+	char port[32];
+	struct run r;
+
+	sin.sin_family = AF_INET;
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	lfd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	CHECK_EQ(bind(lfd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	CHECK_EQ(listen(lfd, 1), 0);
+	CHECK_EQ(getsockname(lfd, (struct sockaddr *)&sin, &len), 0);
+	snprintf(port, sizeof(port), "Port %u", ntohs(sin.sin_port));
+	config_init(&r.cfg);
+	CHECK_EQ(config_option(&r.cfg, port), 0);
+	CHECK_EQ(config_option(&r.cfg, "GlobalKnownHostsFile none"), 0);
+	CHECK_EQ(config_finish(&r.cfg, "127.0.0.1", NULL, dir, "u"), 0);
+	CHECK_EQ(conn_open(&r.c, &r.cfg, &o), 0);
+
+	while (!err && transport_state(r.c.t) == TRANSPORT_CONNECTING)
+		err = transport_wait(r.c.t, false, NULL, 0, WAIT_MS);
+
+	CHECK_EQ(transport_state(r.c.t), TRANSPORT_OPEN);
+	fd = accept(lfd, NULL, NULL);
+	CHECK_EQ(write(fd, said_why, sizeof(said_why)), sizeof(said_why));
+
+	/* If it were still on its way, the reset could drop it. */
+	CHECK_EQ(transport_wait(r.c.t, false, NULL, 0, WAIT_MS), 0);
+	CHECK_EQ(setsockopt(fd, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
+		 0);
+	close(fd);
+
+	/* Our first write is to find it reset. */
+	n = transport_pollfds(r.c.t, false, fds, ARRAY_SIZE(fds));
+	CHECK_EQ(n, 1);
+	fds[0].events = 0;
+	CHECK_EQ(poll(fds, n, WAIT_MS), 1);
+	CHECK(fds[0].revents & POLLERR);
+	CHECK_EQ(conn_keyed(&r.c), -ECONNRESET);
+	CHECK(r.c.disconnected);
+	CHECK(!strcmp(r.c.disconnect_text, "full"));
+	done(&r);
+	close(lfd);
 }
 
 /*
@@ -1101,6 +1343,9 @@ int main(int argc, char **argv)
 	RUN(probe);
 	RUN(unreadable);
 	RUN(disconnect);
+	RUN(takes_no_more);
+	RUN(no_goodbye);
+	RUN(says_why_and_resets);
 	RUN(goodbye);
 	RUN(unimplemented);
 	RUN(keepalive);
