@@ -198,7 +198,9 @@ static int reply(struct run *r)
 	} else {
 		log_err("%s refused to run %s", name,
 			r->o->command ? "the command" : "a shell");
-		return channel_close(&r->ch);
+
+		/* Unless we have, as when no one reads its output. */
+		return r->ch.close_sent ? 0 : channel_close(&r->ch);
 	}
 
 	return 0;

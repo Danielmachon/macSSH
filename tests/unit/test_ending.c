@@ -328,6 +328,22 @@ TEST(refused)
 	CHECK(strstr(said, "testhost would not open a session: no"));
 }
 
+/* We have closed the session, and then its command is refused. */
+TEST(closed_and_refused)
+{
+	char said[256];
+	int out[2];
+
+	CHECK_EQ(pipe(out), 0);
+	close(out[0]);
+	CHECK_EQ(command(ASKED "packet 5e 00000000 00000003 6f7574\n"
+			 "expect 97 00000005\npacket 64 00000000\n" CLOSED,
+			 out[1], STDERR_FILENO, said, sizeof(said)), 255);
+	close(out[1]);
+	CHECK(!strcmp(said, "macssh: error: testhost refused to run the "
+		      "command\n"));
+}
+
 int main(int argc, char **argv)
 {
 	char *path = realpath(argv[0], NULL), *slash;
@@ -346,6 +362,7 @@ int main(int argc, char **argv)
 	RUN(silent);
 	RUN(way_lost);
 	RUN(refused);
+	RUN(closed_and_refused);
 	crypto_exit();
 
 	return test_result();
