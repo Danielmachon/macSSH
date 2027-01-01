@@ -276,6 +276,9 @@ Only whole messages count, as anyone on the way could send a few bytes.
 A server so slow that one message of 32 KiB takes longer than all the
 keepalives is therefore taken as lost: with 15 seconds and the default
 count that is below about 550 bytes a second.
+.IP
+The keepalives begin after the login. A server that goes silent during
+the login is waited for without a limit.
 .TP
 .BI ServerAliveCountMax " count"
 How many keepalives may go unanswered before the connection is taken
