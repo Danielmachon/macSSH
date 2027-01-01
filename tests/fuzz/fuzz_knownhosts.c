@@ -64,12 +64,14 @@ static void one_line(const char *s, size_t len)
 	ret = kh_parse_line(s, len, &l);
 	assert(ret == 0 || ret == 1 || ret == -EBADMSG);
 
+	inside(l.hosts, l.hosts_len, s, len);
+	inside(l.type, l.type_len, s, len);
+	inside(l.type, l.rest_len, s, len);
+	inside(l.key, l.key_len, s, len);
+
 	if (ret != 1)
 		return;
 
-	inside(l.hosts, l.hosts_len, s, len);
-	inside(l.type, l.type_len, s, len);
-	inside(l.key, l.key_len, s, len);
 	assert(l.hosts_len && l.type_len && l.key_len);
 
 	for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
@@ -147,6 +149,10 @@ static void whole_file(const uint8_t *data, size_t size)
 
 		if (r.other)
 			assert(strlen(r.other_type) <= SSH_NAME_MAX);
+
+		assert(!r.damaged.file == !r.damaged.line);
+		assert(!r.damaged_pq.file || r.damaged.file);
+		assert(!r.damaged_revoked.file == !r.damaged_revoked.line);
 	}
 }
 

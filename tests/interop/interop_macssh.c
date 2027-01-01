@@ -517,6 +517,33 @@ TEST(many_names)
 	CHECK(!strcmp(names, text));
 }
 
+/* The server's key with a letter lost, as an editor may do. */
+TEST(damaged_lines)
+{
+	char bad[sizeof(host_line)], log[PATH_SIZE];
+	static char text[OUT_MAX];
+	struct result r;
+	size_t n;
+
+	n = strlen(host_line) / 2;
+	memcpy(bad, host_line, n);
+	strcpy(bad + n, host_line + n + 1);
+
+	snprintf(text, sizeof(text), "%s\n", bad);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("damaged", NULL, log), "-o",
+	       "StrictHostKeyChecking accept-new", HOST);
+	CHECK_EQ(r.status, 1);
+	has(r.err, ":1, but the key there cannot be read");
+
+	snprintf(text, sizeof(text), "%s\n@revoked %s\n", host_line, bad);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("damaged-revoked", NULL, log), HOST, "true");
+	CHECK_EQ(r.status, 1);
+	has(r.err, "may be the one that is revoked in");
+	has(r.err, ":2: the key there cannot be read");
+}
+
 TEST(refusals)
 {
 	static char log_text[OUT_MAX];
@@ -1442,6 +1469,7 @@ int main(int argc, char **argv)
 	RUN(hashed);
 	RUN(changed_and_revoked);
 	RUN(many_names);
+	RUN(damaged_lines);
 	RUN(refusals);
 	RUN(probe);
 	RUN(login);
