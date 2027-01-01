@@ -17,7 +17,8 @@
 # privileged container; "deps.sh ns" does the rest.
 #
 # Each job has a time limit, several times what it takes, as a test that
-# hangs would otherwise hold it for GitHub's six hours.
+# hangs would otherwise hold it for GitHub's six hours. RUN_LIMIT is a
+# little less: run.sh ends the command then and shows what it printed.
 
 name: ci
 
@@ -45,6 +46,8 @@ jobs:
     name: make check (${{ matrix.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      RUN_LIMIT: 25m
     container:
       image: debian:trixie
       # For the namespaces; LeakSanitizer's ptrace comes with it.
@@ -73,6 +76,8 @@ jobs:
     name: make interop
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      RUN_LIMIT: 25m
     container:
       image: debian:trixie
       options: --privileged
@@ -104,7 +109,9 @@ jobs:
     name: every commit
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 240
+    env:
+      RUN_LIMIT: 230m
     container:
       image: debian:trixie
       options: --privileged
@@ -147,6 +154,8 @@ jobs:
     name: make fuzz
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    env:
+      RUN_LIMIT: 170m
     container:
       image: debian:trixie
       options: --cap-add SYS_PTRACE
@@ -163,6 +172,8 @@ jobs:
     name: make ct
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      RUN_LIMIT: 25m
     container:
       image: debian:trixie
       options: --cap-add SYS_PTRACE
@@ -184,6 +195,8 @@ jobs:
     name: make cross (${{ matrix.triplet }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      RUN_LIMIT: 50m
     container:
       image: debian:trixie
       options: --cap-add SYS_PTRACE
