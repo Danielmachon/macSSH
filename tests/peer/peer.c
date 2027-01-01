@@ -15,6 +15,8 @@
  *	chunk N MS	from now on write N bytes at a time, MS
  *			milliseconds apart; 0 for all at once
  *	sleep MS	wait, or end if the other side closes meanwhile
+ *	touch FILE	create FILE, for the test to see how far we are
+ *	wait FILE	go on once the test has created FILE
  *	close		close the stream and end
  *	expect-version	read the other side's identification line
  *	quiet MS	nothing may have come after that line, and nothing
@@ -27,7 +29,9 @@
  *			host key: the first, or a rekey. With a FAULT,
  *			our KEXINIT or reply is changed as it goes out:
  *			sig-flip, sig-name, sig-short, key-name,
- *			key-short, reply-short, trailing or no-strict
+ *			key-short, reply-short, trailing or no-strict.
+ *			A rekey drops what the other side had sent
+ *			before its KEXINIT
  *
  * Spaces in HEX are ignored. Empty lines and lines starting with # are
  * skipped. The packet layer here sends any message at any time and
@@ -43,6 +47,7 @@
 #define _GNU_SOURCE	/* POLLRDHUP */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <stdarg.h>
@@ -136,6 +141,16 @@ static void sleep_open(struct peer *pr, long ms)
 
 	if (poll(&in, 1, ms) > 0)
 		peer_exit(pr, 0);
+}
+
+static void make_file(struct peer *pr, const char *path)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+
+	if (fd < 0)
+		die(2, pr, "cannot make %s: %s", path, strerror(errno));
+
+	close(fd);
 }
 
 /* Send what the action put in pr->send, with the flip and chunking. */
@@ -521,6 +536,7 @@ static void run_kex(struct peer *pr, const char *arg)
 	enum fault fault = F_NONE;
 	const uint8_t *payload;
 	unsigned int target;
+	bool begun;
 	size_t len;
 	int err;
 
@@ -550,6 +566,8 @@ static void run_kex(struct peer *pr, const char *arg)
 	if (err && err != -EBUSY)
 		die(2, pr, "kex: %s", strerror(-err));
 
+	begun = err || !pr->k.done;
+
 	kex_out(pr, fault);
 
 	while (pr->k.done < target) {
@@ -559,7 +577,13 @@ static void run_kex(struct peer *pr, const char *arg)
 		if (err)
 			die(1, pr, "bad packet: %s", strerror(-err));
 
+		begun |= payload[0] == SSH_MSG_KEXINIT;
 		err = kex_recv(&pr->k, payload, len);
+
+		/* It may have sent this before it saw our KEXINIT. */
+		if (err == KEX_PASS && !begun)
+			continue;
+
 		if (err == KEX_PASS)
 			die(1, pr, "message %u during the key exchange",
 			    payload[0]);
@@ -641,6 +665,11 @@ static void run_action(struct peer *pr, char *s)
 		pr->chunk_ms = parse_number(pr, end, &end);
 	} else if (!strcmp(s, "sleep")) {
 		sleep_open(pr, parse_number(pr, arg, &end));
+	} else if (!strcmp(s, "touch")) {
+		make_file(pr, arg);
+	} else if (!strcmp(s, "wait")) {
+		while (access(arg, F_OK))
+			sleep_open(pr, 1);
 	} else if (!strcmp(s, "close")) {
 		peer_exit(pr, 0);
 	} else if (!strcmp(s, "expect-version")) {

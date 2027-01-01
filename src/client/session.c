@@ -57,6 +57,8 @@ struct run {
 	/* Written out, or dropped, but not yet told to the channel. */
 	size_t done;
 	bool start_due, started, in_eof, eof_sent;
+	/* The terminal's size has changed since the server heard of it. */
+	bool resized;
 	/* stdin is read only once poll() says so: a terminal blocks. */
 	bool in_ready;
 	/* stdout or stderr can no longer be written: what comes is dropped. */
@@ -330,13 +332,14 @@ static int read_in(struct run *r)
 	return 0;
 }
 
+/* The size as it is now, however often it has changed. */
 static int window_changed(struct run *r)
 {
 	struct channel_winsize ws;
 
-	tty_winch_clear();
+	r->resized = false;
 
-	if (!r->o->tty || !r->started || r->ch.state != CHANNEL_OPEN ||
+	if (!r->o->tty || r->ch.state != CHANNEL_OPEN ||
 	    term_size(r->o->in, &ws))
 		return 0;
 
@@ -366,6 +369,10 @@ static int local(struct run *r)
 		err = channel_consumed(&r->ch, r->done);
 		r->done = 0;
 	}
+
+	/* Before what was typed after it. */
+	if (!err && r->resized && r->started)
+		err = window_changed(r);
 
 	if (!err)
 		err = read_in(r);
@@ -439,9 +446,8 @@ static int loop(struct run *r)
 			r->in_ready = true;
 
 		if (fds[SLOT_WINCH].revents & POLLIN) {
-			err = window_changed(r);
-			if (err)
-				return err;
+			tty_winch_clear();
+			r->resized = true;
 		}
 	}
 }
