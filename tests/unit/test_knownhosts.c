@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "test.h"
@@ -27,12 +31,19 @@
 /* The two keys' places in put_keys() text. */
 #define KA		"\x01"
 #define KB		"\x02"
+/* What put_long() makes long: names, each with a comma, and blanks. */
+#define NAMES		"\x03"
+#define BLANKS		"\x04"
 #define T		"ssh-mldsa44-ed25519 "
 
 /* Test files and paths, and how many paths put_file() keeps. */
 #define FILE_MAX	16384
 #define PATH_SIZE	(DIR_SIZE + 64)
 #define PATHS		4
+/* The most that a test lets a file grow to, in bytes. */
+#define FILE_LIMIT	65536
+/* How often a signal comes that ends a read. */
+#define TICK_USEC	10000
 #define DIR_SIZE	TEST_DIR_MAX
 
 /* Modes the writer makes, and others for files it is given. */
@@ -262,6 +273,34 @@ static const char *put_file(const char *name, const char *text, size_t len)
 	return p;
 }
 
+/* The whole of @path, NUL-terminated, in a static buffer. */
+static const char *slurp(const char *path)
+{
+	static char text[2 * KH_LINE_MAX];
+	FILE *f = fopen(path, "r");
+	size_t n = 0;
+
+	CHECK(f);
+
+	if (f) {
+		n = fread(text, 1, sizeof(text) - 1, f);
+		fclose(f);
+	}
+
+	text[n] = '\0';
+
+	return text;
+}
+
+static bool same_files(const char *a, const char *b)
+{
+	static char text[2 * KH_LINE_MAX];
+
+	strcpy(text, slurp(a));
+
+	return !strcmp(text, slurp(b));
+}
+
 /* The same, with KA and KB in @fmt replaced by the two keys. */
 static const char *put_keys(const char *name, const char *fmt)
 {
@@ -462,17 +501,157 @@ TEST(other_types)
 	CHECK_EQ(strlen(r.other_type), SSH_NAME_MAX);
 }
 
+/* The same as put_keys(), with @size bytes or more for NAMES and BLANKS. */
+static const char *put_long(const char *name, const char *fmt, size_t size)
+{
+	static char text[2 * KH_LINE_MAX];
+	size_t n = 0;
+
+	for (const char *c = fmt; *c; c++) {
+		size_t from = n;
+
+		if (*c == KA[0] || *c == KB[0]) {
+			n += sprintf(text + n, "%s",
+				     *c == KA[0] ? b64_a : b64_b);
+		} else if (*c == NAMES[0]) {
+			for (unsigned int i = 0; n - from < size; i++)
+				n += sprintf(text + n, "host%u.example.net,",
+					     i);
+		} else if (*c == BLANKS[0]) {
+			memset(text + n, ' ', size);
+			n += size;
+		} else {
+			text[n++] = *c;
+		}
+	}
+
+	return put_file(name, text, n);
+}
+
+/* How long the lines are: around 16 KB, and near the longest. */
+static const size_t sizes[] = { 1000, 16384, 70000, 1000000 };
+
+/* All of a line counts, however long it is. */
+TEST(long_lines)
+{
+	static const struct {
+		const char *text;
+		enum kh_status status;	/* of key_a */
+		unsigned long line;
+	} t[] = {
+		{ "@revoked " NAMES "h " T KA "\nh " T KA "\n",
+		  KH_REVOKED_KEY, 1 },
+		{ "@revoked h " T KA " " NAMES "\nh " T KA "\n",
+		  KH_REVOKED_KEY, 1 },
+		{ "@revoked" BLANKS "h " T KA "\nh " T KA "\n",
+		  KH_REVOKED_KEY, 1 },
+		{ NAMES "h " T KB "\n", KH_CHANGED, 1 },
+		{ "\n" NAMES "h " T KB, KH_CHANGED, 2 },
+		{ NAMES "h " T KA "\n", KH_KNOWN, 1 },
+		/* Not for h, and then one that is. */
+		{ "*," NAMES "!h " T KB "\nh " T KA "\n", KH_KNOWN, 2 },
+		{ NAMES "hx " T KB "\nh " T KA "\n", KH_KNOWN, 2 },
+	};
+	struct kh_result r;
+	const char *f;
+
+	for (size_t i = 0; i < ARRAY_SIZE(sizes); i++) {
+		for (size_t j = 0; j < ARRAY_SIZE(t); j++) {
+			f = put_long("long", t[j].text, sizes[i]);
+			r = check(f, "h", key_a);
+			CHECK_EQ(r.status, t[j].status);
+			CHECK_EQ(r.at.line, t[j].line);
+		}
+
+		f = put_long("long", NAMES "h ssh-rsa AAAA\n", sizes[i]);
+		r = check(f, "h", key_a);
+		CHECK_EQ(r.status, KH_NEW);
+		CHECK_EQ(r.other_at.line, 1);
+	}
+}
+
+/* One byte more than there may be is an error: it may be for any host. */
+TEST(longest_line)
+{
+	static char text[KH_LINE_MAX + 2];
+	struct kh_result r;
+	struct kh_scan sc;
+	const char *f;
+	bool changed;
+	size_t n;
+
+	kh_result_init(&r);
+	n = snprintf(text, sizeof(text), "h %s%s", T, b64_a);
+	memset(text + n, ' ', sizeof(text) - n);
+
+	/* As the last line without a newline, and with one that is added. */
+	f = put_file("longest", text, KH_LINE_MAX);
+	CHECK_EQ(check(f, "h", key_a).status, KH_KNOWN);
+	CHECK_EQ(kh_add(f, "g", key_b, false, NULL), 0);
+	CHECK_EQ(check(f, "h", key_a).status, KH_KNOWN);
+	CHECK_EQ(check(f, "g", key_b).at.line, 2);
+
+	for (size_t size = KH_LINE_MAX + 1; size <= sizeof(text); size++) {
+		f = put_file("longest", text, size);
+		CHECK_EQ(kh_check_file(f, "other", NULL, key_a, &r), -EMSGSIZE);
+		CHECK_EQ(kh_scan(&f, 1, "other", key_a, 1, &sc), -EMSGSIZE);
+		CHECK_EQ(kh_replace(f, "h", key_b, 1, true, false, &changed),
+			 -EMSGSIZE);
+		CHECK(!changed);
+		CHECK_EQ(strlen(slurp(f)), size);
+		text[KH_LINE_MAX + 1] = '\n';
+	}
+
+	/* So one that never ends does not take all memory. */
+	if (!test_failures)
+		CHECK_EQ(kh_check_file("/dev/zero", "h", NULL, key_a, &r),
+			 -EMSGSIZE);
+}
+
+static void no_op(int sig)
+{
+	(void)sig;
+}
+
+/* A read that fails in the middle of a line does not end it. */
+TEST(read_cut_short)
+{
+	struct sigaction sa = { .sa_handler = no_op }, old;
+	char line[KH_ENTRY_MAX], path[PATH_SIZE];
+	/* Again and again, as the first may come before the read. */
+	static const struct itimerval on = {
+		.it_interval.tv_usec = TICK_USEC, .it_value.tv_usec = TICK_USEC,
+	};
+	static const struct itimerval off;
+	struct kh_result r;
+	int fd;
+
+	kh_result_init(&r);
+	CHECK_EQ(kh_entry(line, "h", key_a, false), 0);
+	snprintf(path, sizeof(path), "%s/fifo", dir);
+	CHECK_EQ(mkfifo(path, FILE_MODE), 0);
+	fd = open(path, O_RDWR | O_CLOEXEC);
+	CHECK(fd >= 0);
+	CHECK_EQ(write(fd, line, strlen(line)), (ssize_t)strlen(line));
+
+	/* The pipe stays open, so the next read waits, until a signal. */
+	CHECK_EQ(sigaction(SIGALRM, &sa, &old), 0);
+	CHECK_EQ(setitimer(ITIMER_REAL, &on, NULL), 0);
+	CHECK_EQ(kh_check_file(path, "h", NULL, key_a, &r), -EIO);
+	CHECK_EQ(setitimer(ITIMER_REAL, &off, NULL), 0);
+	CHECK_EQ(sigaction(SIGALRM, &old, NULL), 0);
+	CHECK_EQ(r.status, KH_NEW);
+	close(fd);
+}
+
 /* Lines that are skipped do not stop the reading or its count. */
 TEST(skipped_lines)
 {
-	static const char start[] = "h " T, nul_start[] = "h\0 " T;
-	static char text[2 * KH_LINE_MAX];
-	size_t n = 0, len, nul_len;
+	static const char nul_start[] = "h\0 " T;
+	size_t nul_len = sizeof(nul_start) - 1;
+	char text[2 * HOSTKEY_BASE64_SIZE];
 	const char *f, *fmt;
 	struct kh_result r;
-
-	len = strlen(start);
-	nul_len = sizeof(nul_start) - 1;
 
 	fmt = "@foo h " T KA "\nh\nh " T "AAAA\nh " T KA "!\nh " T KA "\r\n"
 	      "h " T KB;
@@ -483,28 +662,6 @@ TEST(skipped_lines)
 	r = check(f, "h", key_b);
 	CHECK_EQ(r.status, KH_KNOWN);
 	CHECK_EQ(r.at.line, line_of(fmt, KB));
-
-	/* An overlong line, cut at the limit, then a good one. */
-	memset(text, ' ', KH_LINE_MAX);
-	memcpy(text, start, len);
-	memcpy(text + len, b64_a, strlen(b64_a));
-	n = KH_LINE_MAX;
-	text[n++] = 'x';
-	text[n++] = '\n';
-	memcpy(text + n, start, len);
-	n += len;
-	memcpy(text + n, b64_b, strlen(b64_b));
-	n += strlen(b64_b);
-	text[n++] = '\n';
-	f = put_file("long", text, n);
-	r = check(f, "h", key_a);
-	CHECK_EQ(r.status, KH_CHANGED);
-	CHECK_EQ(r.at.line, line_of(text, b64_b));
-
-	/* The longest line taken. */
-	f = put_file("longest", text, KH_LINE_MAX);
-	r = check(f, "h", key_a);
-	CHECK_EQ(r.status, KH_KNOWN);
 
 	/* A NUL ends nothing early: "h\0" is not "h". */
 	memcpy(text, nul_start, nul_len);
@@ -526,25 +683,6 @@ TEST(read_errors)
 
 	if (geteuid())
 		CHECK_EQ(kh_check_file(f, "h", NULL, key_a, &r), -EACCES);
-}
-
-/* The whole of @path, NUL-terminated, in a static buffer. */
-static const char *slurp(const char *path)
-{
-	static char text[FILE_MAX];
-	FILE *f = fopen(path, "r");
-	size_t n = 0;
-
-	CHECK(f);
-
-	if (f) {
-		n = fread(text, 1, sizeof(text) - 1, f);
-		fclose(f);
-	}
-
-	text[n] = '\0';
-
-	return text;
 }
 
 static mode_t mode_of(const char *path)
@@ -777,8 +915,8 @@ static bool replace(const char *file, const uint8_t *const *keys, size_t n,
 TEST(replace)
 {
 	const uint8_t *a[] = { key_a }, *bc[] = { key_b, key_c };
-	static char before[FILE_MAX], longline[KH_LINE_MAX + 2];
 	char want[FILE_MAX], old[PATH_SIZE + sizeof(".old")];
+	static char before[FILE_MAX];
 	struct kh_result r;
 	const char *f;
 	size_t n;
@@ -818,20 +956,12 @@ TEST(replace)
 	r = check(f, "example.com", key_c);
 	CHECK(r.status == KH_KNOWN && r.literal);
 
-	/*
-	 * Lines a scan does not take stay: another name with it, a marker,
-	 * an entry too long to read, whose comment makes it so.
-	 */
+	/* Lines a scan does not take stay: another name with it, a marker. */
 	f = put_keys("replace", "example.com,example.org " T KA "\n"
 		     "@revoked example.com " T KA "\n");
 	strcpy(before, slurp(f));
 	CHECK(!replace(f, bc, 2, false, false));
 	CHECK(!strcmp(slurp(f), before));
-	n = snprintf(longline, sizeof(longline), "example.com %s%s ", T, b64_a);
-	memset(longline + n, 'x', sizeof(longline) - n - 1);
-	longline[sizeof(longline) - 1] = '\n';
-	f = put_file("replace", longline, sizeof(longline));
-	CHECK(!replace(f, bc, 2, false, false));
 
 	/* Without adding, only removing. */
 	f = put_keys("replace", "example.com " T KA "\n");
@@ -841,6 +971,90 @@ TEST(replace)
 
 	/* No file: nothing to do. */
 	CHECK(!replace("/nonexistent/known_hosts", bc, 2, true, false));
+}
+
+/* An update of the host's keys sees all of a line, and keeps all of it. */
+TEST(update_long_lines)
+{
+	static const char *const complex[] = {
+		NAMES "example.com " T KA "\n",
+		"@revoked " NAMES "other " T KB "\n",
+		"example.com " T KA "\n" NAMES "other " T KA "\n",
+		"@revoked" BLANKS "example.com " T KA "\n",
+	};
+	const uint8_t *b[] = { key_b };
+	const char *f, *kept;
+	struct kh_scan sc;
+
+	for (size_t i = 0; i < ARRAY_SIZE(sizes); i++) {
+		for (size_t j = 0; j < ARRAY_SIZE(complex); j++) {
+			f = put_long("scan", complex[j], sizes[i]);
+			CHECK(scan(f, b, 1).complex);
+		}
+
+		f = put_long("scan", "example.com " T KA " " NAMES "\n",
+			     sizes[i]);
+		sc = scan(f, b, 1);
+		CHECK(sc.n_old == 1 && !sc.complex);
+
+		/* The old key goes, and another host's line stays. */
+		f = put_long("replace", "example.com " T KA " " NAMES "\n"
+			     NAMES "other " T KA "\n", sizes[i]);
+		CHECK(replace(f, b, 1, false, false));
+		kept = put_long("kept", NAMES "other " T KA "\n", sizes[i]);
+		CHECK(same_files(f, kept));
+	}
+}
+
+/* What is said of a key that goes names the line it was on. */
+TEST(replace_says_line)
+{
+	char want[PATH_SIZE], out[2 * PATH_SIZE];
+	const uint8_t *b[] = { key_b };
+	FILE *tmp = tmpfile();
+	const char *f;
+	int saved;
+	size_t n;
+
+	f = put_keys("replace", "# x\n\nexample.com " T KA "\n");
+	saved = dup(STDERR_FILENO);
+	CHECK(tmp && saved >= 0);
+	fflush(stderr);
+	CHECK(dup2(fileno(tmp), STDERR_FILENO) >= 0);
+	replace(f, b, 1, false, false);
+	fflush(stderr);
+	CHECK(dup2(saved, STDERR_FILENO) >= 0);
+	close(saved);
+	rewind(tmp);
+	n = fread(out, 1, sizeof(out) - 1, tmp);
+	out[n] = '\0';
+	fclose(tmp);
+	snprintf(want, sizeof(want), "%s:3: removed ", f);
+	CHECK(strstr(out, want));
+}
+
+/* A full disk, here a limit on files: the old file stays, whole. */
+TEST(replace_cut_short)
+{
+	struct rlimit old, small;
+	const char *f, *kept;
+	bool changed = true;
+
+	f = put_long("replace", "example.com " T KA "\n" NAMES "other " T KA
+		     "\n", 2 * FILE_LIMIT);
+	kept = put_long("kept", "example.com " T KA "\n" NAMES "other " T KA
+			"\n", 2 * FILE_LIMIT);
+	CHECK_EQ(getrlimit(RLIMIT_FSIZE, &old), 0);
+	small = old;
+	small.rlim_cur = FILE_LIMIT;
+	signal(SIGXFSZ, SIG_IGN);
+	CHECK_EQ(setrlimit(RLIMIT_FSIZE, &small), 0);
+	CHECK_EQ(kh_replace(f, "example.com", key_b, 1, false, false,
+			    &changed), -EIO);
+	CHECK_EQ(setrlimit(RLIMIT_FSIZE, &old), 0);
+	signal(SIGXFSZ, SIG_DFL);
+	CHECK(!changed);
+	CHECK(same_files(f, kept));
 }
 
 static void make_key(uint8_t *pub, char *b64)
@@ -874,6 +1088,9 @@ int main(void)
 	RUN(check_file);
 	RUN(plain_name);
 	RUN(other_types);
+	RUN(long_lines);
+	RUN(longest_line);
+	RUN(read_cut_short);
 	RUN(skipped_lines);
 	RUN(read_errors);
 	RUN(entry);
@@ -881,6 +1098,9 @@ int main(void)
 	RUN(bad_names);
 	RUN(scan);
 	RUN(replace);
+	RUN(update_long_lines);
+	RUN(replace_says_line);
+	RUN(replace_cut_short);
 	crypto_exit();
 
 	return test_result();

@@ -30,6 +30,8 @@
 #define HOST		"interop-host"
 #define PATH_SIZE	4352
 #define OUT_MAX		65536
+/* Names of other hosts on a line of known_hosts, in bytes. */
+#define MANY_NAMES	32768
 #define WAIT_MS		10000
 #define ARGS_MAX	32
 #define POLL_MS		100
@@ -485,6 +487,34 @@ TEST(changed_and_revoked)
 	has(r.err, "[" HOST "]:2222: the host key ");
 	has(r.err, "is revoked in");
 	CHECK(!r.out[0]);
+}
+
+/* The host as the last of many names on its line. */
+TEST(many_names)
+{
+	static char names[OUT_MAX], text[2 * OUT_MAX];
+	char log[PATH_SIZE];
+	struct result r;
+	size_t n = 0;
+
+	while (n < MANY_NAMES)
+		n += sprintf(names + n, "host%zu.example.net,", n);
+
+	snprintf(text, sizeof(text), "%s\n@revoked %s%s\n", host_line, names,
+		 host_line);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("many-revoked", NULL, log), HOST, "true");
+	CHECK_EQ(r.status, 1);
+	has(r.err, "is revoked in");
+
+	/* Known, so that no line is added. */
+	snprintf(text, sizeof(text), "%s%s\n", names, host_line);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("many", NULL, log), "-o", identity, HOST,
+	       "true");
+	CHECK_EQ(r.status, 0);
+	read_file(known, names, sizeof(names));
+	CHECK(!strcmp(names, text));
 }
 
 TEST(refusals)
@@ -1411,6 +1441,7 @@ int main(int argc, char **argv)
 	RUN(accept_new);
 	RUN(hashed);
 	RUN(changed_and_revoked);
+	RUN(many_names);
 	RUN(refusals);
 	RUN(probe);
 	RUN(login);
