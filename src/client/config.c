@@ -24,7 +24,6 @@
 #include "util/mem.h"
 
 #define DECIMAL		10
-#define ASCII_DEL	0x7f
 /* Who besides us may write to the file. */
 #define WRITABLE_BY_OTHERS	0022
 /* What glob() treats apart. */
@@ -1179,35 +1178,15 @@ out:
 	return err;
 }
 
-/*
- * A host or user name from the command line, which a shell may see in
- * ProxyCommand: none of its special characters, no blank, control or
- * leading '-' (OpenSSH's ssh_valid_hostname() and ssh_valid_ruser(),
- * CVE-2023-51385).
- */
-static bool shell_safe(const char *s, const char *also)
-{
-	if (!s[0] || s[0] == '-' || strpbrk(s, "'`\"$\\;&<>|(){}") ||
-	    strpbrk(s, also))
-		return false;
-
-	for (; *s; s++) {
-		if ((unsigned char)*s <= ' ' || *s == ASCII_DEL)
-			return false;
-	}
-
-	return true;
-}
-
 int config_target(struct config *c, const char *host, const char *user,
 		  const char *home, const char *login)
 {
 	struct where w = { 0 };
 
-	if (!shell_safe(host, ","))
+	if (!expand_shell_safe(host, ","))
 		return fail(c, &w, "%s: not a host name macSSH takes", host);
 
-	if (user && !shell_safe(user, ""))
+	if (user && !expand_shell_safe(user, ""))
 		return fail(c, &w, "%s: not a user name macSSH takes", user);
 
 	c->host = host;
@@ -1512,7 +1491,7 @@ static int expand_user(struct config *c, struct tokens *t)
 	if (err)
 		return err;
 
-	if (check && !shell_safe(c->user, ""))
+	if (check && !expand_shell_safe(c->user, ""))
 		return config_error(c, "%s: not a user name macSSH takes",
 				    c->user);
 
@@ -1538,7 +1517,8 @@ int config_finish(struct config *c)
 	struct tokens t;
 	int err;
 
-	if (!c->user_given && c->user_from_option && !shell_safe(c->user, ""))
+	if (!c->user_given && c->user_from_option &&
+	    !expand_shell_safe(c->user, ""))
 		return fail(c, &w, "%s: not a user name macSSH takes", c->user);
 
 	err = tokens_init(&t, c);
