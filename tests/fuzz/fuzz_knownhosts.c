@@ -137,7 +137,7 @@ static void whole_file(const uint8_t *data, size_t size)
 
 	for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
 		kh_result_init(&r);
-		err = kh_check_file(file_path, names[i], pub, &r);
+		err = kh_check_file(file_path, names[i], names[0], pub, &r);
 		assert(err == 0);
 		assert(r.status == KH_NEW || r.status == KH_CHANGED ||
 		       r.status == KH_KNOWN || r.status == KH_REVOKED_KEY);

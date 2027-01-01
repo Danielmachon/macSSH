@@ -307,7 +307,7 @@ static struct kh_result check(const char *file, const char *name,
 	struct kh_result r;
 
 	kh_result_init(&r);
-	CHECK_EQ(kh_check_file(file, name, pub, &r), 0);
+	CHECK_EQ(kh_check_file(file, name, NULL, pub, &r), 0);
 
 	return r;
 }
@@ -397,6 +397,36 @@ TEST(check_file)
 	r = check(f, "h", key_a);
 	CHECK_EQ(r.status, KH_NEW);
 	CHECK(!r.other);
+}
+
+/* A second name counts only for what is revoked. */
+TEST(plain_name)
+{
+	static const struct {
+		const char *text;
+		enum kh_status status;
+		unsigned long line;
+	} t[] = {
+		{ "[h]:2 " T KA "\n@revoked h " T KA "\n", KH_REVOKED_KEY, 2 },
+		{ "@revoked h* " T KA "\n[h]:2 " T KA "\n", KH_REVOKED_KEY, 1 },
+		{ "@revoked h,![h]:2 " T KA "\n", KH_REVOKED_KEY, 1 },
+		{ "@revoked h " T KB "\n[h]:2 " T KA "\n", KH_KNOWN, 2 },
+		{ "@revoked [h]:3 " T KA "\n", KH_NEW, 0 },
+		{ "@cert-authority h " T KA "\n", KH_NEW, 0 },
+		{ "h " T KA "\nh " T KB "\n", KH_NEW, 0 },
+		{ "h ssh-ed25519 AAAA\n", KH_NEW, 0 },
+	};
+	struct kh_result r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
+		const char *f = put_keys("plain", t[i].text);
+
+		kh_result_init(&r);
+		CHECK_EQ(kh_check_file(f, "[h]:2", "h", key_a, &r), 0);
+		CHECK_EQ(r.status, t[i].status);
+		CHECK_EQ(r.at.line, t[i].line);
+		CHECK(!r.other);
+	}
 }
 
 TEST(other_types)
@@ -491,11 +521,11 @@ TEST(read_errors)
 	const char *f = put_file("unreadable", "", 0);
 
 	kh_result_init(&r);
-	CHECK_EQ(kh_check_file(dir, "h", key_a, &r), -EIO);
+	CHECK_EQ(kh_check_file(dir, "h", NULL, key_a, &r), -EIO);
 	CHECK_EQ(chmod(f, 0), 0);
 
 	if (geteuid())
-		CHECK_EQ(kh_check_file(f, "h", key_a, &r), -EACCES);
+		CHECK_EQ(kh_check_file(f, "h", NULL, key_a, &r), -EACCES);
 }
 
 /* The whole of @path, NUL-terminated, in a static buffer. */
@@ -842,6 +872,7 @@ int main(void)
 	RUN(match_hosts);
 	RUN(long_pattern);
 	RUN(check_file);
+	RUN(plain_name);
 	RUN(other_types);
 	RUN(skipped_lines);
 	RUN(read_errors);

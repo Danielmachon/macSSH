@@ -105,10 +105,11 @@ void kh_result_init(struct kh_result *r);
 /*
  * Look @pub up for @name in @file, adding to @r, so that several files
  * can be looked in: a revoked key outweighs a known one, which
- * outweighs a changed one. A missing file is not an error. Malformed
- * and overlong lines are skipped. Returns 0 or an error from reading.
+ * outweighs a changed one. An @revoked line for @plain, if that is not
+ * NULL, counts as well. A missing file is not an error. Malformed and
+ * overlong lines are skipped. Returns 0 or an error from reading.
  */
-int kh_check_file(const char *file, const char *name,
+int kh_check_file(const char *file, const char *name, const char *plain,
 		  const uint8_t pub[CRYPTO_SIG_PUB_LEN], struct kh_result *r);
 
 /* A line, newline and NUL: a name or its hash, the type and the key. */

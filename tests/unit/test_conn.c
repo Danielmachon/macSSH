@@ -300,6 +300,149 @@ TEST(port)
 	done(&r);
 }
 
+/* @fmt with "KEY" and "OTHER", at the end of lines, for the two keys. */
+static const char *with_keys(const char *fmt)
+{
+	static char text[3 * KH_ENTRY_MAX];
+	size_t n = 0;
+
+	for (const char *p = fmt; *p; p++) {
+		const uint8_t *key = NULL;
+
+		if (!strncmp(p, "KEY\n", strlen("KEY\n")))
+			key = pub;
+		else if (!strncmp(p, "OTHER\n", strlen("OTHER\n")))
+			key = other;
+
+		if (!key) {
+			text[n++] = *p;
+			continue;
+		}
+
+		/* A line has its newline. */
+		n += sprintf(text + n, "%s", strchr(line_for("x", key), ' ') +
+			     1);
+		p = strchr(p, '\n');
+	}
+
+	text[n] = '\0';
+
+	return text;
+}
+
+/* A key revoked for the host without a port: as is, by a probe too. */
+TEST(revoked_on_every_port)
+{
+	char text[3 * KH_ENTRY_MAX], want[sizeof(user_file) + 32];
+	static const char *const port[] = { "Port 2222", NULL };
+	static const char *const accept_new[] = {
+		"Port 2222", "StrictHostKeyChecking accept-new", NULL,
+	};
+	static const char *const real[] = {
+		"Port 2222", "HostName real",
+		"StrictHostKeyChecking accept-new", NULL,
+	};
+	static const struct {
+		const char *const *opts;
+		const char *known;
+		/* The line it is revoked in, or else how it is taken. */
+		int revoked;
+		enum conn_key taken;
+	} t[] = {
+		{ port, "[testhost]:2222 KEY\n@revoked testhost KEY\n", 2, 0 },
+		{ accept_new, "@revoked testhost KEY\n", 1, 0 },
+		{ real, "[real]:2222 KEY\n@revoked real KEY\n", 2, 0 },
+		{ real, "[real]:2222 KEY\n@revoked testhost KEY\n", 0,
+		  CONN_KEY_KNOWN },
+		/* For a port, it is so on that one only. */
+		{ port, "testhost KEY\n@revoked [testhost]:2222 KEY\n", 2, 0 },
+		{ port, "[testhost]:2222 KEY\n@revoked [testhost]:2223 KEY\n",
+		  0, CONN_KEY_KNOWN },
+		{ NULL, "testhost KEY\n@revoked [testhost]:2222 KEY\n", 0,
+		  CONN_KEY_KNOWN },
+		/* By a pattern, also one that leaves the port out. */
+		{ port, "[testhost]:2222 KEY\n@revoked test* KEY\n", 2, 0 },
+		{ port, "[testhost]:2222 KEY\n"
+			"@revoked *,![testhost]:2222 KEY\n", 2, 0 },
+		/* It is said before that the key has changed. */
+		{ port, "[testhost]:2222 OTHER\n@revoked testhost KEY\n", 2,
+		  0 },
+		/* Nothing else of the host alone counts. */
+		{ port, "[testhost]:2222 KEY\n@revoked testhost OTHER\n", 0,
+		  CONN_KEY_KNOWN },
+		{ accept_new, "testhost OTHER\n", 0, CONN_KEY_ADDED },
+		{ accept_new, "testhost ssh-ed25519 AAAA\n", 0,
+		  CONN_KEY_ADDED },
+	};
+	struct run r;
+
+	for (size_t i = 0; i < 2 * ARRAY_SIZE(t); i++) {
+		enum conn_key taken = t[i / 2].taken;
+		int revoked = t[i / 2].revoked;
+		bool probe = i % 2;
+
+		snprintf(text, sizeof(text), "%s", with_keys(t[i / 2].known));
+		put_known(text, 0600);
+		run(&r, KEXED, t[i / 2].opts, probe);
+
+		if (revoked) {
+			CHECK_EQ(r.err, -EPERM);
+			CHECK_EQ(r.c.key, CONN_KEY_REFUSED);
+			snprintf(want, sizeof(want), "is revoked in %s:%d\n",
+				 user_file, revoked);
+			check_said(want);
+		} else {
+			CHECK_EQ(r.err, 0);
+			CHECK_EQ(r.c.key, probe && taken == CONN_KEY_ADDED ?
+				 CONN_KEY_PROBED : taken);
+			CHECK(!said[0]);
+		}
+
+		done(&r);
+
+		if (probe || taken != CONN_KEY_ADDED)
+			CHECK(!strcmp(known_text(), text));
+	}
+}
+
+/* Also by the system's file, and where each file can be read only once. */
+TEST(revoked_elsewhere)
+{
+	char opt[sizeof(user_file) + 32], want[sizeof(user_file) + 32];
+	char global[sizeof(user_file)];
+	const char *const opts[] = {
+		"Port 2222", opt, "UpdateHostKeys no", NULL,
+	};
+	const char *text;
+	struct run r;
+	int fds[2];
+	FILE *f;
+
+	snprintf(global, sizeof(global), "%s/global", dir);
+	f = fopen(global, "w");
+	CHECK(f && fputs(with_keys("@revoked testhost KEY\n"), f) >= 0);
+	CHECK(f && !fclose(f));
+	put_known(line_for("[testhost]:2222", pub), 0600);
+	snprintf(opt, sizeof(opt), "GlobalKnownHostsFile %s", global);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	snprintf(want, sizeof(want), "is revoked in %s:1\n", global);
+	check_said(want);
+	done(&r);
+	unlink(global);
+
+	CHECK_EQ(pipe(fds), 0);
+	text = with_keys("[testhost]:2222 KEY\n@revoked testhost KEY\n");
+	CHECK_EQ(write(fds[1], text, strlen(text)), (ssize_t)strlen(text));
+	close(fds[1]);
+	snprintf(opt, sizeof(opt), "UserKnownHostsFile /dev/fd/%d", fds[0]);
+	run(&r, KEXED, opts, false);
+	CHECK_EQ(r.err, -EPERM);
+	check_said("is revoked in /dev/fd/");
+	done(&r);
+	close(fds[0]);
+}
+
 TEST(refused)
 {
 	static const char *const yes[] = { "StrictHostKeyChecking yes", NULL };
@@ -1097,6 +1240,8 @@ int main(int argc, char **argv)
 	RUN(accept_new);
 	RUN(files);
 	RUN(port);
+	RUN(revoked_on_every_port);
+	RUN(revoked_elsewhere);
 	RUN(refused);
 	RUN(probe);
 	RUN(unreadable);

@@ -331,7 +331,7 @@ static void check_line(const struct kh_line *l, enum kh_match m,
 	}
 }
 
-int kh_check_file(const char *file, const char *name,
+int kh_check_file(const char *file, const char *name, const char *plain,
 		  const uint8_t pub[CRYPTO_SIG_PUB_LEN], struct kh_result *r)
 {
 	struct kh_place at = { .file = file };
@@ -371,6 +371,9 @@ int kh_check_file(const char *file, const char *name,
 			continue;
 
 		m = kh_match_hosts(l.hosts, l.hosts_len, name);
+		if (!m && plain && l.marker == KH_REVOKED)
+			m = kh_match_hosts(l.hosts, l.hosts_len, plain);
+
 		if (m)
 			check_line(&l, m, &at, pub, r);
 	}

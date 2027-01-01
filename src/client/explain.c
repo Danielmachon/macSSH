@@ -113,7 +113,7 @@ static bool known_pq(const struct conn *c, struct kh_place *at)
 			const char *path = lists[i]->path[j];
 
 			/* One that cannot be read adds nothing here. */
-			if (kh_check_file(path, c->name, none, &r))
+			if (kh_check_file(path, c->name, NULL, none, &r))
 				log_debug("cannot read %s", path);
 		}
 	}
