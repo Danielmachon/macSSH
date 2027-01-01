@@ -25,7 +25,7 @@
 #include "util/buf.h"
 #include "util/mem.h"
 
-#define OPENSSH		"openssh-10.6p2"
+#define OPENSSH		"openssh-10.7p1"
 #define WAIT_MS		10000
 
 static const char *dir;
@@ -191,7 +191,7 @@ TEST(exchange)
 
 		start(&c, "exchange", cases[i].ciphers, NULL);
 		CHECK_EQ(tclient_keyed(&c, 1, WAIT_MS), 0);
-		CHECK(!strncmp(c.v.peer, "SSH-2.0-OpenSSH_10.6", 20));
+		CHECK(!strncmp(c.v.peer, "SSH-2.0-OpenSSH_10.7", 20));
 		CHECK_EQ(c.host_key_calls, 1);
 		CHECK_MEM(c.host_pub, pub, sizeof(pub));
 		CHECK_EQ(c.k.algs.cipher_c2s, cases[i].want);

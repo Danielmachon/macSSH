@@ -26,7 +26,7 @@
 #include "../unit/test.h"
 #include "util/mem.h"
 
-#define OPENSSH		"openssh-10.6p2"
+#define OPENSSH		"openssh-10.7p1"
 #define HOST		"interop-host"
 #define PATH_SIZE	4352
 #define OUT_MAX		65536
