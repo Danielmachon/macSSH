@@ -50,8 +50,7 @@ static pid_t start_agent(void)
 
 	snprintf(path, sizeof(path), "%s/" OPENSSH "/ssh-agent", dir);
 	unlink(sock);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		if (!freopen("/dev/null", "w", stdout) ||

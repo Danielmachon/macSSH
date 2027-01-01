@@ -104,8 +104,7 @@ static void run(struct result *res, const char *const *args)
 
 	envp[e] = NULL;
 	fflush(stderr);
-	pid = fork();
-	CHECK(pid >= 0);
+	pid = test_fork();
 
 	if (!pid) {
 		setsid();
