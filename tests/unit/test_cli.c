@@ -327,6 +327,12 @@ TEST(dump)
 	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=ls", "h", "pwd");
 	CHECK_EQ(r.status, 255);
 	has(r.err, "there is a command, and RemoteCommand ls: only one");
+
+	/* An empty one is none, but two are a blank. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=ls", "h", "");
+	CHECK_EQ(r.status, 0);
+	MACSSH(&r, "-F", "none", "-G", "-o", "RemoteCommand=ls", "h", "", "");
+	CHECK_EQ(r.status, 255);
 	MACSSH(&r, "-F", "none", "-G", "-oForwardAgent=yes", "h");
 	CHECK_EQ(r.status, 255);
 	has(r.err, "not in macSSH yet: ForwardAgent takes no");

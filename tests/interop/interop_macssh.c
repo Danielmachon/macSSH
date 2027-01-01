@@ -767,6 +767,19 @@ TEST(session)
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "hello\nthere\ndone\n"));
 
+	/* An empty command is none: a shell, which reads what to do. */
+	f = fopen(path, "w");
+	CHECK(f && fputs("echo shell; exit 7\n", f) >= 0);
+
+	if (f)
+		fclose(f);
+
+	stdin_path = path;
+	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST, "");
+	stdin_path = NULL;
+	CHECK_EQ(r.status, 7);
+	has(r.out, "shell\n");
+
 	/* A variable SendEnv names, which sshd takes. */
 	envp[2] = var;
 	MACSSH(&r, "-o", proxy("session", "AcceptEnv MACSSH_TEST\n", log),

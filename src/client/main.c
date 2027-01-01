@@ -124,6 +124,7 @@ struct args {
 	const char *user;	/* -l or user@, whichever came first */
 	char *host;
 	char **command;		/* NULL-terminated, maybe empty */
+	char *line;		/* the command in one; NULL if empty */
 	int tty;		/* -t, -tt, -T; CONFIG_UNSET if none */
 	/* -o and -p, in their order, the first value of each counting. */
 	struct opt *opts;
@@ -538,7 +539,7 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 	}
 
 	/* As OpenSSH: one or the other. */
-	if (*a->command && cfg->remote_command) {
+	if (a->line && cfg->remote_command) {
 		log_err("there is a command, and RemoteCommand %s: only one "
 			"can run", cfg->remote_command);
 		return -EINVAL;
@@ -617,32 +618,36 @@ static bool want_tty(enum config_tty mode, bool command)
 	}
 }
 
-/* The command's words, joined by spaces as OpenSSH joins them. */
-static char *join(char **words)
+/*
+ * The words of the command as one line, as ssh sends them. An empty one
+ * is none, as there: a shell is what it stands for.
+ */
+static int join(struct args *a)
 {
-	size_t len = 0;
-	char *s;
+	size_t len = 1;
 
-	if (!*words)
-		return NULL;
-
-	for (char **w = words; *w; w++)
+	for (char **w = a->command; *w; w++)
 		len += strlen(*w) + 1;
 
-	s = malloc(len);
-	if (!s)
-		return NULL;
+	a->line = malloc(len);
+	if (!a->line)
+		return -ENOMEM;
 
-	s[0] = '\0';
+	a->line[0] = '\0';
 
-	for (char **w = words; *w; w++) {
-		if (w != words)
-			strcat(s, " ");
+	for (char **w = a->command; *w; w++) {
+		if (w != a->command)
+			strcat(a->line, " ");
 
-		strcat(s, *w);
+		strcat(a->line, *w);
 	}
 
-	return s;
+	if (!a->line[0]) {
+		free(a->line);
+		a->line = NULL;
+	}
+
+	return 0;
 }
 
 /* Log in and run the session: the exit status. */
@@ -650,11 +655,10 @@ static int session(struct conn *c, const struct args *a)
 {
 	enum config_tty mode = a->tty != CONFIG_UNSET ? a->tty :
 						       c->cfg->request_tty;
-	int err = login_run(c), ret;
 	struct session_opts o = {
 		.in = STDIN_FILENO, .out = STDOUT_FILENO, .err = STDERR_FILENO,
 	};
-	char *command;
+	int err = login_run(c);
 
 	/* Refusals are said as they come; the connection's errors not. */
 	if (err && err != -EACCES && err != -ENOKEY && err != -ENOTSUP &&
@@ -664,18 +668,10 @@ static int session(struct conn *c, const struct args *a)
 	if (err)
 		return EXIT_ERROR;
 
-	command = join(a->command);
-	if (*a->command && !command) {
-		log_err("%s", strerror(ENOMEM));
-		return EXIT_ERROR;
-	}
-
-	o.command = command ? command : c->cfg->remote_command;
+	o.command = a->line ? a->line : c->cfg->remote_command;
 	o.tty = want_tty(mode, o.command);
-	ret = session_run(c, &o);
-	free(command);
 
-	return ret;
+	return session_run(c, &o);
 }
 
 /* Connect as @a asks, and say what came of it. Returns the exit code. */
@@ -803,6 +799,8 @@ int main(int argc, char **argv)
 		ret = run_selftest();
 	} else if (a.query) {
 		ret = answer_query(a.query);
+	} else if (join(&a)) {
+		log_err("%s", strerror(ENOMEM));
 	} else {
 		if (a.level >= 0)
 			log_set_level(config_log_level(a.level));
@@ -815,6 +813,7 @@ int main(int argc, char **argv)
 		}
 	}
 
+	free(a.line);
 	free(a.opts);
 
 	return ret;
