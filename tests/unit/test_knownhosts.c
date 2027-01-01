@@ -750,6 +750,7 @@ TEST(replace)
 	static char before[FILE_MAX], longline[KH_LINE_MAX + 2];
 	char want[FILE_MAX], old[PATH_SIZE + sizeof(".old")];
 	struct kh_result r;
+	struct stat st;
 	const char *f;
 	bool changed;
 	size_t n;
@@ -817,6 +818,17 @@ TEST(replace)
 			    &changed), -ENOENT);
 	CHECK(!changed);
 	CHECK(access(old, F_OK));
+
+	/* A link, and what it leads to, stay as they are. */
+	f = put_keys("replace", "example.com " T KA "\n");
+	strcpy(before, slurp(f));
+	CHECK_EQ(symlink(f, old), 0);
+	CHECK_EQ(kh_replace(old, "example.com", key_b, 1, true, false,
+			    &changed), -ELOOP);
+	CHECK(!changed);
+	CHECK(!lstat(old, &st) && S_ISLNK(st.st_mode));
+	CHECK(!strcmp(slurp(f), before));
+	unlink(old);
 }
 
 static void make_key(uint8_t *pub, char *b64)

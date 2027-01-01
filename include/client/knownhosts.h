@@ -167,7 +167,8 @@ int kh_scan(const char *const *files, size_t n, const char *name,
  * none, hashed if @hash. Only lines for the host alone are touched; the
  * rest, other key types included, stay as they are. As OpenSSH, through
  * a new file renamed over it, the old one kept as @file.old. Sets
- * @changed. -ENOENT if there is no @file.
+ * @changed. -ENOENT if there is no @file, and -ELOOP for a symbolic
+ * link, which the new file would take the place of.
  */
 int kh_replace(const char *file, const char *name, const uint8_t *keys,
 	       size_t n_keys, bool add, bool hash, bool *changed);

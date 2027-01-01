@@ -549,6 +549,44 @@ TEST(first_file_fails)
 	remove_second();
 }
 
+/* A known_hosts that is kept elsewhere and linked to is left alone. */
+TEST(links)
+{
+	char real[PATH_SIZE], text[2 * TEXT_MAX];
+	static const int one[] = { 1, -1 };
+	struct stat st;
+	int idx[KEYS];
+	struct side s;
+
+	/* The first: then nothing is changed. */
+	snprintf(real, sizeof(real), "%s/real", dir);
+	put_file(real, "# mine\n");
+	unlink(known);
+	CHECK_EQ(symlink(real, known), 0);
+	rotate_second("# mine\n");
+	CHECK(!lstat(known, &st) && S_ISLNK(st.st_mode));
+
+	/* The second: the first is updated. */
+	unlink(known);
+	snprintf(text, sizeof(text), "%s\n", line[0]);
+	put_known(text);
+	snprintf(text, sizeof(text), "%s\n", line[2]);
+	put_file(real, text);
+	CHECK_EQ(symlink(real, known2), 0);
+	setup(&s, NULL);
+	listen_in();
+	CHECK_EQ(OFFER(&s, 0, 1), 0);
+	CHECK_EQ(asked(&s, idx), 1);
+	CHECK_EQ(prove(&s, one, -1, false), 0);
+	CHECK(!strstr(heard(), "cannot update"));
+	CHECK(!lstat(known2, &st) && S_ISLNK(st.st_mode));
+	CHECK(!strcmp(slurp_file(real), text));
+	snprintf(text, sizeof(text), "%s\n%s\n", line[0], line[1]);
+	CHECK(!strcmp(slurp(), text));
+	teardown(&s);
+	unlink(known2);
+}
+
 /* An old key goes without a proof, as nothing is added. */
 TEST(remove)
 {
@@ -597,6 +635,7 @@ int main(void)
 	RUN(added_and_files);
 	RUN(second_file_missing);
 	RUN(first_file_fails);
+	RUN(links);
 
 	for (int i = 0; i < KEYS; i++)
 		crypto_sig_key_free(priv[i]);

@@ -125,8 +125,10 @@ static void rewrite(const struct hostkeys *h, const struct conn *c)
 		int err = kh_replace(f->path[i], c->name, h->keys[0], h->n,
 				     !i, c->cfg->hash_known_hosts, &changed);
 
-		if (err == -ENOENT)
-			log_debug("%s: no such file: not updated", f->path[i]);
+		if (err == -ENOENT || err == -ELOOP)
+			log_debug("%s: %s: not updated", f->path[i],
+				  err == -ENOENT ? "no such file" :
+						   "a symbolic link");
 		else if (err)
 			log_warn("%s: cannot update the host keys of %s: %s",
 				 f->path[i], c->name, strerror(-err));
