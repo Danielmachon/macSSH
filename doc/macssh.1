@@ -323,8 +323,10 @@ Other OpenSSH keywords that macssh does not have yet are passed over.
 The agent's socket:
 .B SSH_AUTH_SOCK
 (the default) for the one that variable names,
+.BI $ NAME
+for the one that another names, and
 .B none
-for no agent.
+for no agent, as for a variable that is not set.
 Takes tokens.
 .TP
 .BI SendEnv " pattern ..."
@@ -471,6 +473,18 @@ So a
 .B User
 that they change may hold no blank and none of the characters that a
 shell treats apart, like one on the command line.
+.PP
+All of these but
+.B HostName
+and the two commands also take
+.BR ${ \fIVARIABLE\fP } ,
+the value of a variable of the environment.
+It is an error if the variable is not set.
+A
+.B User
+given with
+.B -o
+does not take it.
 .SH PROTOCOL
 macssh offers these algorithms and extensions, and no others:
 .TP

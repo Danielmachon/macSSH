@@ -1126,6 +1126,29 @@ static int default_files(struct config_files *f, const char *const *paths,
 	return 0;
 }
 
+/* An agent's socket that $NAME names, where ssh -G shows that name only. */
+static int agent_variable(struct config *c)
+{
+	const char *name = c->identity_agent + 1, *value;
+	char *copy = NULL;
+
+	if (!*name || name[strspn(name, VARIABLE_CHARS)])
+		return config_error(c, "IdentityAgent: %s names no variable",
+				    c->identity_agent);
+
+	value = getenv(name);
+	if (value) {
+		copy = strdup(value);
+		if (!copy)
+			return -ENOMEM;
+	}
+
+	free(c->identity_agent);
+	c->identity_agent = copy;
+
+	return 0;
+}
+
 /* What ssh -G prints as it is written, and so is expanded only to connect. */
 static int expand_rest(struct config *c, struct tokens *t, const char *home)
 {
@@ -1133,7 +1156,7 @@ static int expand_rest(struct config *c, struct tokens *t, const char *home)
 
 	if (c->proxy_command)
 		err = expand(c, "ProxyCommand", &c->proxy_command, t,
-			     TOKENS_PROXY);
+			     TOKENS_PROXY, false);
 
 	for (size_t i = 0; !err && i < c->global_known_hosts.n; i++)
 		err = expand_home(c, &c->global_known_hosts.path[i], home);
@@ -1141,6 +1164,9 @@ static int expand_rest(struct config *c, struct tokens *t, const char *home)
 	for (size_t i = 0; !err && i < c->identities.n; i++)
 		err = expand_path(c, "IdentityFile", &c->identities.item[i],
 				  t);
+
+	if (!err && c->identity_agent && c->identity_agent[0] == '$')
+		err = agent_variable(c);
 
 	return err;
 }
@@ -1219,13 +1245,13 @@ static int one_spelling(char **name)
 	return 0;
 }
 
-/* The User of the configuration, checked as @user if tokens made it. */
+/* The User of the configuration, checked as @user if it was expanded. */
 static int expand_user(struct config *c, struct tokens *t)
 {
-	bool check = strchr(c->user, '%');
+	bool check = strchr(c->user, '%') || strstr(c->user, VARIABLE_START);
 	int err;
 
-	err = expand(c, "User", &c->user, t, TOKENS_USER);
+	err = expand(c, "User", &c->user, t, TOKENS_USER, true);
 	if (err)
 		return err;
 
@@ -1281,7 +1307,8 @@ int config_finish(struct config *c, const char *host, const char *user,
 
 	/* Only a HostName given is expanded: a host may hold a %. */
 	if (c->host_name)
-		err = expand(c, "HostName", &c->host_name, &t, TOKENS_HOST);
+		err = expand(c, "HostName", &c->host_name, &t,
+			     TOKENS_HOST, false);
 	else
 		err = set_string(&c->host_name, host);
 
@@ -1316,7 +1343,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 
 	if (!err && c->remote_command)
 		err = expand(c, "RemoteCommand", &c->remote_command, &t,
-			     TOKENS_ALL);
+			     TOKENS_ALL, false);
 
 	/* As OpenSSH: only for the user's known_hosts, not files of choice. */
 	if (c->update_host_keys < 0)

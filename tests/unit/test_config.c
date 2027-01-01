@@ -1136,6 +1136,109 @@ TEST(expanded_once)
 	config_free(&c);
 }
 
+/* ${VARIABLE}: not in commands, where the shell has its own. */
+TEST(variables)
+{
+	static const struct {
+		const char *line, *want;
+	} bad[] = {
+		{ "User ${MACSSH_NONE}", "User: the variable MACSSH_NONE" },
+		{ "User ${", "User: ${ is not ${VARIABLE}" },
+		{ "IdentityAgent /${}", "IdentityAgent: ${} is not ${VAR" },
+		{ "IdentityFile ~/${MACSSH_A", "IdentityFile: ${MACSSH_A is" },
+		{ "IdentityFile /${MACSSH_A}%", "IdentityFile: unknown" },
+		{ "User ${MACSSH_A}\\", "not a user name" },
+		{ "IdentityAgent $", "IdentityAgent: $ names no variable" },
+		{ "IdentityAgent $A-B", "IdentityAgent: $A-B names no" },
+	};
+	struct config c;
+
+	CHECK_EQ(setenv("MACSSH_A", "a%h${B}", 1), 0);
+	CHECK_EQ(setenv("MACSSH_EMPTY", "", 1), 0);
+	unsetenv("MACSSH_NONE");
+
+	/* What it holds is not expanded again. */
+	config_init(&c);
+	parse(&c, "IdentityFile ~/${MACSSH_A}/%u$x$\n"
+		  "IdentityAgent /${MACSSH_EMPTY}.sock\n"
+		  "UserKnownHostsFile /${MACSSH_A}${MACSSH_A}\n"
+		  "RemoteCommand echo ${HOME}\nProxyCommand nc ${HOME}\n"
+		  "HostName ${home}\n", "h", 0, NULL);
+	CHECK_EQ(finish(&c, "h"), 0);
+	CHECK(!strcmp(c.identities.item[0], "/home/u/a%h${B}/u$x$"));
+	CHECK(!strcmp(c.identity_agent, "/.sock"));
+	CHECK(!strcmp(c.user_known_hosts.path[0], "/a%h${B}a%h${B}"));
+	CHECK(!strcmp(c.remote_command, "echo ${HOME}"));
+	CHECK(!strcmp(c.proxy_command, "nc ${HOME}"));
+	CHECK(!strcmp(c.host_name, "${home}"));
+	config_free(&c);
+
+	/* Nor is the home directory. */
+	config_init(&c);
+	parse(&c, "IdentityFile ~/k\n", "h", 0, NULL);
+	CHECK_EQ(config_finish(&c, "h", NULL, "/h${MACSSH_A}", "u"), 0);
+	CHECK(!strcmp(c.identities.item[0], "/h${MACSSH_A}/k"));
+	config_free(&c);
+
+	/* A User of -o does not take them. */
+	config_init(&c);
+	CHECK_EQ(config_option(&c, "User=${MACSSH_EMPTY}u"), 0);
+	CHECK_EQ(finish(&c, "h"), -EINVAL);
+	CHECK(strstr(c.err, "${MACSSH_EMPTY}u: not a user name"));
+	config_free(&c);
+
+	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+		config_init(&c);
+		parse(&c, bad[i].line, "h", 0, NULL);
+		CHECK_EQ(finish(&c, "h"), -EINVAL);
+
+		if (!strstr(c.err, bad[i].want))
+			fprintf(stderr, "%s: %s\n", bad[i].line, c.err);
+
+		CHECK(strstr(c.err, bad[i].want));
+		config_free(&c);
+	}
+
+	unsetenv("MACSSH_A");
+	unsetenv("MACSSH_EMPTY");
+}
+
+/* $NAME, the older form for an agent's socket, and a ${NAME} of none. */
+TEST(agent_variable)
+{
+	static const struct {
+		const char *line, *value, *want;
+		bool as_written;
+	} agents[] = {
+		{ "IdentityAgent $MACSSH_A", "/a%h${B}", "/a%h${B}", false },
+		{ "IdentityAgent $MACSSH_A", "/a", "$MACSSH_A", true },
+		{ "IdentityAgent $MACSSH_A", NULL, NULL, false },
+		{ "IdentityAgent $MACSSH_A", NULL, "$MACSSH_A", true },
+		{ "IdentityAgent ${MACSSH_A}", "none", NULL, false },
+		{ "IdentityAgent ${MACSSH_A}", "none", NULL, true },
+	};
+	struct config c;
+
+	for (size_t i = 0; i < ARRAY_SIZE(agents); i++) {
+		const char *want = agents[i].want;
+
+		unsetenv("MACSSH_A");
+
+		if (agents[i].value)
+			CHECK_EQ(setenv("MACSSH_A", agents[i].value, 1), 0);
+
+		config_init(&c);
+		parse(&c, agents[i].line, "h", 0, NULL);
+		c.as_written = agents[i].as_written;
+		CHECK_EQ(finish(&c, "h"), 0);
+		CHECK_EQ(!c.identity_agent, !want);
+		CHECK(!want || !strcmp(c.identity_agent, want));
+		config_free(&c);
+	}
+
+	unsetenv("MACSSH_A");
+}
+
 /*
  * What OpenSSH has and macSSH not yet, where passing over a line would
  * change which lines apply, where macssh connects or which host keys it
@@ -1464,6 +1567,8 @@ int main(void)
 	RUN(tokens);
 	RUN(token_sets);
 	RUN(expanded_once);
+	RUN(variables);
+	RUN(agent_variable);
 
 	return test_result();
 }

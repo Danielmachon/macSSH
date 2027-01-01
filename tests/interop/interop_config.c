@@ -275,16 +275,19 @@ TEST(tokens)
 		"  HostName %h.Example.org\n"
 		"  User %u-%k-%n\n"
 		"  Port 2222\n"
-		"  RemoteCommand %C %d %h %i %j %k %L %l %n %p %r %u %%\n"
-		"  UserKnownHostsFile /kh/%C /%l/%u ~/%h/%p\n"
-		"  IdentityAgent ~/%r/%n.sock\n"
-		"  IdentityFile ~/%r/%n\n"
+		"  RemoteCommand %C %d %h %i %j %k %L %l %n %p %r %u %% "
+		"${HOME}\n"
+		"  UserKnownHostsFile /kh/%C /%l/%u ~/%h/%p ${HOME}/${PATH}\n"
+		"  IdentityAgent ~/%r/${HOME}/%n.sock\n"
+		"  IdentityFile ~/%r/${HOME}\n"
 		COMMON;
 
 	compare(text, (const char *const[]){ "a", NULL },
 		"hostname a.example.org");
 	compare(text, (const char *const[]){ "b@a", NULL }, "user b");
 	compare(text, (const char *const[]){ "-p23", "a", NULL }, "port 23");
+	compare("IdentityAgent $NOT_SET\n" COMMON,
+		(const char *const[]){ "a", NULL }, "identityagent $NOT_SET");
 }
 
 TEST(command_line)
