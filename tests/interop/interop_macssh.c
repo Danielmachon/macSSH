@@ -112,8 +112,8 @@ static void make_argv(char **argv, const char *const *args)
 
 /* What a run reads as its stdin; NULL for /dev/null. */
 static const char *stdin_path;
-/* Run with stderr closed, and stdin too. */
-static bool closed_err, closed_in;
+/* Run with stderr closed, and stdin too, or with stdout on a full disk. */
+static bool closed_err, closed_in, full_out;
 /* What is typed on a run's terminal at once. */
 static const char *pty_input;
 
@@ -161,6 +161,9 @@ static void run(struct result *res, const char *const *args)
 
 		if (closed_err)
 			close(STDERR_FILENO);
+
+		if (full_out)
+			dup2(open("/dev/full", O_WRONLY), STDOUT_FILENO);
 
 		execve(macssh_path, argv, envp);
 		_exit(EXIT_FAILURE);
@@ -1361,6 +1364,30 @@ TEST(closed_fds)
 	closed_in = false;
 }
 
+/*
+ * On a full disk the status is 255 though the command ends with 0, for
+ * output that fits into one message as for more than the window.
+ */
+TEST(full_disk)
+{
+	static const char *const cmds[] = {
+		"echo ok", "head -c 10000000 /dev/zero; exit 0",
+	};
+	char log[PATH_SIZE];
+	struct result r;
+
+	full_out = true;
+
+	for (size_t i = 0; i < ARRAY_SIZE(cmds); i++) {
+		MACSSH(&r, "-o", proxy("full-disk", NULL, log), "-o",
+		       identity, HOST, cmds[i]);
+		CHECK_EQ(r.status, 255);
+		has(r.err, "stdout: No space left on device");
+	}
+
+	full_out = false;
+}
+
 /* Its reader gone, the command is ended, and nothing is said of it. */
 TEST(reader_gone)
 {
@@ -1483,6 +1510,7 @@ int main(int argc, char **argv)
 	RUN(pixels);
 	RUN(resize_rekey);
 	RUN(descriptors);
+	RUN(full_disk);
 	RUN(reader_gone);
 	RUN(closed_fds);
 	RUN(fatal_signal);

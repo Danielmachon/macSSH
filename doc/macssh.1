@@ -276,6 +276,9 @@ Only whole messages count, as anyone on the way could send a few bytes.
 A server so slow that one message of 32 KiB takes longer than all the
 keepalives is therefore taken as lost: with 15 seconds and the default
 count that is below about 550 bytes a second.
+.IP
+The keepalives begin after the login. A server that goes silent during
+the login is waited for without a limit.
 .TP
 .BI ServerAliveCountMax " count"
 How many keepalives may go unanswered before the connection is taken
@@ -303,8 +306,15 @@ strict key exchange, or for its host key, changed, revoked or not
 accepted.
 .TP
 .B 255
-Any other error: usage, configuration, the connection, login, or the
-remote command ended by a signal.
+Any other error: usage, configuration, the connection, login, standard
+output that could not be written, or the remote command ended by a
+signal.
+.PP
+If standard output cannot be written, as on a full disk, it is 255
+whatever the command's status is, as some of the output is missing. If
+it is a pipe whose reader has left, as with
+.BR head (1),
+the status is the command's.
 .PP
 If the connection is lost when the command has ended and all of its output
 has come, macssh says so, and the exit status is still the command's. If
