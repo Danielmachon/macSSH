@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "client/config.h"
+#include "client/expand.h"
 #include "core/kex.h"
 #include "util/log.h"
 #include "util/match.h"
@@ -23,8 +24,6 @@
 
 #define DECIMAL		10
 #define ASCII_DEL	0x7f
-/* How much an expansion's room grows when it runs out. */
-#define EXPAND_GROWTH	2
 /* Who besides us may write to the file. */
 #define WRITABLE_BY_OTHERS	0022
 /* The most names a keyword takes; a NULL name ends a shorter list. */
@@ -348,6 +347,17 @@ static int fail(struct config *c, const struct where *w, const char *fmt,
 
 	va_start(ap, fmt);
 	vsnprintf(c->err + n, sizeof(c->err) - n, fmt, ap);
+	va_end(ap);
+
+	return -EINVAL;
+}
+
+int config_error(struct config *c, const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(c->err, sizeof(c->err), fmt, ap);
 	va_end(ap);
 
 	return -EINVAL;
@@ -1097,104 +1107,6 @@ out:
 	return err;
 }
 
-/* What the % tokens of a string stand for. */
-struct tokens {
-	const char *h, *n, *p, *r;
-	const char *allowed;
-};
-
-static const char *token(const struct tokens *t, char k)
-{
-	if (!strchr(t->allowed, k))
-		return NULL;
-
-	switch (k) {
-	case 'h':
-		return t->h;
-	case 'n':
-		return t->n;
-	case 'p':
-		return t->p;
-	case 'r':
-		return t->r;
-	}
-
-	return NULL;
-}
-
-/* Replace *@s by its expansion, or fail naming @what. */
-static int expand(struct config *c, const char *what, char **s,
-		  const struct tokens *t)
-{
-	size_t len = 0, cap = strlen(*s) + 1;
-	char *out = malloc(cap);
-
-	if (!out)
-		return -ENOMEM;
-
-	for (const char *p = *s; *p; p++) {
-		const char *add = p;
-		size_t n = 1;
-
-		if (*p == '%') {
-			add = p[1] == '%' ? "%" : token(t, p[1]);
-			if (!add) {
-				free(out);
-				return fail(c, &(struct where){ 0 },
-					    "%s: unknown token %%%.1s", what,
-					    p + 1);
-			}
-
-			n = strlen(add);
-			p++;
-		}
-
-		if (len + n + 1 > cap) {
-			char *more;
-
-			cap = EXPAND_GROWTH * (len + n + 1);
-			more = realloc(out, cap);
-
-			if (!more) {
-				free(out);
-				return -ENOMEM;
-			}
-
-			out = more;
-		}
-
-		memcpy(out + len, add, n);
-		len += n;
-	}
-
-	out[len] = '\0';
-	free(*s);
-	*s = out;
-
-	return 0;
-}
-
-/* A leading ~/ becomes @home; ~user is not taken. */
-static int tilde(struct config *c, char **path, const char *home)
-{
-	char *p = *path, *out;
-
-	if (p[0] != '~')
-		return 0;
-
-	if (p[1] && p[1] != '/')
-		return fail(c, &(struct where){ 0 }, "%s: ~user is not taken",
-			    p);
-
-	if (asprintf(&out, "%s%s", home, p + 1) < 0)
-		return -ENOMEM;
-
-	free(p);
-	*path = out;
-
-	return 0;
-}
-
 static int default_files(struct config_files *f, const char *const *paths,
 			 size_t n)
 {
@@ -1224,10 +1136,10 @@ static int expand_rest(struct config *c, const struct tokens *t,
 		err = expand(c, "ProxyCommand", &c->proxy_command, t);
 
 	for (size_t i = 0; !err && i < c->global_known_hosts.n; i++)
-		err = tilde(c, &c->global_known_hosts.path[i], home);
+		err = expand_home(c, &c->global_known_hosts.path[i], home);
 
 	for (size_t i = 0; !err && i < c->identities.n; i++)
-		err = tilde(c, &c->identities.item[i], home);
+		err = expand_home(c, &c->identities.item[i], home);
 
 	return err;
 }
@@ -1382,7 +1294,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 				    ARRAY_SIZE(global_files));
 
 	for (size_t i = 0; !err && i < c->user_known_hosts.n; i++)
-		err = tilde(c, &c->user_known_hosts.path[i], home);
+		err = expand_home(c, &c->user_known_hosts.path[i], home);
 
 	if (!err && !c->identities.n)
 		err = add_item(c, &w, &c->identities, "IdentityFile",
@@ -1392,7 +1304,7 @@ int config_finish(struct config *c, const char *host, const char *user,
 		err = set_string(&c->identity_agent, CONFIG_AGENT_FROM_ENV);
 
 	if (!err && c->identity_agent)
-		err = tilde(c, &c->identity_agent, home);
+		err = expand_home(c, &c->identity_agent, home);
 
 	if (!err && !c->as_written)
 		err = expand_rest(c, &t, home);

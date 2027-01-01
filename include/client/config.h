@@ -147,6 +147,10 @@ int config_parse(struct config *c, const char *text, size_t len,
 int config_read(struct config *c, const char *path, const char *host,
 		bool required);
 
+/* Say in @c->err what is wrong with a value: -EINVAL. */
+int config_error(struct config *c, const char *fmt, ...)
+	__attribute__((format(printf, 2, 3)));
+
 /*
  * Fill in what was not set, with @host and @user (NULL if none) as the
  * command line gave them, our @home directory and @login name: @user
