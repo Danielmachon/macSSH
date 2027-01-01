@@ -8,7 +8,8 @@ identity with a post-quantum host key (ssh-mldsa44-ed25519). Servers
 that cannot do both are refused, with a message saying what they lack.
 In practice that means OpenSSH 10.6 or newer with an ML-DSA host key.
 
-macSSH 0.1 is the first release. Its supported features are below.
+macSSH 0.1.1 corrects faults of 0.1, the first release, and has the same
+features. They are below.
 
 ## Supported features
 

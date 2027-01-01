@@ -14,7 +14,7 @@
 #                      CHECKPATCH_RANGE (master..HEAD); any output fails
 # make V=1             show the full commands
 
-VERSION := 0.1
+VERSION := 0.1.1
 
 SAN	?= 0
 WERROR	?= 1
