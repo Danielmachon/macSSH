@@ -751,6 +751,7 @@ TEST(replace)
 	char want[FILE_MAX], old[PATH_SIZE + sizeof(".old")];
 	struct kh_result r;
 	const char *f;
+	bool changed;
 	size_t n;
 
 	f = put_keys("replace", "# kept\r\nexample.com " T KA "\n"
@@ -809,8 +810,13 @@ TEST(replace)
 	CHECK(replace(f, bc, 2, false, false));
 	CHECK(n && !slurp(f)[0]);
 
-	/* No file: nothing to do. */
-	CHECK(!replace("/nonexistent/known_hosts", bc, 2, true, false));
+	/* No file: none is made. */
+	snprintf(old, sizeof(old), "%s/none", dir);
+	changed = true;
+	CHECK_EQ(kh_replace(old, "example.com", key_b, 1, true, false,
+			    &changed), -ENOENT);
+	CHECK(!changed);
+	CHECK(access(old, F_OK));
 }
 
 static void make_key(uint8_t *pub, char *b64)

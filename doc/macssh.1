@@ -208,6 +208,9 @@ Take the host keys the server lists after login and proves it holds,
 and remove from known_hosts the host's ML-DSA keys it no longer lists.
 Only for a host whose key came from the user's known_hosts, on lines
 that name it alone; lines with other key types are never touched.
+New keys go to the first file of
+.BR UserKnownHostsFile .
+If it is missing or cannot be changed, the others stay as they are.
 Default yes, unless
 .B UserKnownHostsFile
 names other files than

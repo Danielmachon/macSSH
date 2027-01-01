@@ -5,9 +5,11 @@
  */
 
 #include <errno.h>
+#include <glob.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "test.h"
@@ -91,6 +93,37 @@ static const uint8_t *sent(struct side *s, size_t *len)
 	CHECK_EQ(packet_out_done(&s->c.p, n), 0);
 
 	return packet_next(&s->peer, &pl, len) ? NULL : pl;
+}
+
+/* Keep what goes to stderr, warnings too, until heard() gives it. */
+static FILE *heard_file;
+static int heard_fd;
+
+static void listen_in(void)
+{
+	heard_file = tmpfile();
+	heard_fd = dup(STDERR_FILENO);
+	CHECK(heard_file && heard_fd >= 0);
+	fflush(stderr);
+	dup2(fileno(heard_file), STDERR_FILENO);
+	log_set_level(LOG_WARN);
+}
+
+static const char *heard(void)
+{
+	static char text[TEXT_MAX];
+	size_t n;
+
+	log_set_level(LOG_ERR);
+	fflush(stderr);
+	dup2(heard_fd, STDERR_FILENO);
+	close(heard_fd);
+	rewind(heard_file);
+	n = fread(text, 1, sizeof(text) - 1, heard_file);
+	text[n] = '\0';
+	fclose(heard_file);
+
+	return text;
 }
 
 static void put_file(const char *path, const char *text)
@@ -416,6 +449,106 @@ TEST(added_and_files)
 	teardown(&s);
 }
 
+/* Key 2 is only to go, and in the second file: it stays. */
+static void remove_second(void)
+{
+	char text[2 * TEXT_MAX];
+	int idx[KEYS];
+	struct side s;
+
+	snprintf(text, sizeof(text), "%s\n%s\n", line[0], line[2]);
+	put_file(known2, text);
+	setup(&s, NULL);
+	s.c.kh.at.file = s.cfg.user_known_hosts.path[1];
+	CHECK_EQ(OFFER(&s, 0), 0);
+	CHECK_EQ(asked(&s, idx), 0);
+	CHECK(!strcmp(slurp_file(known2), text));
+	teardown(&s);
+}
+
+/*
+ * The server has key 1 now, and not key 2 any more, which only the second
+ * file has: that one goes only once the first file has the new one.
+ */
+static void rotate_second(const char *first)
+{
+	static const int one[] = { 1, -1 };
+	char text[2 * TEXT_MAX];
+	int idx[KEYS];
+	struct side s;
+
+	snprintf(text, sizeof(text), "%s\n%s\n", line[0], line[2]);
+	put_file(known2, text);
+	setup(&s, NULL);
+	s.c.kh.at.file = s.cfg.user_known_hosts.path[1];
+	CHECK_EQ(OFFER(&s, 0, 1), 0);
+	CHECK_EQ(asked(&s, idx), 1);
+	CHECK_EQ(prove(&s, one, -1, false), 0);
+	CHECK(!strcmp(slurp(), first));
+	CHECK(!strcmp(slurp_file(known2), text));
+	teardown(&s);
+}
+
+/* A file that is not there, as known_hosts2 mostly is not, is no matter. */
+TEST(second_file_missing)
+{
+	char known3[PATH_SIZE], text[2 * TEXT_MAX];
+	static const int one[] = { 1, -1 };
+	struct config_files *f;
+	int idx[KEYS];
+	struct side s;
+
+	snprintf(text, sizeof(text), "%s\n", line[0]);
+	put_known(text);
+	snprintf(known3, sizeof(known3), "%s/known3", dir);
+	snprintf(text, sizeof(text), "%s\n", line[2]);
+	put_file(known3, text);
+	setup(&s, NULL);
+	f = &s.cfg.user_known_hosts;
+	f->path[f->n++] = strdup(known3);
+	listen_in();
+	CHECK_EQ(OFFER(&s, 0, 1), 0);
+	CHECK_EQ(asked(&s, idx), 1);
+	CHECK_EQ(prove(&s, one, -1, false), 0);
+	CHECK(!strstr(heard(), "cannot update"));
+	snprintf(text, sizeof(text), "%s\n%s\n", line[0], line[1]);
+	CHECK(!strcmp(slurp(), text));
+	CHECK(access(known2, F_OK));
+	CHECK(!strcmp(slurp_file(known3), ""));
+	teardown(&s);
+	unlink(known3);
+}
+
+TEST(first_file_fails)
+{
+	char old[PATH_SIZE + sizeof(".old")];
+	glob_t files;
+
+	/* None is there, and none is made. */
+	unlink(known);
+	rotate_second("");
+	CHECK(access(known, F_OK));
+
+	/* The one there cannot be replaced, as it cannot be kept. */
+	snprintf(old, sizeof(old), "%s.old", known);
+	unlink(old);
+	CHECK_EQ(mkdir(old, 0700), 0);
+	put_file(known, "# mine\n");
+	listen_in();
+	rotate_second("# mine\n");
+	CHECK(strstr(heard(), "cannot update the host keys of " HOST));
+	CHECK_EQ(rmdir(old), 0);
+
+	/* Nor does the new one stay beside it. */
+	snprintf(old, sizeof(old), "%s.*", known);
+	CHECK_EQ(glob(old, 0, NULL, &files), GLOB_NOMATCH);
+	globfree(&files);
+
+	/* Nor is a key that is only to go taken from the others then. */
+	unlink(known);
+	remove_second();
+}
+
 /* An old key goes without a proof, as nothing is added. */
 TEST(remove)
 {
@@ -462,6 +595,8 @@ int main(void)
 	RUN(not_updated);
 	RUN(remove);
 	RUN(added_and_files);
+	RUN(second_file_missing);
+	RUN(first_file_fails);
 
 	for (int i = 0; i < KEYS; i++)
 		crypto_sig_key_free(priv[i]);

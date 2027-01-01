@@ -779,7 +779,7 @@ int kh_replace(const char *file, const char *name, const uint8_t *keys,
 
 	in = fopen(file, "re");
 	if (!in)
-		return errno == ENOENT ? 0 : -errno;
+		return -errno;
 
 	if (fstat(fileno(in), &st))
 		err = -errno;
