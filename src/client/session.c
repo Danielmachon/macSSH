@@ -312,21 +312,36 @@ static int flush(struct run *r, int fd, struct buf *b, bool *gone)
 	return buf_consume(b, n);
 }
 
+/*
+ * Whether @err, from reading @fd, says that there is no input and never
+ * was: nohup leaves a stdin that is open for writing only, and a terminal
+ * gives EIO to a program in its background that no shell waits for.
+ */
+static bool never_read(int fd, int err)
+{
+	return err == EBADF || (err == EIO && isatty(fd));
+}
+
 static int read_in(struct run *r)
 {
 	size_t room = channel_room(&r->ch);
 	uint8_t data[CHANNEL_PACKET];
 	ssize_t n;
+	int err;
 
 	if (!r->in_ready || !may_read(r))
 		return 0;
 
 	r->in_ready = false;
 	n = read(r->o->in, data, room < sizeof(data) ? room : sizeof(data));
-	if (n < 0)
-		return errno == EAGAIN || errno == EINTR ? 0 : -errno;
+	err = errno;
+	if (n < 0 && (err == EAGAIN || err == EINTR))
+		return 0;
 
-	if (n)
+	if (n < 0 && !never_read(r->o->in, err))
+		return -err;
+
+	if (n > 0)
 		return channel_send(&r->ch, data, n);
 
 	r->in_eof = true;
