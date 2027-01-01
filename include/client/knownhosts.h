@@ -19,8 +19,12 @@
 #include "crypto/crypto.h"
 #include "util/buf.h"
 
-/* Longer lines are skipped. An ML-DSA line is about 1900 bytes. */
-#define KH_LINE_MAX	16384
+/*
+ * The longest line taken, without its newline: room for 4000 host names
+ * of 255 characters, but a file without an end does not fill the memory.
+ * A longer one is an error, as no one knows which hosts it names.
+ */
+#define KH_LINE_MAX	(1024 * 1024)
 /* "[" host "]:" port, the name a host is listed under. */
 #define KH_HOST_MAX	255
 #define KH_PORT_MAX	65535
@@ -106,8 +110,9 @@ void kh_result_init(struct kh_result *r);
  * Look @pub up for @name in @file, adding to @r, so that several files
  * can be looked in: a revoked key outweighs a known one, which
  * outweighs a changed one. An @revoked line for @plain, if that is not
- * NULL, counts as well. A missing file is not an error. Malformed and
- * overlong lines are skipped. Returns 0 or an error from reading.
+ * NULL, counts as well. A missing file is not an error, and malformed
+ * lines are skipped. Returns 0 or an error from reading, -EMSGSIZE for
+ * a line longer than KH_LINE_MAX, which has been said.
  */
 int kh_check_file(const char *file, const char *name, const char *plain,
 		  const uint8_t pub[CRYPTO_SIG_PUB_LEN], struct kh_result *r);

@@ -234,6 +234,20 @@ TEST(lists_shown)
 		 EXPLAIN_LIST_MAX + strlen("...\n"));
 }
 
+/* known_hosts with @before, a line that is too long, and @after. */
+static void put_endless(const char *before, const char *after)
+{
+	FILE *f = fopen(known, "w");
+
+	CHECK(f);
+
+	if (!f)
+		return;
+
+	fprintf(f, "%s\n#%*s\n%s\n", before, KH_LINE_MAX, "", after);
+	CHECK_EQ(fclose(f), 0);
+}
+
 /* A host known with ML-DSA that now lacks it may be under attack. */
 TEST(known_pq)
 {
@@ -261,9 +275,21 @@ TEST(known_pq)
 	has("has a post-quantum host key in ");
 	refuse(&l, KEX_BAD_SIGNATURE);
 	lacks("has a post-quantum host key in ");
+
+	/* A line that is too long hides what follows, not what it is after. */
+	put_endless(line, "");
+	refuse(&l, KEX_NO_HOST_KEY);
+	has(":1: the server no longer offers what it did");
+	lacks("could not be read");
+	put_endless("", line);
+	refuse(&l, KEX_NO_HOST_KEY);
+	has(" could not be read to its end, so it is not known whether "
+	    "example.org had a post-quantum host key before\n");
+	lacks("has a post-quantum host key in ");
 	unlink(known);
 	refuse(&l, KEX_NO_HOST_KEY);
 	lacks("has a post-quantum host key in ");
+	lacks("could not be read");
 }
 
 TEST(kex_errors)

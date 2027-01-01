@@ -539,6 +539,29 @@ TEST(probe)
 	done(&r);
 }
 
+/* A line that is too long may be for any host, and revoke its key. */
+TEST(endless_line)
+{
+	static char text[KH_LINE_MAX + KH_ENTRY_MAX];
+	char want[sizeof(user_file) + 64];
+	struct run r;
+	size_t n;
+
+	n = snprintf(text, sizeof(text), "%s#", line_for("testhost", pub));
+	memset(text + n, 'x', KH_LINE_MAX);
+	text[n + KH_LINE_MAX] = '\0';
+	put_known(text, 0600);
+	run(&r, KEXED, NULL, false);
+	CHECK_EQ(r.err, -EMSGSIZE);
+	CHECK_EQ(r.c.key, CONN_KEY_REFUSED);
+	snprintf(want, sizeof(want), "%s:2: the line is longer than %d bytes\n",
+		 user_file, KH_LINE_MAX);
+	check_said(want);
+	CHECK(!strstr(said, "cannot read "));
+	done(&r);
+	put_known(NULL, 0);
+}
+
 TEST(unreadable)
 {
 	struct run r;
@@ -1553,6 +1576,7 @@ int main(int argc, char **argv)
 	RUN(revoked_elsewhere);
 	RUN(refused);
 	RUN(probe);
+	RUN(endless_line);
 	RUN(unreadable);
 	RUN(disconnect);
 	RUN(takes_no_more);

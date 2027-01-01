@@ -12,6 +12,7 @@
 #include "client/knownhosts.h"
 #include "core/kex.h"
 #include "util/base64.h"
+#include "util/buf.h"
 #include "util/log.h"
 #include "util/match.h"
 #include "util/mem.h"
@@ -21,6 +22,8 @@
 #define ASCII_DEL	0x7f
 #define DECIMAL		10
 #define KH_PORT_SEP	"]:"
+/* For the longest line and its newline. */
+#define LINE_ROOM	(KH_LINE_MAX + 1)
 #define KH_FILE_MODE	0600
 #define KH_DIR_MODE	0700
 /* OpenSSH matches no list with a longer pattern in it (match.c). */
@@ -251,36 +254,35 @@ void kh_result_init(struct kh_result *r)
 }
 
 /*
- * The next line of @f into @buf, without its newline: 1, or 0 at the
- * end. *@skip is set if it was longer than @size and cut.
+ * The next line of @f into @b, and its length without the newline: 1, or
+ * 0 at the end. @at is where that is, before and after.
  */
-static int read_line(FILE *f, char *buf, size_t size, size_t *len,
-		     bool *skip)
+static int read_line(FILE *f, struct kh_place *at, struct buf *b, size_t *len)
 {
-	bool any = false;
-	size_t n = 0;
-	int c;
+	int c, err = 0;
 
-	*skip = false;
+	buf_reset(b);
+	at->line++;
 
-	while ((c = getc(f)) != EOF) {
-		any = true;
+	do {
+		c = getc(f);
+		if (c != EOF)
+			err = buf_put_u8(b, c);
+	} while (!err && c != EOF && c != '\n');
 
-		if (c == '\n')
-			break;
+	if (!err && ferror(f))
+		err = -EIO;
 
-		if (n < size)
-			buf[n++] = c;
-		else
-			*skip = true;
-	}
+	*len = b->len - (!err && c == '\n');
 
-	if (ferror(f))
-		return -EIO;
+	if (!err && *len > KH_LINE_MAX)
+		err = -EMSGSIZE;
 
-	*len = n;
+	if (err == -EMSGSIZE)
+		log_err("%s:%lu: the line is longer than %d bytes", at->file,
+			at->line, KH_LINE_MAX);
 
-	return any;
+	return err ? err : b->len > 0;
 }
 
 static void check_line(const struct kh_line *l, enum kh_match m,
@@ -336,9 +338,8 @@ int kh_check_file(const char *file, const char *name, const char *plain,
 {
 	struct kh_place at = { .file = file };
 	struct kh_line l;
+	struct buf b;
 	size_t len;
-	bool skip;
-	char *buf;
 	FILE *f;
 	int ret;
 
@@ -346,24 +347,12 @@ int kh_check_file(const char *file, const char *name, const char *plain,
 	if (!f)
 		return errno == ENOENT ? 0 : -errno;
 
-	buf = malloc(KH_LINE_MAX);
-	if (!buf) {
-		fclose(f);
-		return -ENOMEM;
-	}
+	buf_init(&b, LINE_ROOM);
 
-	while ((ret = read_line(f, buf, KH_LINE_MAX, &len, &skip)) > 0) {
+	while ((ret = read_line(f, &at, &b, &len)) > 0) {
 		enum kh_match m;
 
-		at.line++;
-
-		if (skip) {
-			log_debug("%s:%lu: line too long, skipped", file,
-				  at.line);
-			continue;
-		}
-
-		ret = kh_parse_line(buf, len, &l);
+		ret = kh_parse_line((const char *)b.data, len, &l);
 		if (ret < 0)
 			log_debug("%s:%lu: malformed, skipped", file, at.line);
 
@@ -379,7 +368,7 @@ int kh_check_file(const char *file, const char *name, const char *plain,
 	}
 
 	fclose(f);
-	free(buf);
+	buf_free(&b);
 
 	return ret;
 }
@@ -593,10 +582,10 @@ static void scan_line(const struct kh_line *l, struct scan_arg *a)
 
 static int scan_file(const char *file, struct scan_arg *a)
 {
+	struct kh_place at = { .file = file };
 	struct kh_line l;
+	struct buf b;
 	size_t len;
-	bool skip;
-	char *buf;
 	FILE *f;
 	int ret;
 
@@ -604,19 +593,15 @@ static int scan_file(const char *file, struct scan_arg *a)
 	if (!f)
 		return errno == ENOENT ? 0 : -errno;
 
-	buf = malloc(KH_LINE_MAX);
-	if (!buf) {
-		fclose(f);
-		return -ENOMEM;
-	}
+	buf_init(&b, LINE_ROOM);
 
-	while ((ret = read_line(f, buf, KH_LINE_MAX, &len, &skip)) > 0) {
-		if (!skip && kh_parse_line(buf, len, &l) > 0)
+	while ((ret = read_line(f, &at, &b, &len)) > 0) {
+		if (kh_parse_line((const char *)b.data, len, &l) > 0)
 			scan_line(&l, a);
 	}
 
 	fclose(f);
-	free(buf);
+	buf_free(&b);
 
 	return ret;
 }
@@ -657,9 +642,9 @@ static bool drops(const char *s, size_t len, const char *name,
 	struct kh_line l;
 	int i;
 
-	if (len > KH_LINE_MAX || kh_parse_line(s, len, &l) <= 0 ||
-	    !alone(&l) || kh_match_hosts(l.hosts, l.hosts_len, name) !=
-	    KH_LITERAL || !mldsa_key(&l, pub))
+	if (kh_parse_line(s, len, &l) <= 0 || !alone(&l) ||
+	    kh_match_hosts(l.hosts, l.hosts_len, name) != KH_LITERAL ||
+	    !mldsa_key(&l, pub))
 		return false;
 
 	i = key_index(keys, n_keys, pub);
@@ -685,21 +670,22 @@ static int copy_replacing(FILE *in, FILE *out, const char *file,
 {
 	char fp[HOSTKEY_FP_SIZE], entry[KH_ENTRY_MAX];
 	bool present[KH_UPDATE_KEYS_MAX] = { false };
+	struct kh_place at = { .file = file };
 	uint8_t pub[CRYPTO_SIG_PUB_LEN];
-	unsigned long at = 0;
-	char *line = NULL;
-	size_t size = 0;
-	int err = 0;
-	ssize_t n;
+	struct buf b;
+	size_t len;
+	int err;
 
-	while (!err && (n = getline(&line, &size, in)) >= 0) {
-		at++;
+	buf_init(&b, LINE_ROOM);
 
-		if (n && line[n - 1] == '\n')
-			n--;
+	while ((err = read_line(in, &at, &b, &len)) > 0) {
+		const char *line = (const char *)b.data;
 
-		if (!drops(line, n, name, keys, n_keys, present, pub)) {
-			err = put_line(out, line, n);
+		if (!drops(line, len, name, keys, n_keys, present, pub)) {
+			err = put_line(out, line, len);
+			if (err)
+				break;
+
 			continue;
 		}
 
@@ -707,13 +693,10 @@ static int copy_replacing(FILE *in, FILE *out, const char *file,
 
 		if (!hostkey_fingerprint(pub, fp))
 			log_info("%s:%lu: removed %s, which %s no longer has",
-				 file, at, fp, name);
+				 file, at.line, fp, name);
 	}
 
-	if (!err && ferror(in))
-		err = -EIO;
-
-	free(line);
+	buf_free(&b);
 
 	for (size_t i = 0; add && i < n_keys && !err; i++) {
 		const uint8_t *key = keys + i * CRYPTO_SIG_PUB_LEN;

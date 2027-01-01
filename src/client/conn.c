@@ -72,8 +72,11 @@ static int look_up(struct conn *c, const uint8_t *pub)
 
 			/* Without every file, a changed key could pass. */
 			if (err) {
-				log_err("cannot read %s: %s", f->path[j],
-					strerror(-err));
+				/* It has said that a line is too long. */
+				if (err != -EMSGSIZE)
+					log_err("cannot read %s: %s",
+						f->path[j], strerror(-err));
+
 				return err;
 			}
 		}

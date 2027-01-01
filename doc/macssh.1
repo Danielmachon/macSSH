@@ -308,6 +308,9 @@ The configuration.
 .TP
 .I ~/.ssh/known_hosts
 Host keys, shared with OpenSSH, which reads macssh's lines from 10.6.
+A line longer than 1048576 bytes, here or in any other known_hosts file,
+is an error, and macssh does not connect: it may be for any host, or
+revoke its key.
 .TP
 .I ~/.ssh/id_mldsa44_ed25519
 The default private key.
