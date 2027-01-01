@@ -27,10 +27,13 @@ extern char **environ;
 #define MS_PER_SEC		1000
 #define NS_PER_MS		1000000
 
-/* Signals the program must get with their default action. */
-static const int default_signals[] = {
-	SIGPIPE, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD,
-};
+/*
+ * Signals the program must get with their default action: we ignore
+ * SIGPIPE, which a pipe in it relies on, and with SIGCHLD ignored it could
+ * not wait for programs of its own. Any other it ignores as we do if our
+ * caller did, as under nohup: it has to last as long as we.
+ */
+static const int default_signals[] = { SIGPIPE, SIGCHLD };
 
 struct command_transport {
 	struct transport t;

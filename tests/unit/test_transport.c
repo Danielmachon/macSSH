@@ -988,11 +988,53 @@ static struct transport *command(const char *cmd)
 	return t;
 }
 
+/* Whether a command that is started now ignores @sig. */
+static bool command_ignores(int sig)
+{
+	unsigned long long ignored = 0;
+	char buf[256], *line;
+	struct transport *t;
+
+	t = command("grep SigIgn /proc/self/status");
+	CHECK(read_line(t, buf, sizeof(buf)) > 0);
+	line = strstr(buf, "SigIgn:");
+	CHECK(line && sscanf(line, "SigIgn: %llx", &ignored) == 1);
+	transport_close(t);
+
+	return ignored & 1ULL << (sig - 1);
+}
+
+/*
+ * The program ignores what our caller told us to ignore, as nohup does, so
+ * that it does not end before us; but neither SIGPIPE, which we ignore
+ * ourselves, nor SIGCHLD.
+ */
+TEST(command_signals)
+{
+	static const struct {
+		int sig;
+		bool kept;
+	} sigs[] = {
+		{ SIGHUP, true }, { SIGINT, true }, { SIGQUIT, true },
+		{ SIGTERM, true }, { SIGPIPE, false }, { SIGCHLD, false },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(sigs); i++) {
+		struct sigaction before;
+
+		sigaction(sigs[i].sig, NULL, &before);
+		signal(sigs[i].sig, SIG_DFL);
+		CHECK(!command_ignores(sigs[i].sig));
+		signal(sigs[i].sig, SIG_IGN);
+		CHECK_EQ(command_ignores(sigs[i].sig), sigs[i].kept);
+		sigaction(sigs[i].sig, &before, NULL);
+	}
+}
+
 /* The command transport on its own terms. */
 TEST(command_transport)
 {
-	char buf[256], *line, path[TEST_DIR_MAX + 8], cmd[2 * TEST_DIR_MAX];
-	unsigned long long ignored = ~0ULL;
+	char buf[256], path[TEST_DIR_MAX + 8], cmd[2 * TEST_DIR_MAX];
 	struct transport *t;
 	uint64_t t0;
 	pid_t pid;
@@ -1012,14 +1054,6 @@ TEST(command_transport)
 	/* Not found: the shell says so on stderr and the stream ends. */
 	t = command("/nonexistent/x 2>/dev/null");
 	CHECK_EQ(read_line(t, buf, sizeof(buf)), 0);
-	transport_close(t);
-
-	/* We ignore SIGPIPE; the program must not inherit that. */
-	t = command("grep SigIgn /proc/self/status");
-	CHECK(read_line(t, buf, sizeof(buf)) > 0);
-	line = strstr(buf, "SigIgn:");
-	CHECK(line && sscanf(line, "SigIgn: %llx", &ignored) == 1);
-	CHECK(!(ignored & 1ULL << (SIGPIPE - 1)));
 	transport_close(t);
 
 	/*
@@ -1096,6 +1130,7 @@ int main(void)
 	RUN(fd_transport);
 	RUN(tcp_transport);
 	RUN(tcp_fallback);
+	RUN(command_signals);
 	RUN(command_transport);
 	RUN(suite);
 
