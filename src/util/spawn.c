@@ -43,6 +43,10 @@ static int spawn_in(char *const *env, const char *shell, const char *command,
 	};
 	int err;
 
+	/* Under an emulator, posix_spawn() does not say that it is missing. */
+	if (access(shell, X_OK))
+		return -errno;
+
 	stop_ignoring_children();
 	sigemptyset(&none);
 

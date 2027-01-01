@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <errno.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -12,6 +13,8 @@
 #define SHELL	"/bin/sh"
 /* What the commands here count of SPAWN_DEPTH_MAX. */
 #define LEVELS	1
+/* How a program ends that could not be run. */
+#define NOT_RUN	127
 
 /* Our end of the socket, and the program's. */
 enum { OURS, ITS, ENDS };
@@ -84,10 +87,30 @@ TEST(signals)
 	}
 }
 
+TEST(no_shell)
+{
+	int err, status;
+	pid_t pid;
+
+	CHECK_EQ(spawn_shell("/nowhere/sh", "true", STDIN_FILENO, LEVELS, &pid),
+		 -ENOENT);
+
+	/* No program: an error, or, as under an emulator, a status. */
+	err = spawn_shell("/", "true", STDIN_FILENO, LEVELS, &pid);
+	if (err) {
+		CHECK_EQ(err, -EACCES);
+	} else {
+		CHECK_EQ(waitpid(pid, &status, 0), pid);
+		CHECK(WIFEXITED(status));
+		CHECK_EQ(WEXITSTATUS(status), NOT_RUN);
+	}
+}
+
 int main(void)
 {
 	RUN(status);
 	RUN(signals);
+	RUN(no_shell);
 
 	return test_result();
 }

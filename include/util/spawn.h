@@ -18,7 +18,7 @@
  * stderr, no signal blocked, and SIGPIPE, which we ignore, back at its
  * default; what was ignored when we started stays so. Its process is in
  * *@pid. SIGCHLD is not ignored by us from then on, so that waitpid()
- * can tell how the program ended.
+ * can tell how the program ended. An error if there is no such shell.
  *
  * It counts as @levels in its SPAWN_DEPTH_ENV: -EMLINK if that were too
  * many, or ours is no number, as a configuration may lead back to itself,
