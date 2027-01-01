@@ -871,7 +871,7 @@ TEST(takes_no_more)
 	while (!r.err && ms_since(&since) < WAIT_MS) {
 		CHECK_EQ(conn_global_request(&r.c, req, sizeof(req),
 					     CONN_REPLY_NONE), 0);
-		r.err = conn_wait(&r.c, NULL, 0, 200);
+		r.err = conn_wait(&r.c, NULL, 0, -1);
 	}
 
 	CHECK_EQ(r.err, -ECONNRESET);
