@@ -177,9 +177,10 @@ TEST(text)
 	CHECK_EQ(keyfile_parse(BEGIN END, strlen(BEGIN END), &k), -EBADMSG);
 
 	/* Whitespace inside the base64 is not base64. */
-	snprintf(text, sizeof(text), "%s", test_user_key);
+	n = snprintf(text, sizeof(text), "%s", test_user_key);
+	CHECK(n < sizeof(text));
 	text[strlen(BEGIN) + 5] = ' ';
-	CHECK_EQ(keyfile_parse(text, strlen(text), &k), -EBADMSG);
+	CHECK_EQ(keyfile_parse(text, n, &k), -EBADMSG);
 }
 
 static bool is_zero(const void *p, size_t n)
