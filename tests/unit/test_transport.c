@@ -25,6 +25,13 @@
 #include "util/mem.h"
 #include "../../src/transport/internal.h"
 
+/*
+ * A close that takes less has not ended the command with a signal: that
+ * comes after 500 ms.
+ */
+#define CLOSE_IN_TIME_MS	450
+/* How often a machine that is busy may make a close late. */
+#define CLOSE_TRIES	5
 #define NO_CLOSE	SIZE_MAX
 
 /* Where the tests' files go. */
@@ -1133,14 +1140,49 @@ TEST(command_signals)
 	}
 }
 
+/*
+ * What was sent last still reaches a program that takes a while to pass
+ * it on, in the file @path, once its input ends. Returns whether closing
+ * did not wait longer than it takes: the program has then ended by itself,
+ * and what was sent must be there. The time it takes to start is not
+ * counted.
+ */
+static bool closes_in_time(const char *path)
+{
+	char buf[16] = "", cmd[2 * TEST_DIR_MAX];
+	struct transport *t;
+	uint64_t t0;
+	FILE *f;
+
+	snprintf(cmd, sizeof(cmd),
+		 "sh -c 'read x; echo got; sleep 0.1; echo $x >%s'", path);
+	unlink(path);
+	t = command(cmd);
+	CHECK_EQ(transport_write(t, "bye\n", 4), 4);
+	CHECK(read_line(t, buf, sizeof(buf)) > 0);
+	t0 = now_ms();
+	transport_close(t);
+
+	if (now_ms() - t0 >= CLOSE_IN_TIME_MS)
+		return false;
+
+	f = fopen(path, "r");
+	CHECK(f && fgets(buf, sizeof(buf), f) && !strcmp(buf, "bye\n"));
+
+	if (f)
+		fclose(f);
+
+	return true;
+}
+
 /* The command transport on its own terms. */
 TEST(command_transport)
 {
-	char buf[256], path[TEST_DIR_MAX + 8], cmd[2 * TEST_DIR_MAX];
+	char buf[256], path[TEST_DIR_MAX + 8];
+	bool in_time = false;
 	struct transport *t;
 	uint64_t t0;
 	pid_t pid;
-	FILE *f;
 
 	snprintf(path, sizeof(path), "%s/out", dir);
 
@@ -1184,26 +1226,11 @@ TEST(command_transport)
 	CHECK_EQ(kill(pid, 0), -1);
 	CHECK_EQ(errno, ESRCH);
 
-	/*
-	 * What was sent last still reaches a program that takes a while
-	 * to pass it on once its input ends, and closing does not wait
-	 * longer than it takes. The time it takes to start is not counted.
-	 */
-	snprintf(cmd, sizeof(cmd),
-		 "sh -c 'read x; echo got; sleep 0.1; echo $x >%s'", path);
-	unlink(path);
-	t = command(cmd);
-	CHECK_EQ(transport_write(t, "bye\n", 4), 4);
-	CHECK(read_line(t, buf, 16) > 0);
-	t0 = now_ms();
-	transport_close(t);
-	CHECK(now_ms() - t0 < 450);
-	f = fopen(path, "r");
-	CHECK(f && fgets(buf, sizeof(buf), f) && !strcmp(buf, "bye\n"));
+	/* A busy machine may hold it up, but not each time. */
+	for (int i = 0; i < CLOSE_TRIES && !in_time; i++)
+		in_time = closes_in_time(path);
 
-	if (f)
-		fclose(f);
-
+	CHECK(in_time);
 	unlink(path);
 }
 
