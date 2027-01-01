@@ -39,12 +39,32 @@ static const char *const reasons[] = {
 	[SSH_DISCONNECT_ILLEGAL_USER_NAME] = "illegal user name",
 };
 
-static const char *reason_name(uint32_t code)
+/* Of CHANNEL_OPEN_FAILURE, RFC 4250 section 4.3. */
+static const char *const open_reasons[] = {
+	[SSH_OPEN_ADMINISTRATIVELY_PROHIBITED] = "administratively prohibited",
+	[SSH_OPEN_CONNECT_FAILED] = "connect failed",
+	[SSH_OPEN_UNKNOWN_CHANNEL_TYPE] = "unknown channel type",
+	[SSH_OPEN_RESOURCE_SHORTAGE] = "resource shortage",
+};
+
+static const char *reason_name(const char *const *names, size_t n,
+			       uint32_t code)
 {
-	if (code >= ARRAY_SIZE(reasons) || !reasons[code])
+	if (code >= n || !names[code])
 		return "unknown reason";
 
-	return reasons[code];
+	return names[code];
+}
+
+const char *explain_refused(const struct channel *ch,
+			    char buf[EXPLAIN_REFUSED_MAX])
+{
+	snprintf(buf, EXPLAIN_REFUSED_MAX, "%s (%u)%s%s%s",
+		 reason_name(open_reasons, ARRAY_SIZE(open_reasons),
+			     ch->open_failure), ch->open_failure,
+		 ch->text[0] ? ": \"" : "", ch->text, ch->text[0] ? "\"" : "");
+
+	return buf;
 }
 
 static const char *cipher_name(enum crypto_aead_alg alg)
@@ -219,7 +239,8 @@ static bool said_by_kex(const struct conn *c)
 static void say_disconnect(const struct conn *c)
 {
 	log_err("%s closed the connection: %s (%u)%s%s%s", c->name,
-		reason_name(c->disconnect_code), c->disconnect_code,
+		reason_name(reasons, ARRAY_SIZE(reasons), c->disconnect_code),
+		c->disconnect_code,
 		c->disconnect_text[0] ? ": \"" : "", c->disconnect_text,
 		c->disconnect_text[0] ? "\"" : "");
 

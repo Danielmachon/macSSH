@@ -393,6 +393,42 @@ TEST(timeouts)
 	}
 }
 
+/* Why a channel was refused, also if the server gives no words for it. */
+TEST(refused)
+{
+	char buf[EXPLAIN_REFUSED_MAX];
+	struct channel ch = { 0 };
+	static const struct {
+		uint32_t code;
+		const char *text, *says;
+	} cases[] = {
+		{ 1, "open failed",
+		  "administratively prohibited (1): \"open failed\"" },
+		{ 2, "", "connect failed (2)" },
+		{ 3, "", "unknown channel type (3)" },
+		{ 4, "full", "resource shortage (4): \"full\"" },
+		{ 0, "", "unknown reason (0)" },
+		{ 5, "", "unknown reason (5)" },
+		{ UINT32_MAX, "x", "unknown reason (4294967295): \"x\"" },
+	};
+	size_t len;
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		ch.open_failure = cases[i].code;
+		snprintf(ch.text, sizeof(ch.text), "%s", cases[i].text);
+		CHECK(!strcmp(explain_refused(&ch, buf), cases[i].says));
+	}
+
+	/* The longest text there can be, with the longest name. */
+	ch.open_failure = UINT32_MAX;
+	memset(ch.text, 'x', CHANNEL_TEXT_MAX);
+	len = strlen(explain_refused(&ch, buf));
+	CHECK(buf[len - 1] == '"');
+	ch.open_failure = 1;
+	len = strlen(explain_refused(&ch, buf));
+	CHECK(buf[len - 1] == '"');
+}
+
 TEST(errors)
 {
 	static const struct {
@@ -515,6 +551,7 @@ int main(void)
 	RUN(kex_errors);
 	RUN(disconnect);
 	RUN(timeouts);
+	RUN(refused);
 	RUN(errors);
 	RUN(verdict);
 	crypto_exit();

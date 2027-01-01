@@ -532,6 +532,7 @@ int session_run(struct conn *c, const struct session_opts *o)
 	const int std[TTY_STD_FDS] = { o->in, o->out, o->err };
 	struct run r = { .c = c, .o = o };
 	int err, ret = SESSION_EXIT_ERROR;
+	char why[EXPLAIN_REFUSED_MAX];
 
 	buf_init(&r.out, CHANNEL_WINDOW);
 	buf_init(&r.err, CHANNEL_WINDOW);
@@ -559,7 +560,8 @@ int session_run(struct conn *c, const struct session_opts *o)
 	tty_restore();
 
 	if (err == -ECONNREFUSED)
-		log_err("%s would not open a session: %s", c->name, r.ch.text);
+		log_err("%s would not open a session: %s", c->name,
+			explain_refused(&r.ch, why));
 	else if (err)
 		conn_explain(c, err);
 

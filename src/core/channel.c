@@ -11,8 +11,6 @@
 #define LOCAL_ID		0
 /* RFC 4254 section 5.2: the one kind of extended data. */
 #define EXTENDED_STDERR		1
-/* Section 5.1: why an open the server asks for is refused. */
-#define OPEN_PROHIBITED		1
 /* A DATA message: its type, the channel and the data's length. */
 #define DATA_HEADER		(1 + 2 * BUF_U32_LEN)
 /* What a request of ours holds besides its own fields. */
@@ -329,7 +327,7 @@ static int refuse_open(struct channel *ch, struct rd *r)
 		err = buf_put_u32(&b, sender);
 
 	if (!err)
-		err = buf_put_u32(&b, OPEN_PROHIBITED);
+		err = buf_put_u32(&b, SSH_OPEN_ADMINISTRATIVELY_PROHIBITED);
 
 	if (!err)
 		err = buf_put_cstring(&b, "");
