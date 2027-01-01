@@ -15,6 +15,9 @@
 # of their own. Docker and Ubuntu's AppArmor refuse them, so the jobs that
 # run make check or make interop on the machine's own processor have a
 # privileged container; "deps.sh ns" does the rest.
+#
+# Each job has a time limit, several times what it takes, as a test that
+# hangs would otherwise hold it for GitHub's six hours.
 
 name: ci
 
@@ -41,6 +44,7 @@ jobs:
   check:
     name: make check (${{ matrix.name }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     container:
       image: debian:trixie
       # LeakSanitizer needs ptrace.
@@ -68,6 +72,7 @@ jobs:
   interop:
     name: make interop
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     container:
       image: debian:trixie
       options: --privileged
@@ -99,6 +104,7 @@ jobs:
     name: every commit
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     container:
       image: debian:trixie
       options: --privileged
@@ -140,6 +146,7 @@ jobs:
   fuzz:
     name: make fuzz
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
     container:
       image: debian:trixie
       options: --cap-add SYS_PTRACE
@@ -155,6 +162,7 @@ jobs:
   ct:
     name: make ct
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     container:
       image: debian:trixie
       options: --cap-add SYS_PTRACE
@@ -175,6 +183,7 @@ jobs:
   cross:
     name: make cross (${{ matrix.triplet }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     container:
       image: debian:trixie
       options: --cap-add SYS_PTRACE
