@@ -44,11 +44,13 @@ struct kh_line {
 	enum kh_marker marker;
 	const char *hosts, *type, *key;
 	size_t hosts_len, type_len, key_len;
+	size_t rest_len;	/* from the type to the end of the line */
 };
 
 /*
  * Split a line, without its newline: 1 if it holds an entry, 0 if it
- * is blank or a comment, -EBADMSG if it is malformed.
+ * is blank or a comment, -EBADMSG if it is malformed. Then @l has the
+ * fields there are, or none after a marker that is not known.
  */
 int kh_parse_line(const char *s, size_t len, struct kh_line *l);
 
@@ -102,6 +104,12 @@ struct kh_result {
 	bool other;
 	struct kh_place other_at;
 	char other_type[SSH_NAME_MAX + 1];
+	/*
+	 * Any status: the first line for the host whose key cannot be read,
+	 * the first of them that says it was an ML-DSA key, and the first
+	 * @revoked one; no @file if none.
+	 */
+	struct kh_place damaged, damaged_pq, damaged_revoked;
 };
 
 void kh_result_init(struct kh_result *r);
@@ -110,9 +118,9 @@ void kh_result_init(struct kh_result *r);
  * Look @pub up for @name in @file, adding to @r, so that several files
  * can be looked in: a revoked key outweighs a known one, which
  * outweighs a changed one. An @revoked line for @plain, if that is not
- * NULL, counts as well. A missing file is not an error, and malformed
- * lines are skipped. Returns 0 or an error from reading, -EMSGSIZE for
- * a line longer than KH_LINE_MAX, which has been said.
+ * NULL, counts as well. A missing file is not an error. Lines with an
+ * unknown marker are skipped. Returns 0 or an error from reading,
+ * -EMSGSIZE for a line longer than KH_LINE_MAX, which has been said.
  */
 int kh_check_file(const char *file, const char *name, const char *plain,
 		  const uint8_t pub[CRYPTO_SIG_PUB_LEN], struct kh_result *r);

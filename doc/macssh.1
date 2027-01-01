@@ -196,8 +196,12 @@ to refuse it, or
 to add it.
 A changed or revoked key is always refused.
 One that is revoked for the host without a port is so on every port.
-A host known only with other key types is never accepted without
-asking.
+If the key on an @revoked line for the host cannot be read, it may be
+any key, so macssh refuses the host until the line is corrected or
+removed.
+A host known only with other key types, or only by a line whose key
+cannot be read, is never accepted without asking.
+A line whose marker or host name is damaged is passed over.
 .B no
 is refused: macssh always checks host keys.
 .TP

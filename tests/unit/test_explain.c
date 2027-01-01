@@ -286,6 +286,27 @@ TEST(known_pq)
 	has(" could not be read to its end, so it is not known whether "
 	    "example.org had a post-quantum host key before\n");
 	lacks("has a post-quantum host key in ");
+
+	/* A line whose key cannot be read shows it as well. */
+	f = fopen(known, "w");
+	CHECK(f && fputs("\nexample.org " KEX_HOST_KEY_ALG "\n", f) >= 0);
+	CHECK(f && !fclose(f));
+	refuse(&l, KEX_NO_HOST_KEY);
+	has("example.org has a post-quantum host key in ");
+	has(":2: the server no longer offers what it did");
+
+	/* But not before one that can, nor if it does not say what it was. */
+	f = fopen(known, "w");
+	CHECK(f && fprintf(f, "example.org " KEX_HOST_KEY_ALG "\n%s\n",
+			   line) > 0);
+	CHECK(f && !fclose(f));
+	refuse(&l, KEX_NO_HOST_KEY);
+	has(":2: the server no longer offers what it did");
+	f = fopen(known, "w");
+	CHECK(f && fputs("example.org\nexample.org ssh-\n", f) >= 0);
+	CHECK(f && !fclose(f));
+	refuse(&l, KEX_NO_HOST_KEY);
+	lacks("has a post-quantum host key in ");
 	unlink(known);
 	refuse(&l, KEX_NO_HOST_KEY);
 	lacks("has a post-quantum host key in ");
