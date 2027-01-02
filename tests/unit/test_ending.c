@@ -325,7 +325,8 @@ TEST(refused)
 	CHECK_EQ(command(KEYED "packet 5c 00000000 00000001 00000002 6e6f "
 			 "00000000\nsleep 300\n", STDOUT_FILENO,
 			 STDERR_FILENO, said, sizeof(said)), 255);
-	CHECK(strstr(said, "testhost would not open a session: no"));
+	CHECK(strstr(said, "testhost would not open a session: "
+		     "administratively prohibited (1): \"no\"\n"));
 }
 
 /* We have closed the session, and then its command is refused. */
