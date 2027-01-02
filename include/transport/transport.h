@@ -132,8 +132,9 @@ int transport_tcp_new(struct transport **t, const char *host,
  * "exec @command" runs with its stdin and stdout on a socket to us,
  * and its stderr on ours. Closing ends the program's input, and gives
  * it half a second to pass on what it has and end by itself; then it
- * sends SIGHUP, and SIGKILL if the program has not ended at once. Only
- * the program is signalled, not others that @command starts.
+ * sends SIGHUP and, if the program has not ended a quarter of a second
+ * later, SIGKILL. Only the program is signalled, not others that
+ * @command starts.
  *
  * transport_connect() gives the program a TRANSPORT_DEPTH_ENV of one more
  * than ours. It is -EMLINK if that is too many, or ours is no number: a
