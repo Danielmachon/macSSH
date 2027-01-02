@@ -18,6 +18,7 @@
 #include <poll.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/types.h>
 
 /* The most descriptors one transport asks to poll. */
@@ -59,6 +60,7 @@ struct transport {
 	enum transport_state state;
 	/* What it is connected to, for messages. */
 	char desc[TRANSPORT_DESC_MAX];
+	uint64_t deadline;	/* see transport_deadline() */
 };
 
 /*
@@ -69,6 +71,12 @@ int transport_connect(struct transport *t);
 
 enum transport_state transport_state(const struct transport *t);
 const char *transport_desc(const struct transport *t);
+
+/*
+ * When the time of the address that is tried, or has answered, is up, in
+ * milliseconds of the monotonic clock; 0 if it has no limit.
+ */
+uint64_t transport_deadline(const struct transport *t);
 
 /* Up to @len bytes; 0 at end of stream, -EAGAIN if none are ready. */
 ssize_t transport_read(struct transport *t, void *buf, size_t len);

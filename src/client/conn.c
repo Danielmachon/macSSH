@@ -49,9 +49,23 @@ static void set_deadline(struct conn *c)
 	c->deadline = secs > 0 ? now_ms() + (uint64_t)secs * MS_PER_SEC : 0;
 }
 
+/*
+ * When the time is up, 0 for never: that of the address, unless there is
+ * none, or a question to the person came between.
+ */
+static uint64_t time_is_up(const struct conn *c)
+{
+	if (c->deadline || !c->t)
+		return c->deadline;
+
+	return transport_deadline(c->t);
+}
+
 bool conn_out_of_time(const struct conn *c)
 {
-	return !c->k.done && c->deadline && now_ms() >= c->deadline;
+	uint64_t end = time_is_up(c);
+
+	return !c->k.done && end && now_ms() >= end;
 }
 
 static int look_up(struct conn *c, const uint8_t *pub)
@@ -367,6 +381,10 @@ static int start_transport(struct conn *c)
 	if (!err)
 		err = transport_connect(c->t);
 
+	/* One that tries no addresses has one time for everything. */
+	if (!err && !transport_deadline(c->t))
+		set_deadline(c);
+
 	return err;
 }
 
@@ -388,7 +406,6 @@ int conn_open(struct conn *c, const struct config *cfg,
 		return err;
 	}
 
-	set_deadline(c);
 	err = version_put(&c->v, &c->p.out);
 	if (!err)
 		err = start_transport(c);
@@ -541,6 +558,7 @@ int conn_keyed(struct conn *c)
 {
 	const uint8_t *pl;
 	int err = 0, wait;
+	uint64_t end;
 	size_t len;
 
 	for (;;) {
@@ -569,14 +587,16 @@ int conn_keyed(struct conn *c)
 			return err;
 
 		wait = -1;
+		end = time_is_up(c);
 
-		if (c->deadline) {
+		/* The transport itself goes on from one address to the next. */
+		if (end && transport_state(c->t) != TRANSPORT_CONNECTING) {
 			uint64_t now = now_ms();
 
-			if (now >= c->deadline)
+			if (now >= end)
 				return -ETIMEDOUT;
 
-			wait = c->deadline - now;
+			wait = end - now;
 		}
 
 		err = conn_wait(c, NULL, 0, wait);

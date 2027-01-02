@@ -988,6 +988,9 @@ TEST(tcp_fallback)
 	CHECK(fd >= 0);
 	CHECK_EQ(transport_write(t, "ping", 4), 4);
 
+	/* The time of its address is no time to wake up at any more. */
+	CHECK_EQ(transport_timeout(t), -1);
+
 	if (fd >= 0) {
 		char buf[4];
 

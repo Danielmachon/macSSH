@@ -32,6 +32,11 @@ const char *transport_desc(const struct transport *t)
 	return t->desc;
 }
 
+uint64_t transport_deadline(const struct transport *t)
+{
+	return t->deadline;
+}
+
 /* Reads and writes need an open transport; while connecting, wait. */
 static int io_check(const struct transport *t, size_t len)
 {
