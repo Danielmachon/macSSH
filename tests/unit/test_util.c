@@ -1,11 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdint.h>
+#include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "test.h"
 #include "util/log.h"
 #include "util/mem.h"
+
+/* Lines and their text: more than the 64 KiB that a pipe holds. */
+#define LOG_LINES	200
+#define LOG_TEXT	1019
+/* A byte of the text, and the text as it is shown: as four, each. */
+#define LOG_BYTE	'\1'
+#define LOG_SHOWN	(4 * LOG_TEXT)
+/* How long their reader lets them wait. */
+#define LATE_MS		50
+/* How often a signal comes meanwhile. */
+#define SIGNAL_US	1000
 
 TEST(mem_wipe)
 {
@@ -84,6 +101,70 @@ TEST(log_levels)
 	log_set_level(LOG_ERR);
 	CHECK(!strcmp(capture(LOG_WARN, "w"), ""));
 	log_set_level(LOG_INFO);
+}
+
+static void ignore_signal(int sig)
+{
+}
+
+/*
+ * More messages than a pipe holds, which nobody reads for a while: none is
+ * lost, whether the pipe blocks or not, and whatever signals come. A line
+ * is longer than PIPE_BUF, so that a write may take only a part of it.
+ */
+static void fill_pipe(int flags)
+{
+	char line[sizeof("macssh: warning: 000\n") + 1 + LOG_SHOWN];
+	struct sigaction sa = { .sa_handler = ignore_signal };
+	const struct itimerval often = {
+		.it_interval.tv_usec = SIGNAL_US, .it_value.tv_usec = SIGNAL_US,
+	};
+	char text[LOG_TEXT + 1] = "";
+	int fds[2], status, n = 0;
+	pid_t pid;
+	FILE *f;
+
+	memset(text, LOG_BYTE, LOG_TEXT);
+	CHECK(sizeof(line) > PIPE_BUF);
+	CHECK_EQ(pipe(fds), 0);
+	pid = fork();
+	CHECK(pid >= 0);
+
+	if (!pid) {
+		close(fds[0]);
+		fcntl(fds[1], F_SETFL, flags);
+		dup2(fds[1], STDERR_FILENO);
+		sigaction(SIGALRM, &sa, NULL);
+		setitimer(ITIMER_REAL, &often, NULL);
+
+		for (int i = 0; i < LOG_LINES; i++)
+			log_msg(LOG_WARN, "%03d %s", i, text);
+
+		_exit(0);
+	}
+
+	close(fds[1]);
+	poll(NULL, 0, LATE_MS);
+	f = fdopen(fds[0], "r");
+
+	for (; f && fgets(line, sizeof(line), f); n++) {
+		CHECK_EQ(strlen(line), sizeof(line) - 1);
+		CHECK_EQ(atoi(line + strlen("macssh: warning: ")), n);
+	}
+
+	CHECK_EQ(n, LOG_LINES);
+	CHECK_EQ(waitpid(pid, &status, 0), pid);
+	CHECK_EQ(status, 0);
+
+	if (f)
+		fclose(f);
+}
+
+/* A session makes stderr non-blocking, and other programs do not. */
+TEST(log_full_pipe)
+{
+	fill_pipe(O_NONBLOCK);
+	fill_pipe(0);
 }
 
 TEST(log_escapes)
@@ -178,6 +259,7 @@ int main(void)
 	RUN(mem_wipe);
 	RUN(array_size);
 	RUN(log_levels);
+	RUN(log_full_pipe);
 	RUN(log_escapes);
 	RUN(log_utf8);
 

@@ -178,8 +178,10 @@ itself. They are counted in the environment variable
 if that is set to anything but a number below 32, no command is run.
 .TP
 .BI ConnectTimeout " seconds"
-How long to wait for the connection and its key exchange; 0, the
-default, for no limit.
+How long to wait for each address of the host, for the connection and its
+key exchange together.
+Looking up the name does not count.
+0, the default, for no limit.
 .TP
 .BI UserKnownHostsFile " file ..."
 Default
