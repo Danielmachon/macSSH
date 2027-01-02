@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "client/tty.h"
+#include "util/log.h"
 #include "util/mem.h"
 
 /* Wake-ups taken from SIGWINCH's pipe at once. */
@@ -38,6 +39,7 @@ void tty_restore(void)
 		tcsetattr(saved_tio_fd, TCSADRAIN, &saved_tio);
 
 	saved_tio_fd = -1;
+	log_set_raw(false);
 
 	for (int i = 0; i < TTY_STD_FDS; i++) {
 		int fd = nonblocked[i], flags;
@@ -83,8 +85,11 @@ void tty_enter_raw(int fd)
 	t.c_cc[VMIN] = 1;
 	t.c_cc[VTIME] = 0;
 
-	if (!tcsetattr(fd, TCSADRAIN, &t))
-		saved_tio_fd = fd;
+	if (tcsetattr(fd, TCSADRAIN, &t))
+		return;
+
+	saved_tio_fd = fd;
+	log_set_raw(true);
 }
 
 int tty_modes(int fd, struct termios *t)

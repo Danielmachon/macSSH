@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -62,6 +63,8 @@ static const struct {
 /* Process-wide settings, not session state. */
 static enum log_level log_level = LOG_INFO;
 static bool log_utf8;
+/* Set by a signal handler too, as it puts the terminal back. */
+static volatile sig_atomic_t log_raw;
 
 static const char *const log_prefix[] = {
 	[LOG_ERR]	= "error: ",
@@ -161,6 +164,17 @@ size_t log_escape(char *out, const char *in)
 	return n;
 }
 
+void log_set_raw(bool on)
+{
+	log_raw = on;
+}
+
+/* What ends a line on stderr. */
+static const char *line_end(void)
+{
+	return log_raw && isatty(STDERR_FILENO) ? "\r\n" : "\n";
+}
+
 /*
  * All of @line to @fd. While a session runs, stderr does not block: if it
  * is a full pipe, wait for its reader, as if it did. A line that cannot
@@ -169,7 +183,6 @@ size_t log_escape(char *out, const char *in)
 static void put(int fd, const char *line, size_t len)
 {
 	struct pollfd room = { .fd = fd, .events = POLLOUT };
-	int saved = errno;
 
 	while (len) {
 		ssize_t n = write(fd, line, len);
@@ -184,16 +197,15 @@ static void put(int fd, const char *line, size_t len)
 			break;
 		}
 	}
-
-	errno = saved;
 }
 
 void log_msg(enum log_level level, const char *fmt, ...)
 {
 	/* Each byte escaped, then the cut mark and a NUL. */
 	char line[LOG_ESC_LEN * LOG_LINE_MAX + sizeof(LOG_CUT)];
-	char text[sizeof(line) + LOG_PREFIX_MAX + sizeof(LOG_PROGRAM)];
+	char text[sizeof(LOG_PROGRAM) + LOG_PREFIX_MAX + sizeof(line) + 1];
 	char msg[LOG_LINE_MAX];
+	int saved = errno;
 	va_list ap;
 	size_t n;
 	int len;
@@ -219,7 +231,8 @@ void log_msg(enum log_level level, const char *fmt, ...)
 	}
 
 	line[n] = '\0';
-	n = snprintf(text, sizeof(text), LOG_PROGRAM "%s%s\n",
-		     log_prefix[level], line);
+	n = snprintf(text, sizeof(text), LOG_PROGRAM "%s%s%s",
+		     log_prefix[level], line, line_end());
 	put(STDERR_FILENO, text, n);
+	errno = saved;
 }
