@@ -27,6 +27,10 @@ Connections:
 known_hosts:
 
 - A key revoked for a host is refused on every port
+- An empty value in the configuration is an error, also in a Host block
+  for another host. An empty UserKnownHostsFile or GlobalKnownHostsFile
+  hid the known keys, so with `StrictHostKeyChecking accept-new` a changed
+  key was taken as new
 - Lines of up to 1 MiB are read; a longer one is an error
 - A line for the host whose key cannot be read is no longer ignored:
   macssh asks, or refuses the host if the line is `@revoked`
