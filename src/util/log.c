@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <errno.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "util/log.h"
 #include "util/mem.h"
@@ -12,6 +15,8 @@
 #define LOG_LINE_MAX	1024
 #define LOG_CUT		"..."
 #define LOG_PROGRAM	"macssh: "
+/* Room for the longest of log_prefix, with its NUL. */
+#define LOG_PREFIX_MAX	sizeof("warning: ")
 
 /* UTF-8: a continuation byte is 10xxxxxx, with 6 bits of the value. */
 #define UTF8_CONT_MASK	0xc0
@@ -156,10 +161,38 @@ size_t log_escape(char *out, const char *in)
 	return n;
 }
 
+/*
+ * All of @line to @fd. While a session runs, stderr does not block: if it
+ * is a full pipe, wait for its reader, as if it did. A line that cannot
+ * be written is lost, as there is nowhere else to say so.
+ */
+static void put(int fd, const char *line, size_t len)
+{
+	struct pollfd room = { .fd = fd, .events = POLLOUT };
+	int saved = errno;
+
+	while (len) {
+		ssize_t n = write(fd, line, len);
+
+		if (n > 0) {
+			line += n;
+			len -= n;
+		} else if (n < 0 && errno == EAGAIN) {
+			/* A signal only tries again sooner. */
+			poll(&room, 1, -1);
+		} else if (!n || errno != EINTR) {
+			break;
+		}
+	}
+
+	errno = saved;
+}
+
 void log_msg(enum log_level level, const char *fmt, ...)
 {
-	/* Each byte escaped, then the cut mark, a newline and a NUL. */
-	char line[LOG_ESC_LEN * LOG_LINE_MAX + sizeof(LOG_CUT) + 1];
+	/* Each byte escaped, then the cut mark and a NUL. */
+	char line[LOG_ESC_LEN * LOG_LINE_MAX + sizeof(LOG_CUT)];
+	char text[sizeof(line) + LOG_PREFIX_MAX + sizeof(LOG_PROGRAM)];
 	char msg[LOG_LINE_MAX];
 	va_list ap;
 	size_t n;
@@ -185,8 +218,8 @@ void log_msg(enum log_level level, const char *fmt, ...)
 		n += strlen(LOG_CUT);
 	}
 
-	line[n++] = '\n';
 	line[n] = '\0';
-
-	fprintf(stderr, LOG_PROGRAM "%s%s", log_prefix[level], line);
+	n = snprintf(text, sizeof(text), LOG_PROGRAM "%s%s\n",
+		     log_prefix[level], line);
+	put(STDERR_FILENO, text, n);
 }
