@@ -181,6 +181,18 @@ TEST(errors)
 		{ "\n# x\nPort 22\nBogus\n", "cfg:4: unknown keyword" },
 		{ "Host\n", "cfg:1: Host needs a pattern" },
 		{ "User\n", "User needs an argument" },
+		{ "User ''\n", "User needs an argument" },
+		{ "HostName \"\"\n", "HostName needs an argument" },
+		{ "Port ''\n", "Port needs an argument" },
+		{ "IdentityAgent ''\n", "IdentityAgent needs an argument" },
+		{ "IdentityFile \"\"\n", "IdentityFile needs an argument" },
+		{ "SendEnv LANG ''\n", "SendEnv needs a pattern" },
+		{ "UserKnownHostsFile \"\"\n",
+		  "UserKnownHostsFile needs a file" },
+		{ "UserKnownHostsFile '' /a\n",
+		  "UserKnownHostsFile needs a file" },
+		{ "GlobalKnownHostsFile /a ''\n",
+		  "GlobalKnownHostsFile needs a file" },
 		{ "User a b\n", "User takes one argument" },
 		{ "User \"a\n", "unterminated quote" },
 		{ "HashKnownHosts maybe\n", "takes yes or no" },
@@ -203,6 +215,8 @@ TEST(errors)
 		/* Also where the line does not apply. */
 		{ "Host nothing\nBogus 1\n", "cfg:2: unknown keyword" },
 		{ "Host nothing\nPort 0\n", "cfg:2: Port must be a number" },
+		{ "Host nothing\nUserKnownHostsFile ''\n",
+		  "cfg:2: UserKnownHostsFile needs a file" },
 	};
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {

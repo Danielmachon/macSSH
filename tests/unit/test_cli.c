@@ -813,6 +813,14 @@ TEST(changed)
 	CHECK_EQ(r.status, 1);
 	has(r.err, "the host key has changed");
 	CHECK(!r.out[0]);
+
+	/* An empty name would hide that line, and the key would be new. */
+	MACSSH(&r, "-F", "none", "-o", proxy, "-o",
+	       "StrictHostKeyChecking accept-new", "-o",
+	       "UserKnownHostsFile \"\"", "testhost");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "UserKnownHostsFile needs a file");
+	CHECK(!strstr(r.err, "post-quantum"));
 }
 
 /*
