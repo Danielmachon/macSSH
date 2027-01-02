@@ -70,7 +70,7 @@ struct conn {
 	bool disconnected, disconnect_keyed;
 	uint32_t disconnect_code;
 	char disconnect_text[CONN_DISCONNECT_TEXT_MAX];
-	uint64_t deadline;		/* in ms, 0 for none */
+	uint64_t deadline;		/* in ms, 0 if the transport's holds */
 	/*
 	 * Once the server takes no more: what it sent, which may say why,
 	 * is read until its end or this time, in ms. 0 before.

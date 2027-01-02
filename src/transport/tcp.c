@@ -26,7 +26,6 @@ struct tcp_transport {
 	int timeout_ms;
 	struct tcp_addr *addrs;	/* to try, in order */
 	size_t naddrs, next;
-	uint64_t deadline;	/* of this attempt, 0 for none */
 	int err;		/* of the last failed attempt */
 };
 
@@ -107,13 +106,15 @@ static int tcp_try_next(struct tcp_transport *tt)
 		tt->io.in = fd;
 		tt->io.out = fd;
 
+		/* All of the time again, and none of it for the look-up. */
+		if (tt->timeout_ms > 0)
+			tt->t.deadline = now_ms() + tt->timeout_ms;
+
 		if (!connect(fd, sa, a->len))
 			return tcp_opened(tt);
 
 		if (errno == EINPROGRESS) {
 			tt->t.state = TRANSPORT_CONNECTING;
-			tt->deadline = tt->timeout_ms > 0 ?
-				       now_ms() + tt->timeout_ms : 0;
 			return 0;
 		}
 
@@ -216,15 +217,14 @@ static int tcp_pollfds(struct transport *t, bool want_write,
 
 static int tcp_timeout(const struct transport *t)
 {
-	const struct tcp_transport *tt = to_tcp(t);
 	uint64_t now;
 
-	if (t->state != TRANSPORT_CONNECTING || !tt->deadline)
+	if (t->state != TRANSPORT_CONNECTING || !t->deadline)
 		return -1;
 
 	now = now_ms();
 
-	return now >= tt->deadline ? 0 : (int)(tt->deadline - now);
+	return now >= t->deadline ? 0 : (int)(t->deadline - now);
 }
 
 /* A connect attempt has finished, or run out of time. */
@@ -257,7 +257,7 @@ static int tcp_process(struct transport *t, const struct pollfd *fds,
 		return tcp_attempt_done(tt, -soerr);
 	}
 
-	if (tt->deadline && now_ms() >= tt->deadline)
+	if (t->deadline && now_ms() >= t->deadline)
 		return tcp_attempt_done(tt, -ETIMEDOUT);
 
 	return 0;
