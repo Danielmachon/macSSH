@@ -12,7 +12,7 @@
 /* How long what was written may take to come, on a busy machine. */
 #define COMES_MS	5000
 
-/* Log "x" with stderr at @fd. */
+/* Log "x" and show "y" with stderr at @fd. */
 static void log_to(int fd)
 {
 	int saved = dup(STDERR_FILENO), err;
@@ -21,6 +21,7 @@ static void log_to(int fd)
 	CHECK(dup2(fd, STDERR_FILENO) >= 0);
 	errno = EDOM;
 	log_info("x");
+	log_show("y", 1);
 	err = errno;
 	CHECK(dup2(saved, STDERR_FILENO) >= 0);
 	CHECK_EQ(err, EDOM);
@@ -59,24 +60,24 @@ TEST(log_line_end)
 
 	/* The driver's CR. */
 	log_to(slave);
-	comes(master, "macssh: x\r\n");
+	comes(master, "macssh: x\r\nmacssh: y\r\n");
 
 	/* Ours; but none for what is no terminal. */
 	tty_enter_raw(slave);
 	log_to(slave);
-	comes(master, "macssh: x\r\n");
+	comes(master, "macssh: x\r\nmacssh: y\r\n");
 	log_to(fds[1]);
-	comes(fds[0], "macssh: x\n");
+	comes(fds[0], "macssh: x\nmacssh: y\n");
 
 	/* The driver's again, and not two. */
 	tty_restore();
 	log_to(slave);
-	comes(master, "macssh: x\r\n");
+	comes(master, "macssh: x\r\nmacssh: y\r\n");
 
 	/* Raw mode that could not be had. */
 	tty_enter_raw(fds[0]);
 	log_to(slave);
-	comes(master, "macssh: x\r\n");
+	comes(master, "macssh: x\r\nmacssh: y\r\n");
 	close(master);
 	close(slave);
 	close(fds[0]);

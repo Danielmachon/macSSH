@@ -24,6 +24,9 @@
 /* How often a signal comes meanwhile. */
 #define SIGNAL_US	1000
 
+/* For capture(): log_show(), not a level. */
+#define SHOW	(-1)
+
 TEST(mem_wipe)
 {
 	uint8_t buf[32];
@@ -50,7 +53,7 @@ TEST(array_size)
 }
 
 /* Run log_msg() with stderr redirected, and return what it printed. */
-static const char *capture(enum log_level level, const char *msg)
+static const char *capture(int level, const char *msg)
 {
 	static char out[2048];
 	FILE *tmp = tmpfile();
@@ -67,7 +70,12 @@ static const char *capture(enum log_level level, const char *msg)
 
 	fflush(stderr);
 	CHECK(dup2(fileno(tmp), STDERR_FILENO) >= 0);
-	log_msg(level, "%s", msg);
+
+	if (level == SHOW)
+		log_show(msg, strlen(msg));
+	else
+		log_msg(level, "%s", msg);
+
 	fflush(stderr);
 	CHECK(dup2(saved, STDERR_FILENO) >= 0);
 
@@ -167,6 +175,41 @@ TEST(log_full_pipe)
 	fill_pipe(0);
 }
 
+/* What a server says to the user: escaped, and whole. */
+TEST(log_show)
+{
+	char big[1500] = "", want[1600];
+
+	CHECK(!strcmp(capture(SHOW, "a\x1b" "b"), "macssh: a\\x1bb\n"));
+	CHECK(!strcmp(capture(SHOW, ""), "macssh:\x20\n"));
+	memset(big, 'x', sizeof(big) - 1);
+	snprintf(want, sizeof(want), "macssh: %s\n", big);
+	CHECK(!strcmp(capture(SHOW, big), want));
+	log_set_level(LOG_WARN);
+	CHECK(!strcmp(capture(SHOW, "quiet"), ""));
+	log_set_level(LOG_INFO);
+}
+
+/* A part of a text that may be UTF-8, which ends with a character. */
+TEST(log_cut)
+{
+	static const struct {
+		const char *text;
+		size_t max, n;
+	} cuts[] = {
+		{ "", 4, 0 }, { "abc", 4, 3 }, { "abcde", 4, 4 },
+		{ "abc\xc3\xa9", 4, 3 }, { "ab\xc3\xa9" "c", 4, 4 },
+		{ "abc\xc3\xa9", 5, 5 }, { "ab\xe2\x82\xac", 4, 2 },
+		{ "ab\xf0\x9f\x98\x80", 5, 2 },
+		/* No UTF-8, but there is always a part. */
+		{ "\x80\x80\x80\x80\x80", 4, 1 },
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(cuts); i++)
+		CHECK_EQ(log_cut(cuts[i].text, strlen(cuts[i].text),
+				 cuts[i].max), cuts[i].n);
+}
+
 TEST(log_escapes)
 {
 	char want[1100], msg[1500];
@@ -249,6 +292,16 @@ TEST(log_utf8)
 	/* ASCII controls, DEL and the backslash as before. */
 	shows("\x1b[2J\x7f\\\n", "\\x1b[2J\\x7f\\x5c\\x0a");
 
+	/* A long text for the user is not split within a character. */
+	for (size_t n = 1018; n < 1026; n++) {
+		char text[1100] = "", want[1200];
+
+		memset(text, 'x', n);
+		memcpy(text + n, "\xf0\x9f\x90\xa7yz", 6);
+		snprintf(want, sizeof(want), "macssh: %s\n", text);
+		CHECK(!strcmp(capture(SHOW, text), want));
+	}
+
 	/* Off: every byte past ASCII escaped. */
 	log_set_utf8(false);
 	CHECK(!strcmp(capture(LOG_INFO, "S\xc3\xb8"), "macssh: S\\xc3\\xb8\n"));
@@ -260,6 +313,8 @@ int main(void)
 	RUN(array_size);
 	RUN(log_levels);
 	RUN(log_full_pipe);
+	RUN(log_show);
+	RUN(log_cut);
 	RUN(log_escapes);
 	RUN(log_utf8);
 

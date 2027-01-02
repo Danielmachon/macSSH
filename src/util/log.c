@@ -29,10 +29,11 @@
 #define UTF8_SURR_LAST	0xdfff
 
 /*
- * Each length from UTF8_FORM_FIRST bytes on: the mask and bits of its
- * lead byte, and the least value it may encode.
+ * Each length from UTF8_FORM_FIRST to UTF8_FORM_LAST bytes: the mask and
+ * bits of its lead byte, and the least value it may encode.
  */
 #define UTF8_FORM_FIRST	2
+#define UTF8_FORM_LAST	4
 static const struct {
 	unsigned char mask, lead;
 	uint32_t min;
@@ -197,6 +198,43 @@ static void put(int fd, const char *line, size_t len)
 			break;
 		}
 	}
+}
+
+size_t log_cut(const char *text, size_t len, size_t max)
+{
+	size_t n = len < max ? len : max;
+
+	while (n < len && n > max - UTF8_FORM_LAST + 1 &&
+	       (text[n] & UTF8_CONT_MASK) == UTF8_CONT)
+		n--;
+
+	return n;
+}
+
+void log_show(const char *text, size_t len)
+{
+	char part[LOG_LINE_MAX], line[LOG_ESC_LEN * LOG_LINE_MAX + 1];
+	int saved = errno;
+	const char *end;
+
+	if (log_level < LOG_INFO)
+		return;
+
+	put(STDERR_FILENO, LOG_PROGRAM, strlen(LOG_PROGRAM));
+
+	while (len) {
+		size_t n = log_cut(text, len, sizeof(part) - 1);
+
+		memcpy(part, text, n);
+		part[n] = '\0';
+		put(STDERR_FILENO, line, log_escape(line, part));
+		text += n;
+		len -= n;
+	}
+
+	end = line_end();
+	put(STDERR_FILENO, end, strlen(end));
+	errno = saved;
 }
 
 void log_msg(enum log_level level, const char *fmt, ...)

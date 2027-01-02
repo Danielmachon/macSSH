@@ -49,6 +49,18 @@ void log_msg(enum log_level level, const char *fmt, ...)
  */
 size_t log_escape(char *out, const char *in);
 
+/*
+ * How many of @text's @len bytes to take for a part of @max at most, 4 or
+ * more, that does not end within a character of UTF-8.
+ */
+size_t log_cut(const char *text, size_t len, size_t max);
+
+/*
+ * Show the user the @len bytes of @text, a line of what a server has to
+ * say to them: escaped and whole, but not at a level under LOG_INFO.
+ */
+void log_show(const char *text, size_t len);
+
 #define log_err(...)	log_msg(LOG_ERR, __VA_ARGS__)
 #define log_warn(...)	log_msg(LOG_WARN, __VA_ARGS__)
 #define log_info(...)	log_msg(LOG_INFO, __VA_ARGS__)
