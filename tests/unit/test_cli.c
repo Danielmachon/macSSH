@@ -436,6 +436,12 @@ TEST(config_errors)
 	has(r.err, path);
 	has(r.err, "cannot open");
 
+	/* Of two the last counts. */
+	MACSSH(&r, "-F", "none", "-F", path, "h");
+	has(r.err, "cannot open");
+	MACSSH(&r, "-F", path, "-F", "none", "-o", proxy_closes, "h");
+	CHECK(!strstr(r.err, "cannot open"));
+
 	/* The default file, then $XDG_CONFIG_HOME's, unless -F none. */
 	snprintf(path, sizeof(path), "%s/.config/macssh/config", dir);
 	put_file(path, "Bogus 1\n");
