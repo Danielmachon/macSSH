@@ -44,6 +44,8 @@ enum conn_reply {
 #define CONN_REPLIES_MAX	64
 
 struct conn_opts {
+	/* The host as it was given, for the hint to --probe. */
+	const char *host;
 	/* Look, but never ask about a host key or write one. */
 	bool probe;
 	/* The directory that may be made for the user's known_hosts. */
