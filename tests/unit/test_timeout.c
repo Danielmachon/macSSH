@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * ConnectTimeout over the addresses of a name. What the name is looked up
- * as, and how long that takes, is set here in place of the system's
- * look-up, and the addresses are listeners of this test.
+ * ConnectTimeout over the addresses of a name, and what is said of them.
+ * What the name is looked up as, and how long that takes, is set here in
+ * place of the system's look-up, and the addresses are listeners of this
+ * test.
  */
 
 #include <errno.h>
@@ -18,6 +19,7 @@
 #include "test.h"
 #include "../lib/tmpdir.h"
 #include "client/conn.h"
+#include "client/explain.h"
 #include "util/mem.h"
 
 /* The most addresses that the name has. */
@@ -34,6 +36,11 @@
 #define SLOWER_MS	200
 /* How long this test waits for itself at most. */
 #define WAIT_MS		20000
+/* In place of a listener: nothing to connect to. */
+#define NOWHERE		(-1)
+/* The most that is said of a connection, and what if its time is up. */
+#define SAID_MAX	512
+#define NO_ANSWER	"no answer within 1 s (ConnectTimeout)\n"
 /* A server that is done once we say goodbye. */
 #define SERVER		"version\nexpect-version\nkex\nexpect 1\n"
 
@@ -44,6 +51,7 @@ static struct {
 	struct sockaddr_in to[ADDRS_MAX];
 	struct addrinfo ai[ADDRS_MAX];
 	int ms;
+	int err;		/* what the look-up gives, without an errno */
 } name;
 
 /* These two are found before the system's. */
@@ -53,14 +61,17 @@ int getaddrinfo(const char *node, const char *service,
 	poll(NULL, 0, name.ms);
 	*res = name.ai;
 
-	return 0;
+	return name.err;
 }
 
 void freeaddrinfo(struct addrinfo *ai)
 {
 }
 
-/* The name has the addresses of the @n listeners @fds, found in @ms. */
+/*
+ * The name has the addresses of the @n listeners @fds, found in @ms. One
+ * that is NOWHERE fails at once, as IPv6 does without a route.
+ */
 static void look_up_as(const int *fds, size_t n, int ms)
 {
 	memset(&name, 0, sizeof(name));
@@ -75,16 +86,25 @@ static void look_up_as(const int *fds, size_t n, int ms)
 		ai->ai_addr = (struct sockaddr *)&name.to[i];
 		ai->ai_addrlen = len;
 		ai->ai_next = i + 1 < n ? ai + 1 : NULL;
+
+		if (fds[i] == NOWHERE) {
+			name.to[i].sin_family = AF_INET;
+			name.to[i].sin_addr.s_addr = htonl(INADDR_BROADCAST);
+			name.to[i].sin_port = htons(1);
+			continue;
+		}
+
 		CHECK_EQ(getsockname(fds[i], ai->ai_addr, &len), 0);
 	}
 }
 
-static int listener(int backlog)
+/* One at 127.0.0.@host. */
+static int listener(int host, int backlog)
 {
 	int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	struct sockaddr_in sin = { .sin_family = AF_INET };
 
-	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK - 1 + host);
 	CHECK(fd >= 0);
 	CHECK_EQ(bind(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
 	CHECK_EQ(listen(fd, backlog), 0);
@@ -96,7 +116,7 @@ static int listener(int backlog)
  * An address that never answers: its queue is full with @filler, and
  * Linux drops what comes then.
  */
-static int silent_listener(int *filler)
+static int silent_listener(int host, int *filler)
 {
 	struct sockaddr_in sin;
 	struct pollfd queued;
@@ -104,7 +124,7 @@ static int silent_listener(int *filler)
 	int fd;
 
 	len = sizeof(sin);
-	fd = listener(0);
+	fd = listener(host, 0);
 
 	*filler = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	CHECK(*filler >= 0);
@@ -153,7 +173,28 @@ struct result {
 	int err;
 	bool out_of_time;
 	uint64_t ms;
+	char said[SAID_MAX];
 };
+
+/* What we say of @err, at @said. */
+static void explain(const struct conn *c, int err, char *said)
+{
+	int saved = dup(STDERR_FILENO);
+	FILE *f = tmpfile();
+	size_t n;
+
+	CHECK(saved >= 0 && f);
+	fflush(stderr);
+	dup2(fileno(f), STDERR_FILENO);
+	conn_explain(c, err);
+	fflush(stderr);
+	dup2(saved, STDERR_FILENO);
+	close(saved);
+	rewind(f);
+	n = fread(said, 1, SAID_MAX - 1, f);
+	said[n] = '\0';
+	fclose(f);
+}
 
 /*
  * Connect to the name with the ConnectTimeout of @opt until keyed, held up
@@ -166,7 +207,7 @@ static struct result try(const char *opt, int held_ms)
 		"GlobalKnownHostsFile none", known_opt,
 		"StrictHostKeyChecking accept-new", NULL,
 	};
-	struct result res;
+	struct result res = { 0 };
 	struct config cfg;
 	uint64_t start;
 	struct conn c;
@@ -181,6 +222,9 @@ static struct result try(const char *opt, int held_ms)
 
 	CHECK_EQ(config_finish(&cfg, "testhost", NULL, dir, "u"), 0);
 	start = ms_now();
+
+	/* As an earlier call may leave it. */
+	errno = EISDIR;
 	res.err = conn_open(&c, &cfg, &o);
 	poll(NULL, 0, held_ms);
 
@@ -189,6 +233,10 @@ static struct result try(const char *opt, int held_ms)
 
 	res.ms = ms_now() - start;
 	res.out_of_time = conn_out_of_time(&c);
+
+	if (res.err)
+		explain(&c, res.err, res.said);
+
 	conn_close(&c);
 	config_free(&cfg);
 
@@ -210,8 +258,8 @@ TEST(silent_then_server)
 	struct result res;
 	pid_t pid;
 
-	fds[0] = silent_listener(&filler);
-	fds[1] = listener(1);
+	fds[0] = silent_listener(1, &filler);
+	fds[1] = listener(1, 1);
 	look_up_as(fds, ARRAY_SIZE(fds), 0);
 	pid = serve(fds[1]);
 	res = try(LONG_OPT, 0);
@@ -230,8 +278,8 @@ TEST(held_up)
 	struct result res;
 	pid_t pid;
 
-	fds[0] = silent_listener(&filler);
-	fds[1] = listener(1);
+	fds[0] = silent_listener(1, &filler);
+	fds[1] = listener(1, 1);
 	look_up_as(fds, ARRAY_SIZE(fds), 0);
 	pid = serve(fds[1]);
 	res = try(LONG_OPT, LONG_MS + SLOWER_MS);
@@ -245,7 +293,7 @@ TEST(held_up)
 /* However long the look-up takes, the server has all of the time. */
 TEST(slow_look_up)
 {
-	int fd = listener(1);
+	int fd = listener(1, 1);
 	struct result res;
 	pid_t pid;
 
@@ -259,19 +307,63 @@ TEST(slow_look_up)
 	close(fd);
 }
 
+/*
+ * A look-up may fail without saying why: no success, and no connection,
+ * nor is an older errno the reason.
+ */
+TEST(no_errno)
+{
+	struct result res;
+
+	look_up_as(NULL, 0, 0);
+	name.err = EAI_SYSTEM;
+	res = try(SHORT_OPT, 0);
+	CHECK_EQ(res.err, -ENOENT);
+	CHECK(strstr(res.said, "error: testhost port 22: "));
+	CHECK(strstr(res.said, gai_strerror(EAI_SYSTEM)));
+}
+
 /* If no address answers, it takes ConnectTimeout for each. */
 TEST(all_silent)
 {
-	int fds[2], filler;
+	int fds[2], fillers[2];
 	struct result res;
 
-	fds[0] = silent_listener(&filler);
-	fds[1] = fds[0];
+	for (int i = 0; i < 2; i++)
+		fds[i] = silent_listener(1 + i, &fillers[i]);
+
 	look_up_as(fds, ARRAY_SIZE(fds), 0);
 	res = try(SHORT_OPT, 0);
 	CHECK_EQ(res.err, -ETIMEDOUT);
 	CHECK(res.out_of_time);
 	CHECK(res.ms >= 2 * SHORT_MS && res.ms < 2 * SHORT_MS + LATE_MS);
+	CHECK(strstr(res.said, "error: testhost port 22 (127.0.0.2): "
+		     NO_ANSWER));
+
+	for (int i = 0; i < 2; i++) {
+		close(fillers[i]);
+		close(fds[i]);
+	}
+}
+
+/*
+ * It is the silent address that is spoken of, and that it had its time,
+ * also if the next one fails at once.
+ */
+TEST(silent_then_nowhere)
+{
+	int fds[2], filler;
+	struct result res;
+
+	fds[0] = silent_listener(1, &filler);
+	fds[1] = NOWHERE;
+	look_up_as(fds, ARRAY_SIZE(fds), 0);
+	res = try(SHORT_OPT, 0);
+	CHECK_EQ(res.err, -ETIMEDOUT);
+	CHECK(res.out_of_time);
+	CHECK(res.ms >= SHORT_MS && res.ms < SHORT_MS + LATE_MS);
+	CHECK(strstr(res.said, "error: testhost port 22 (127.0.0.1): "
+		     NO_ANSWER));
 	close(filler);
 	close(fds[0]);
 }
@@ -282,7 +374,7 @@ TEST(all_silent)
  */
 TEST(says_nothing)
 {
-	int fd = listener(1);
+	int fd = listener(1, 1);
 	struct result res;
 
 	look_up_as(&fd, 1, 0);
@@ -290,6 +382,7 @@ TEST(says_nothing)
 	CHECK_EQ(res.err, -ETIMEDOUT);
 	CHECK(res.out_of_time);
 	CHECK(res.ms >= SHORT_MS && res.ms < SHORT_MS + LATE_MS);
+	CHECK(strstr(res.said, "error: testhost: " NO_ANSWER));
 	close(fd);
 }
 
@@ -311,7 +404,9 @@ int main(int argc, char **argv)
 	RUN(silent_then_server);
 	RUN(held_up);
 	RUN(slow_look_up);
+	RUN(no_errno);
 	RUN(all_silent);
+	RUN(silent_then_nowhere);
 	RUN(says_nothing);
 	crypto_exit();
 

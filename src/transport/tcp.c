@@ -13,11 +13,14 @@
 #include <unistd.h>
 
 #include "internal.h"
+#include "util/log.h"
 
 #define MS_PER_SEC	1000
 #define NS_PER_MS	1000000
 /* A numeric IPv6 address with its scope fits. */
 #define ADDR_MAX	64
+/* As much of a name as is shown: as long as one in the DNS can be. */
+#define NAME_SHOWN	255
 
 struct tcp_transport {
 	struct transport t;
@@ -26,7 +29,9 @@ struct tcp_transport {
 	int timeout_ms;
 	struct tcp_addr *addrs;	/* to try, in order */
 	size_t naddrs, next;
-	int err;		/* of the last failed attempt */
+	const struct tcp_addr *failed;	/* the address to speak of, or NULL */
+	int err;		/* why it failed */
+	bool tried;		/* and that came from the network */
 };
 
 static struct tcp_transport *to_tcp(const struct transport *t)
@@ -54,18 +59,42 @@ static void tcp_drop_socket(struct tcp_transport *tt)
 	tt->io.out = -1;
 }
 
-/* Name the host, and the address being tried, for messages. */
+/* Name the host for messages, and the address @a unless NULL. */
 static void tcp_describe(struct tcp_transport *tt, const struct tcp_addr *a)
 {
-	char addr[ADDR_MAX];
+	char addr[ADDR_MAX], *out = tt->t.desc;
+	size_t n, len = sizeof(tt->t.desc);
+
+	n = snprintf(out, len, "%.*s port %.*s", NAME_SHOWN, tt->host,
+		     NAME_SHOWN, tt->port);
 
 	if (a && !getnameinfo((const struct sockaddr *)&a->addr, a->len, addr,
 			      sizeof(addr), NULL, 0, NI_NUMERICHOST))
-		snprintf(tt->t.desc, sizeof(tt->t.desc), "%s port %s (%s)",
-			 tt->host, tt->port, addr);
-	else
-		snprintf(tt->t.desc, sizeof(tt->t.desc), "%s port %s",
-			 tt->host, tt->port);
+		snprintf(out + n, len - n, " (%s)", addr);
+}
+
+/* There will be no connection to what is described, for @why. */
+static void tcp_unreached(struct tcp_transport *tt, const char *why)
+{
+	snprintf(tt->t.why, sizeof(tt->t.why), "%s", why);
+}
+
+/*
+ * The address @a failed with @err, which is why there is no connection if
+ * no other one connects. What the network said, if @tried, is worth more
+ * than what our system did not try, such as IPv6 on a host without.
+ */
+static void tcp_failed(struct tcp_transport *tt, const struct tcp_addr *a,
+		       int err, bool tried)
+{
+	log_debug("%s: %s", tt->t.desc, strerror(-err));
+
+	if (tt->tried && !tried)
+		return;
+
+	tt->err = err;
+	tt->failed = a;
+	tt->tried = tried;
 }
 
 static int tcp_opened(struct tcp_transport *tt)
@@ -85,13 +114,13 @@ static int tcp_opened(struct tcp_transport *tt)
 	return 0;
 }
 
-/* Start on the next address; the error of the last one if none is left. */
+/* Start on the next address; the error to give if none is left. */
 static int tcp_try_next(struct tcp_transport *tt)
 {
 	while (tt->next < tt->naddrs) {
 		const struct tcp_addr *a = &tt->addrs[tt->next++];
 		const struct sockaddr *sa;
-		int fd;
+		int fd, ret;
 
 		sa = (const struct sockaddr *)&a->addr;
 
@@ -99,30 +128,43 @@ static int tcp_try_next(struct tcp_transport *tt)
 		fd = socket(sa->sa_family,
 			    SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
 		if (fd < 0) {
-			tt->err = -errno;
+			tcp_failed(tt, a, -errno, false);
 			continue;
 		}
 
 		tt->io.in = fd;
 		tt->io.out = fd;
 
-		/* All of the time again, and none of it for the look-up. */
+		ret = connect(fd, sa, a->len);
+		if (ret && errno != EINPROGRESS) {
+			tcp_failed(tt, a, -errno, false);
+			tcp_drop_socket(tt);
+			continue;
+		}
+
+		/*
+		 * All of the time again, and none of it for the look-up. An
+		 * address that fails at once has left the clock as it was: it
+		 * tells whether the one before ran out of time.
+		 */
 		if (tt->timeout_ms > 0)
 			tt->t.deadline = now_ms() + tt->timeout_ms;
 
-		if (!connect(fd, sa, a->len))
+		if (!ret)
 			return tcp_opened(tt);
 
-		if (errno == EINPROGRESS) {
-			tt->t.state = TRANSPORT_CONNECTING;
-			return 0;
-		}
+		tt->t.state = TRANSPORT_CONNECTING;
 
-		tt->err = -errno;
-		tcp_drop_socket(tt);
+		return 0;
 	}
 
-	return tt->err ? tt->err : -EHOSTUNREACH;
+	if (!tt->failed)
+		return -EHOSTUNREACH;
+
+	tcp_describe(tt, tt->failed);
+	tcp_unreached(tt, strerror(-tt->err));
+
+	return tt->err;
 }
 
 static int gai_errno(int ret)
@@ -131,9 +173,11 @@ static int gai_errno(int ret)
 	case EAI_MEMORY:
 		return -ENOMEM;
 	case EAI_SYSTEM:
-		return -errno;
+		return errno ? -errno : -ENOENT;
+	case EAI_AGAIN:
+		return -EAGAIN;
 	default:
-		return -EHOSTUNREACH;
+		return -ENOENT;
 	}
 }
 
@@ -169,14 +213,17 @@ static int tcp_connect(struct transport *t)
 		.ai_socktype = SOCK_STREAM,
 	};
 	struct addrinfo *ai;
-	int ret;
+	int ret, err;
 
 	if (!tt->addrs) {
+		/* Not each EAI_SYSTEM sets it: an older one is no reason. */
+		errno = 0;
 		ret = getaddrinfo(tt->host, tt->port, &hints, &ai);
 		if (ret) {
-			snprintf(t->desc, sizeof(t->desc), "%s port %s: %s",
-				 tt->host, tt->port, gai_strerror(ret));
-			return gai_errno(ret);
+			err = gai_errno(ret);
+			tcp_unreached(tt, ret == EAI_SYSTEM && errno ?
+				      strerror(errno) : gai_strerror(ret));
+			return err;
 		}
 
 		ret = tcp_take_addrs(tt, ai);
@@ -233,7 +280,7 @@ static int tcp_attempt_done(struct tcp_transport *tt, int err)
 	if (!err)
 		return tcp_opened(tt);
 
-	tt->err = err;
+	tcp_failed(tt, &tt->addrs[tt->next - 1], err, true);
 	tcp_drop_socket(tt);
 
 	return tcp_try_next(tt);

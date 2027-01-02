@@ -7,6 +7,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <pty.h>
 #include <signal.h>
 #include <sys/ioctl.h>
@@ -80,6 +83,10 @@
 #define ARGS_MAX	32
 #define PATH_SIZE	(TEST_DIR_MAX + 64)
 #define OUT_MAX		16384
+/* A port as text. */
+#define PORT_SIZE	sizeof("65535")
+/* How long a connection may take to get into a listener's queue. */
+#define QUEUED_MS	5000
 
 static char macssh_path[4096], peer_path[4096];
 static char dir[TEST_DIR_MAX], known[PATH_SIZE], xdg[PATH_SIZE];
@@ -910,6 +917,54 @@ TEST(shell_names)
 	CHECK(access(path, F_OK));
 }
 
+/* A connection that never was: which address, or why there is none. */
+TEST(address)
+{
+	char port[PORT_SIZE], text[PATH_SIZE];
+	struct sockaddr_in sin = {
+		.sin_family = AF_INET,
+		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+	};
+	struct result r;
+	struct pollfd p;
+	int fd, filler;
+	socklen_t len;
+
+	/* Bound, but nobody listens. */
+	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	len = sizeof(sin);
+	CHECK_EQ(bind(fd, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	CHECK_EQ(getsockname(fd, (struct sockaddr *)&sin, &len), 0);
+	snprintf(port, sizeof(port), "%u", ntohs(sin.sin_port));
+	MACSSH(&r, "-F", "none", "-p", port, "127.0.0.1");
+	CHECK_EQ(r.status, 255);
+	snprintf(text, sizeof(text), "error: 127.0.0.1 port %s (127.0.0.1): "
+		 "Connection refused\n", port);
+	has(r.err, text);
+
+	/* One that listens, but has room for no more than this one. */
+	CHECK_EQ(listen(fd, 0), 0);
+	filler = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	CHECK_EQ(connect(filler, (struct sockaddr *)&sin, sizeof(sin)), 0);
+	p = (struct pollfd){ fd, POLLIN, 0 };
+	CHECK_EQ(poll(&p, 1, QUEUED_MS), 1);
+	MACSSH(&r, "-F", "none", "-o", "ConnectTimeout 1", "-p", port,
+	       "127.0.0.1");
+	CHECK_EQ(r.status, 255);
+	snprintf(text, sizeof(text), "error: 127.0.0.1 port %s (127.0.0.1): "
+		 "no answer within 1 s (ConnectTimeout)\n", port);
+	has(r.err, text);
+	close(filler);
+	close(fd);
+
+	/* No such interface: found out without asking the network. */
+	MACSSH(&r, "-F", "none", "fe80::1%no-such-if");
+	CHECK_EQ(r.status, 255);
+	snprintf(text, sizeof(text), "error: fe80::1%%no-such-if port 22: %s\n",
+		 gai_strerror(EAI_NONAME));
+	has(r.err, text);
+}
+
 /* -q hides warnings, -v shows debug messages. */
 TEST(levels)
 {
@@ -1033,6 +1088,7 @@ int main(int argc, char **argv)
 	RUN(changed);
 	RUN(user);
 	RUN(shell_names);
+	RUN(address);
 	RUN(levels);
 	RUN(no_input);
 	RUN(nohup_proxy);

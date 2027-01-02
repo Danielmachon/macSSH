@@ -37,6 +37,11 @@ uint64_t transport_deadline(const struct transport *t)
 	return t->deadline;
 }
 
+const char *transport_why(const struct transport *t)
+{
+	return t->why[0] ? t->why : NULL;
+}
+
 /* Reads and writes need an open transport; while connecting, wait. */
 static int io_check(const struct transport *t, size_t len)
 {

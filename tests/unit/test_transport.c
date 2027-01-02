@@ -6,13 +6,15 @@
  * suite moves data through it with small and large reads and writes.
  */
 
-#define _GNU_SOURCE	/* pipe2, accept4 */
+#define _GNU_SOURCE	/* pipe2, accept4, RTLD_NEXT */
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -22,6 +24,7 @@
 #include "test.h"
 #include "../lib/tmpdir.h"
 #include "transport/transport.h"
+#include "util/log.h"
 #include "util/mem.h"
 #include "../../src/transport/internal.h"
 
@@ -33,6 +36,14 @@
 /* How often a machine that is busy may make a close late. */
 #define CLOSE_TRIES	5
 #define NO_CLOSE	SIZE_MAX
+/* How long a connection may take. */
+#define CONNECT_MS	5000
+/* A port as text. */
+#define PORT_SIZE	sizeof("65535")
+/* What could not be connected to, and why. */
+#define DESC_SIZE	(TRANSPORT_DESC_MAX + TRANSPORT_WHY_MAX)
+/* The longest name that the DNS can hold. */
+#define NAME_LEN_MAX	253
 
 /* Where the tests' files go. */
 static char dir[TEST_DIR_MAX];
@@ -812,18 +823,38 @@ static void closed_port(char *port, size_t len)
 }
 
 /* Connect, then run until it is open or fails; the error, or 0. */
+static int run_open(struct transport *t)
+{
+	int err = transport_connect(t);
+
+	return err ? err : wait_open(t);
+}
+
 static int tcp_try(const char *host, const char *port, int timeout_ms,
 		   struct transport **tp)
 {
 	int err = transport_tcp_new(tp, host, port, timeout_ms);
 
-	if (!err)
-		err = transport_connect(*tp);
+	return err ? err : run_open(*tp);
+}
 
-	if (!err)
-		err = wait_open(*tp);
+/* How a look-up fails, if not 0, and the errno it leaves. */
+static int lookup_error, lookup_errno;
 
-	return err;
+/* In place of the C library's, which it calls unless it is to fail. */
+int getaddrinfo(const char *host, const char *port,
+		const struct addrinfo *hints, struct addrinfo **ai)
+{
+	typeof(getaddrinfo) *next;
+
+	if (lookup_error) {
+		errno = lookup_errno;
+		return lookup_error;
+	}
+
+	next = (typeof(next))dlsym(RTLD_NEXT, "getaddrinfo");
+
+	return next(host, port, hints, ai);
 }
 
 /* The TCP transport on its own terms. */
@@ -848,8 +879,8 @@ TEST(tcp_transport)
 
 	/* An unknown service is found out without asking the network. */
 	CHECK_EQ(tcp_try("127.0.0.1", "no-such-service-x", 0, &t),
-		 -EHOSTUNREACH);
-	CHECK(strstr(transport_desc(t), "no-such-service-x: "));
+		 -ENOENT);
+	CHECK(strstr(transport_desc(t), " port no-such-service-x"));
 	transport_close(t);
 
 	/* Small writes, such as keystrokes, go out at once. */
@@ -942,6 +973,148 @@ TEST(tcp_reset)
 	CHECK_EQ(transport_read(t, &c, 1), 0);
 	transport_close(t);
 	close(lfd);
+}
+
+/* Why a name has no address: the resolver's words, or the system's. */
+TEST(tcp_lookup)
+{
+	static const struct {
+		int error, sys;		/* the resolver's, and errno */
+		int err;
+	} cases[] = {
+		{ EAI_NONAME, 0, -ENOENT },
+		{ EAI_AGAIN, 0, -EAGAIN },
+		{ EAI_MEMORY, 0, -ENOMEM },
+		{ EAI_SYSTEM, EMFILE, -EMFILE },
+	};
+	struct transport *t;
+	const char *why;
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		lookup_error = cases[i].error;
+		lookup_errno = cases[i].sys;
+		CHECK_EQ(tcp_try("h", "22", CONNECT_MS, &t), cases[i].err);
+		lookup_error = 0;
+		why = gai_strerror(cases[i].error);
+
+		if (cases[i].sys)
+			why = strerror(cases[i].sys);
+
+		CHECK(!strcmp(transport_desc(t), "h port 22"));
+		CHECK(!strcmp(transport_why(t), why));
+		transport_close(t);
+	}
+}
+
+/* Connect to @n addresses, which all fail: the error, and what is said. */
+static int all_fail(const struct tcp_addr *addrs, size_t n, char *desc,
+		    char *log, size_t len)
+{
+	enum log_level level = log_get_level();
+	int saved = dup(STDERR_FILENO), err;
+	FILE *tmp = tmpfile();
+	struct transport *t;
+
+	CHECK(tmp && saved >= 0);
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, n, CONNECT_MS), 0);
+	fflush(stderr);
+	dup2(fileno(tmp), STDERR_FILENO);
+	log_set_level(LOG_DEBUG);
+	err = run_open(t);
+	log_set_level(level);
+	dup2(saved, STDERR_FILENO);
+	close(saved);
+
+	rewind(tmp);
+	log[fread(log, 1, len - 1, tmp)] = '\0';
+	fclose(tmp);
+	CHECK(transport_why(t));
+	snprintf(desc, DESC_SIZE, "%s: %s", transport_desc(t),
+		 transport_why(t) ?: "");
+	transport_close(t);
+
+	return err;
+}
+
+/* What failed of several addresses, and why: with the longest host name. */
+TEST(tcp_reasons)
+{
+	char text[NAME_LEN_MAX + sizeof(" port no-such-service-x")];
+	char port[PORT_SIZE], desc[DESC_SIZE], log[BUFSIZ];
+	struct tcp_addr here, next, all, none, addrs[3];
+	char name[NAME_LEN_MAX + 1];
+	struct transport *t;
+	int fd, filler;
+
+	closed_port(port, sizeof(port));
+	here = loopback(port);
+	next = here;
+	all = here;
+	((struct sockaddr_in *)&next.addr)->sin_addr.s_addr =
+		htonl(INADDR_LOOPBACK + 1);
+
+	/* TCP never connects to everyone, so nothing is sent. */
+	((struct sockaddr_in *)&all.addr)->sin_addr.s_addr =
+		htonl(INADDR_BROADCAST);
+
+	/* Each is said with -v; in the end the last that was tried. */
+	addrs[0] = next;
+	addrs[1] = here;
+	addrs[2] = all;
+	CHECK_EQ(all_fail(addrs, ARRAY_SIZE(addrs), desc, log, sizeof(log)),
+		 -ECONNREFUSED);
+	CHECK(!strcmp(desc, "test port 0 (127.0.0.1): Connection refused"));
+	CHECK(strstr(log, "test port 0 (127.0.0.2): Connection refused\n"));
+	CHECK(strstr(log, "test port 0 (127.0.0.1): Connection refused\n"));
+	CHECK(strstr(log, "(255.255.255.255): Network is unreachable\n"));
+
+	addrs[0] = all;
+	addrs[1] = next;
+	CHECK_EQ(all_fail(addrs, 2, desc, log, sizeof(log)), -ECONNREFUSED);
+	CHECK(!strcmp(desc, "test port 0 (127.0.0.2): Connection refused"));
+	CHECK_EQ(all_fail(addrs, 1, desc, log, sizeof(log)), -ENETUNREACH);
+	CHECK(strstr(desc, "(255.255.255.255): Network is unreachable"));
+
+	/* As an IPv6 address on a system that has no sockets for it. */
+	none = here;
+	none.addr.ss_family = AF_MAX;
+	addrs[0] = here;
+	addrs[1] = none;
+	CHECK_EQ(all_fail(addrs, 2, desc, log, sizeof(log)), -ECONNREFUSED);
+	CHECK(!strcmp(desc, "test port 0 (127.0.0.1): Connection refused"));
+	CHECK(strstr(log, strerror(EAFNOSUPPORT)));
+	addrs[0] = all;
+
+	/* One that does not answer is told while we wait for it. */
+	fd = full_listener(port, sizeof(port), &filler);
+	addrs[1] = loopback(port);
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 2, CONNECT_MS), 0);
+	CHECK_EQ(transport_connect(t), 0);
+	CHECK_EQ(transport_state(t), TRANSPORT_CONNECTING);
+	CHECK(!strcmp(transport_desc(t), "test port 0 (127.0.0.1)"));
+	CHECK(!transport_why(t));
+	transport_close(t);
+	close(filler);
+	close(fd);
+
+	/* One that connects is told without what failed before it. */
+	fd = tcp_listen(port, sizeof(port), 1);
+	CHECK(fd >= 0);
+	addrs[1] = loopback(port);
+	CHECK_EQ(transport_tcp_new_addrs(&t, addrs, 2, CONNECT_MS), 0);
+	CHECK_EQ(run_open(t), 0);
+	CHECK(!transport_why(t));
+	CHECK(!strcmp(transport_desc(t), "test port 0 (127.0.0.1)"));
+	transport_close(t);
+	close(fd);
+
+	memset(name, 'a', NAME_LEN_MAX);
+	name[NAME_LEN_MAX] = '\0';
+	CHECK_EQ(tcp_try(name, "no-such-service-x", 0, &t), -ENOENT);
+	snprintf(text, sizeof(text), "%s port no-such-service-x", name);
+	CHECK(!strcmp(transport_desc(t), text));
+	CHECK(transport_why(t));
+	transport_close(t);
 }
 
 /* Each address in turn: refused, then timed out, then the right one. */
@@ -1263,6 +1436,8 @@ int main(void)
 	RUN(fd_transport);
 	RUN(tcp_transport);
 	RUN(tcp_reset);
+	RUN(tcp_lookup);
+	RUN(tcp_reasons);
 	RUN(tcp_fallback);
 	RUN(command_signals);
 	RUN(command_transport);

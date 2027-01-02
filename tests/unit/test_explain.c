@@ -378,10 +378,10 @@ TEST(timeouts)
 		{ UINT64_MAX, true, 0, LOST "Connection timed out\n" },
 		{ 1, true, 1, LOST "Connection timed out\n" },
 	};
+	struct transport *t;
+	struct state s;
 
 	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
-		struct state s;
-
 		setup(&s, NULL);
 		s.cfg.connect_timeout = TIMEOUT;
 		s.c.deadline = cases[i].deadline;
@@ -391,6 +391,39 @@ TEST(timeouts)
 		has(cases[i].msg);
 		teardown(&s);
 	}
+
+	/* If no address took us, the one that ran out of time is said. */
+	setup(&s, NULL);
+	s.cfg.connect_timeout = TIMEOUT;
+	s.c.deadline = 1;
+	CHECK_EQ(transport_tcp_new(&t, "::1", "22", 0), 0);
+	t->state = TRANSPORT_FAILED;
+	strcpy(t->desc, "h port 22 (::1)");
+	strcpy(t->why, strerror(ETIMEDOUT));
+	s.c.t = t;
+	explain(&s.c, -ETIMEDOUT);
+	has("error: h port 22 (::1): no answer within 5 s (ConnectTimeout)\n");
+
+	/* A reset before we saw it connect is no word of the server's. */
+	strcpy(t->why, strerror(ECONNRESET));
+	explain(&s.c, -ECONNRESET);
+	has("error: h port 22 (::1): Connection reset by peer\n");
+
+	/* Once connected, it is the host that does not answer. */
+	t->state = TRANSPORT_OPEN;
+	t->why[0] = '\0';
+	explain(&s.c, -ETIMEDOUT);
+	has("error: example.org: no answer within 5 s (ConnectTimeout)\n");
+
+	/* Or the kernel gives up on an address, without a limit of ours. */
+	t->state = TRANSPORT_FAILED;
+	strcpy(t->why, strerror(ETIMEDOUT));
+	s.cfg.connect_timeout = 0;
+	s.c.deadline = 0;
+	explain(&s.c, -ETIMEDOUT);
+	has("error: h port 22 (::1): Connection timed out\n");
+	transport_close(t);
+	teardown(&s);
 }
 
 TEST(errors)
@@ -431,6 +464,30 @@ TEST(errors)
 		has("example.org: ProxyCommand not run: SSH_PROXY_DEPTH is "
 		    "\"\", not a number below 32: ");
 		CHECK_EQ(unsetenv(TRANSPORT_DEPTH_ENV), 0);
+		teardown(&s);
+	}
+
+	/* No connection came about: the transport has the reason. */
+	{
+		struct state s;
+		int err;
+
+		setup(&s, NULL);
+		CHECK_EQ(transport_tcp_new(&s.c.t, "::1", "no-such-service",
+					   0), 0);
+		err = transport_connect(s.c.t);
+		CHECK_EQ(err, -ENOENT);
+		explain(&s.c, err);
+		has("error: ::1 port no-such-service: ");
+		lacks(strerror(ENOENT));
+
+		/* One that did, and was lost before the server spoke. */
+		s.c.t->why[0] = '\0';
+		s.c.v.done = false;
+		s.c.lost = -EHOSTUNREACH;
+		explain(&s.c, -ENOLINK);
+		has("error: example.org: No route to host\n");
+		transport_close(s.c.t);
 		teardown(&s);
 	}
 

@@ -23,8 +23,10 @@
 
 /* The most descriptors one transport asks to poll. */
 #define TRANSPORT_POLLFDS_MAX	2
-/* What transport_desc() can hold. */
-#define TRANSPORT_DESC_MAX	128
+/* What transport_desc() can hold: names and an address. */
+#define TRANSPORT_DESC_MAX	1024
+/* And transport_why(): what the system says of an error. */
+#define TRANSPORT_WHY_MAX	128
 /*
  * How many proxy commands a process runs inside of, in its environment,
  * and how many may run inside each other. OpenSSH counts in the same
@@ -58,9 +60,11 @@ enum transport_state {
 struct transport {
 	const struct transport_ops *ops;
 	enum transport_state state;
-	/* What it is connected to, for messages. */
+	/* What it is connected to, or tries to be, for messages. */
 	char desc[TRANSPORT_DESC_MAX];
 	uint64_t deadline;	/* see transport_deadline() */
+	/* Why it could not connect, if it says so itself, or "". */
+	char why[TRANSPORT_WHY_MAX];
 };
 
 /*
@@ -77,6 +81,9 @@ const char *transport_desc(const struct transport *t);
  * milliseconds of the monotonic clock; 0 if it has no limit.
  */
 uint64_t transport_deadline(const struct transport *t);
+
+/* Why it could not connect to transport_desc(), NULL if it did not say. */
+const char *transport_why(const struct transport *t);
 
 /* Up to @len bytes; 0 at end of stream, -EAGAIN if none are ready. */
 ssize_t transport_read(struct transport *t, void *buf, size_t len);
@@ -130,7 +137,12 @@ int transport_fd_new(struct transport **t, int in, int out);
 /*
  * TCP transport to @host and @port, a name or number each. Connecting
  * resolves the name, which blocks, then tries each address in turn,
- * each for at most @timeout_ms milliseconds if that is above 0.
+ * each for at most @timeout_ms milliseconds if that is above 0. -EAGAIN
+ * is a name that cannot be looked up for now, and -ENOENT one for which
+ * that fails in another way, such as for want of an address. Of several
+ * addresses the last one's error counts, unless our own system gave up
+ * on it at once after another was tried on the network. transport_desc()
+ * says which it was, and transport_why() why.
  */
 int transport_tcp_new(struct transport **t, const char *host,
 		      const char *port, int timeout_ms);

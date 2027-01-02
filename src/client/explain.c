@@ -228,6 +228,21 @@ static void say_disconnect(const struct conn *c)
 			"before the keys)");
 }
 
+/*
+ * No address took us, which ended with @err: at which one, and why. The
+ * time that ran out is the one that it had.
+ */
+static void say_unreached(const struct conn *c, int err)
+{
+	const char *at = transport_desc(c->t);
+
+	if (err == -ETIMEDOUT && conn_out_of_time(c))
+		log_err("%s: no answer within %d s (ConnectTimeout)", at,
+			c->cfg->connect_timeout);
+	else
+		log_err("%s: %s", at, transport_why(c->t));
+}
+
 /* The system's @err: of a connection, once the server has answered. */
 static void say_system(const struct conn *c, int err)
 {
@@ -240,6 +255,11 @@ void conn_explain(const struct conn *c, int err)
 	/* conn_open() said why it could not name the host. */
 	if (!c->name[0] || said_by_kex(c))
 		return;
+
+	if (c->t && transport_why(c->t)) {
+		say_unreached(c, err);
+		return;
+	}
 
 	if (c->disconnected) {
 		say_disconnect(c);
