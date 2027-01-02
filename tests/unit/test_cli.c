@@ -368,7 +368,7 @@ TEST(usage)
 
 	run(&r, (const char *const[]){ NULL });
 	CHECK_EQ(r.status, 255);
-	has(r.err, "usage: macssh [-qtTv]");
+	has(r.err, "usage: macssh [-GqtTv]");
 
 	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
 		run(&r, bad[i]);
@@ -415,6 +415,58 @@ TEST(usage)
 	MACSSH(&r, "-V");
 	CHECK_EQ(r.status, 0);
 	has(r.out, "macssh " MACSSH_VERSION "\n");
+}
+
+/* -G prints the configuration, and connects nowhere. */
+TEST(dump)
+{
+	char path[2 * PATH_SIZE];
+	struct result r;
+
+	/* As git's probe runs it: with -G [-p port] [-o ...] host. */
+	MACSSH(&r, "-F", "none", "-G", "-p", "2200", "-o",
+	       "SendEnv=GIT_PROTOCOL", "-o", "ProxyCommand=false", "u@h");
+	CHECK_EQ(r.status, 0);
+	CHECK(!strncmp(r.out, "host h\nuser u\nhostname h\nport 2200\n",
+		       strlen("host h\nuser u\nhostname h\nport 2200\n")));
+	has(r.out, "\nsendenv GIT_PROTOCOL\n");
+	has(r.out, "\nproxycommand false\n");
+	has(r.out, "\nkexalgorithms mlkem768x25519-sha256\n");
+	CHECK(!r.err[0]);
+
+	/* As it is written, not as it is run. */
+	MACSSH(&r, "-F", "none", "-G", "-o", "ProxyCommand nc %h %p", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nproxycommand nc %h %p\n");
+	has(r.out, "\nidentityfile ~/.ssh/id_mldsa44_ed25519\n");
+	CHECK(!strstr(r.out, "identityagent"));
+
+	/* Options after the host, -t and -v, as the command line set them. */
+	MACSSH(&r, "-F", "none", "h", "-G", "-tt", "-v");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nrequesttty force\n");
+	has(r.out, "\nloglevel DEBUG\n");
+
+	/* The file, and its mistakes. */
+	snprintf(path, sizeof(path), "%s/dump.cfg", dir);
+	put_file(path, "Host h\nHostName real.%h\n");
+	MACSSH(&r, "-F", path, "-G", "h");
+	CHECK_EQ(r.status, 0);
+	has(r.out, "\nhostname real.h\n");
+	put_file(path, "Bogus 1\n");
+	MACSSH(&r, "-F", path, "-G", "h");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "unknown keyword Bogus");
+	CHECK(!r.out[0]);
+	MACSSH(&r, "-G");
+	CHECK_EQ(r.status, 255);
+	has(r.err, "usage: macssh");
+	out_kind = OUT_FULL;
+	MACSSH(&r, "-F", "none", "-G", "h");
+	out_kind = OUT_FILE;
+	CHECK_EQ(r.status, 255);
+	has(r.err, "cannot print the configuration");
+	unlink(path);
 }
 
 TEST(config_errors)
@@ -702,6 +754,25 @@ TEST(no_input)
 	CHECK_EQ(r.status, 255);
 	has(r.err, "Input/output error");
 	close(bad_file);
+	in_kind = IN_OURS;
+}
+
+/* -T beats RequestTTY: the command is what is asked for first, and alone. */
+TEST(no_pty)
+{
+	const char *identity = set_up_login();
+	struct result r;
+
+	in_kind = IN_WRITE_ONLY;
+	MACSSH(&r, "-F", "none", "-o", proxy_command, "-o", identity, "-o",
+	       "RequestTTY force", "-T", "testhost", "cmd");
+	CHECK_EQ(r.status, COMMAND_STATUS);
+	CHECK(!strcmp(r.out, "out"));
+
+	/* Without it a pty is asked for, which this server does not expect. */
+	MACSSH(&r, "-F", "none", "-o", proxy_command, "-o", identity, "-o",
+	       "RequestTTY force", "testhost", "cmd");
+	CHECK_EQ(r.status, 255);
 	in_kind = IN_OURS;
 }
 
@@ -995,6 +1066,7 @@ int main(int argc, char **argv)
 
 	RUN(usage);
 	RUN(config_errors);
+	RUN(dump);
 	RUN(probe);
 	RUN(outcomes);
 	RUN(proxy_loop);
@@ -1004,6 +1076,7 @@ int main(int argc, char **argv)
 	RUN(user);
 	RUN(levels);
 	RUN(no_input);
+	RUN(no_pty);
 	RUN(nohup_proxy);
 	RUN(home);
 	crypto_exit();

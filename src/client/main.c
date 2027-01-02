@@ -36,7 +36,7 @@
  * Options in order; getopt says nothing, so that our messages have our
  * prefix, and gives ':' for one that lacks its argument.
  */
-#define SHORT_OPTS	"+:F:hl:o:p:qtTvV"
+#define SHORT_OPTS	"+:F:Ghl:o:p:qtTvV"
 #define DECIMAL		10
 #define URI_PREFIX	"ssh://"
 /* The codeset of a locale whose text is shown as it is. */
@@ -69,13 +69,13 @@ struct opt {
 
 /* What the command line asks for. */
 struct args {
-	bool help, version, selftest, probe;
-	int level;		/* an enum log_level, -1 if not given */
+	bool help, version, selftest, probe, dump;
+	int level;		/* an enum config_log, -1 if not given */
 	const char *config;	/* -F, NULL for the default file */
 	const char *user;	/* -l or user@, whichever came first */
 	char *host;
 	char **command;		/* NULL-terminated, maybe empty */
-	enum config_tty tty;	/* -t, -tt, -T; unset if none */
+	int tty;		/* -t, -tt, -T; CONFIG_UNSET if none */
 	/* -o and -p, in their order, the first value of each counting. */
 	struct opt *opts;
 	size_t n_opts;
@@ -83,7 +83,7 @@ struct args {
 
 static void print_usage(FILE *f)
 {
-	fprintf(f, "usage: macssh [-qtTv] [-F file] [-l user] [-o option] "
+	fprintf(f, "usage: macssh [-GqtTv] [-F file] [-l user] [-o option] "
 		"[-p port] [--probe] [user@]host [command]\n"
 		"       macssh [-h] [-V] [--selftest]\n");
 }
@@ -216,6 +216,9 @@ static int parse_opts(int argc, char **argv, struct args *a)
 		case 'F':
 			a->config = optarg;
 			break;
+		case 'G':
+			a->dump = true;
+			break;
 		case 'h':
 			a->help = true;
 			break;
@@ -231,7 +234,7 @@ static int parse_opts(int argc, char **argv, struct args *a)
 				return -EINVAL;
 			break;
 		case 'q':
-			a->level = LOG_ERR;
+			a->level = CONFIG_LOG_QUIET;
 			break;
 		/* As OpenSSH: -t asks for a pty, -tt even without a tty. */
 		case 't':
@@ -242,10 +245,11 @@ static int parse_opts(int argc, char **argv, struct args *a)
 			a->tty = CONFIG_TTY_NO;
 			break;
 		case 'v':
-			if (a->level < LOG_DEBUG)
-				a->level = LOG_DEBUG;
-			else
-				a->level = LOG_TRACE;
+			/* DEBUG1, then up to DEBUG3. */
+			if (a->level < CONFIG_LOG_DEBUG1)
+				a->level = CONFIG_LOG_DEBUG1;
+			else if (a->level < CONFIG_LOG_DEBUG3)
+				a->level++;
 			break;
 		case 'V':
 			a->version = true;
@@ -441,6 +445,39 @@ static int setup(struct config *cfg, const struct args *a, const char *home,
 	return err;
 }
 
+/*
+ * -G: the configuration for the host, with what the command line sets;
+ * nothing is connected.
+ */
+static int dump(const struct args *a)
+{
+	const char *home, *login;
+	int ret = EXIT_ERROR;
+	struct config cfg;
+
+	config_init(&cfg);
+	cfg.as_written = true;
+
+	if (find_user(&home, &login) || setup(&cfg, a, home, login))
+		goto out;
+
+	if (a->level >= 0)
+		cfg.log_level = a->level;
+
+	if (a->tty != CONFIG_UNSET)
+		cfg.request_tty = a->tty;
+
+	if (config_dump(&cfg, a->host, stdout))
+		log_err("cannot print the configuration: %s", strerror(EIO));
+	else
+		ret = EXIT_SUCCESS;
+
+out:
+	config_free(&cfg);
+
+	return ret;
+}
+
 /* Print the known_hosts line for the key the server proved it holds. */
 static int print_line(const struct conn *c)
 {
@@ -509,7 +546,8 @@ static char *join(char **words)
 /* Log in and run the session: the exit status. */
 static int session(struct conn *c, const struct args *a)
 {
-	enum config_tty mode = a->tty ? a->tty : c->cfg->request_tty;
+	enum config_tty mode = a->tty != CONFIG_UNSET ? a->tty :
+						       c->cfg->request_tty;
 	int err = login_run(c), ret;
 	struct session_opts o = {
 		.in = STDIN_FILENO, .out = STDOUT_FILENO, .err = STDERR_FILENO,
@@ -565,7 +603,7 @@ static int run(const struct args *a)
 		goto out;
 
 	if (a->level < 0)
-		log_set_level(cfg.log_level);
+		log_set_level(config_log_level(cfg.log_level));
 
 	err = conn_open(&c, &cfg, &o);
 	if (!err)
@@ -630,7 +668,7 @@ static int open_std_fds(void)
 
 int main(int argc, char **argv)
 {
-	struct args a = { .level = -1 };
+	struct args a = { .level = -1, .tty = CONFIG_UNSET };
 	int ret = EXIT_ERROR;
 
 	if (open_std_fds())
@@ -663,9 +701,11 @@ int main(int argc, char **argv)
 		ret = run_selftest();
 	} else {
 		if (a.level >= 0)
-			log_set_level(a.level);
+			log_set_level(config_log_level(a.level));
 
-		if (!crypto_start()) {
+		if (a.dump) {
+			ret = dump(&a);
+		} else if (!crypto_start()) {
 			ret = run(&a);
 			crypto_exit();
 		}
