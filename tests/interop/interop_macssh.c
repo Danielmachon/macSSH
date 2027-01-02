@@ -36,6 +36,9 @@
 #define ARGS_MAX	32
 #define POLL_MS		100
 #define AGENT_STEP_MS	10
+/* A variable whose name has 70 characters. */
+#define MACSSH_LONG \
+	"MACSSH_LONG_NAME_LONG_NAME_LONG_NAME_LONG_NAME_LONG_NAME_LONG_NAME_LON"
 /* The ends of a pipe(2). */
 enum { PIPE_READ, PIPE_WRITE, PIPE_ENDS };
 
@@ -117,8 +120,8 @@ static bool closed_err, closed_in, full_out;
 /* What is typed on a run's terminal at once. */
 static const char *pty_input;
 
-/* With room for SSH_AUTH_SOCK. */
-static char *envp[] = { home, "PATH=/usr/bin:/bin", NULL, NULL };
+/* With room for SSH_AUTH_SOCK, or two others. */
+static char *envp[] = { home, "PATH=/usr/bin:/bin", NULL, NULL, NULL, NULL };
 /* -o IdentityFile with the key sshd takes. */
 static char identity[2 * PATH_SIZE];
 
@@ -760,14 +763,18 @@ TEST(session)
 	CHECK_EQ(r.status, 0);
 	CHECK(!strcmp(r.out, "hello\nthere\ndone\n"));
 
-	/* A variable SendEnv names, which sshd takes. */
+	/* Variables that SendEnv names, one with a long name, and no other. */
 	envp[2] = var;
-	MACSSH(&r, "-o", proxy("session", "AcceptEnv MACSSH_TEST\n", log),
+	envp[3] = MACSSH_LONG "=as well";
+	envp[4] = "OTHER_TEST=, and this";
+	MACSSH(&r, "-o", proxy("session", "AcceptEnv MACSSH_* OTHER_*\n", log),
 	       "-o", identity, "-o", "SendEnv MACSSH_*", HOST,
-	       "echo \"$MACSSH_TEST\"");
+	       "echo \"$MACSSH_TEST $" MACSSH_LONG "$OTHER_TEST\"");
 	envp[2] = NULL;
+	envp[3] = NULL;
+	envp[4] = NULL;
 	CHECK_EQ(r.status, 0);
-	CHECK(!strcmp(r.out, "sent along\n"));
+	CHECK(!strcmp(r.out, "sent along as well\n"));
 
 	/* Ended by a signal. */
 	MACSSH(&r, "-o", proxy("session", NULL, log), "-o", identity, HOST,
