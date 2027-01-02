@@ -428,7 +428,6 @@ static void trim(char *s)
 		s[--n] = '\0';
 }
 
-/* One argument, the only one, or a message naming @name. */
 /* Add @s to @l, which @name fills, if it is not there already. */
 static int add_item(struct config *c, const struct where *w,
 		    struct config_list *l, const char *name, const char *s)
@@ -456,7 +455,7 @@ static int send_env(struct config *c, const struct where *w, char **argv,
 {
 	int err = 0;
 
-	if (!argc)
+	if (!argc || !empty_free(argv, argc))
 		return fail(c, w, "SendEnv needs a pattern");
 
 	for (int i = 0; !err && i < argc; i++) {
@@ -471,16 +470,17 @@ static int send_env(struct config *c, const struct where *w, char **argv,
 	return err;
 }
 
+/* One argument, the only one and not empty, or a message naming @name. */
 static int one_arg(struct config *c, const struct where *w, const char *name,
-		   int argc)
+		   char **argv, int argc)
 {
-	if (argc == 1)
-		return 0;
-
-	if (argc)
+	if (argc > 1)
 		return fail(c, w, "%s takes one argument", name);
 
-	return fail(c, w, "%s needs an argument", name);
+	if (!argc || !argv[0][0])
+		return fail(c, w, "%s needs an argument", name);
+
+	return 0;
 }
 
 /*
@@ -530,12 +530,12 @@ static int line(struct config *c, const struct where *w, char *s,
 			*active = host_matches(arg, argc, host);
 		break;
 	case K_HOST_NAME:
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		if (!err && *active)
 			err = set_string(&c->host_name, arg[0]);
 		break;
 	case K_USER:
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 
 		/* One from -o is checked as the command line's is. */
 		if (!err && *active && !c->user)
@@ -545,7 +545,7 @@ static int line(struct config *c, const struct where *w, char *s,
 			err = set_string(&c->user, arg[0]);
 		break;
 	case K_PORT:
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		if (!err)
 			err = get_number(c, w, "Port", arg[0], 1,
 					 CONFIG_PORT_MAX, &v);
@@ -570,7 +570,7 @@ static int line(struct config *c, const struct where *w, char *s,
 		err = set_string(&c->proxy_command, rest(raw));
 		break;
 	case K_CONNECT_TIMEOUT:
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		if (!err && strcasecmp(arg[0], "none"))
 			err = get_number(c, w, "ConnectTimeout", arg[0], 0,
 					 CONFIG_TIMEOUT_MAX, &v);
@@ -580,7 +580,7 @@ static int line(struct config *c, const struct where *w, char *s,
 		break;
 	case K_USER_KNOWN_HOSTS:
 	case K_GLOBAL_KNOWN_HOSTS:
-		if (!argc) {
+		if (!argc || !empty_free(arg, argc)) {
 			err = fail(c, w, "%s needs a file", kw);
 			break;
 		}
@@ -592,7 +592,7 @@ static int line(struct config *c, const struct where *w, char *s,
 	case K_STRICT: {
 		enum config_strict mode;
 
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		if (!err)
 			err = strict_mode(c, w, arg[0], &mode);
 
@@ -603,7 +603,7 @@ static int line(struct config *c, const struct where *w, char *s,
 	case K_HASH_KNOWN_HOSTS: {
 		int yes;
 
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		if (!err)
 			err = yes_no(c, w, kw, arg[0], &yes);
 
@@ -614,7 +614,7 @@ static int line(struct config *c, const struct where *w, char *s,
 	case K_UPDATE_HOST_KEYS: {
 		int yes;
 
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		if (!err && !strcasecmp(arg[0], "ask"))
 			err = fail(c, w, "UpdateHostKeys ask: macSSH does not "
 				   "ask, but takes keys the server proves it "
@@ -630,7 +630,7 @@ static int line(struct config *c, const struct where *w, char *s,
 	case K_LOG_LEVEL: {
 		size_t i = 0;
 
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		while (!err && i < ARRAY_SIZE(log_levels) &&
 		       strcasecmp(arg[0], log_levels[i].name))
 			i++;
@@ -643,12 +643,12 @@ static int line(struct config *c, const struct where *w, char *s,
 		break;
 	}
 	case K_IDENTITY_FILE:
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		if (!err && *active)
 			err = add_item(c, w, &c->identities, kw, arg[0]);
 		break;
 	case K_IDENTITY_AGENT:
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		if (err || !*active || c->identity_agent_set)
 			break;
 
@@ -663,7 +663,7 @@ static int line(struct config *c, const struct where *w, char *s,
 	case K_REQUEST_TTY: {
 		size_t i = 0;
 
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		while (!err && i < ARRAY_SIZE(tty_modes) &&
 		       strcasecmp(arg[0], tty_modes[i].name))
 			i++;
@@ -681,7 +681,7 @@ static int line(struct config *c, const struct where *w, char *s,
 		int *field = keywords[k].kind == K_ALIVE_INTERVAL ?
 			     &c->alive_interval : &c->alive_count_max;
 
-		err = one_arg(c, w, kw, argc);
+		err = one_arg(c, w, kw, arg, argc);
 		if (!err)
 			err = get_number(c, w, kw, arg[0], 0,
 					 CONFIG_TIMEOUT_MAX, &v);
