@@ -544,6 +544,13 @@ TEST(damaged_lines)
 	CHECK_EQ(r.status, 1);
 	has(r.err, "may be the one that is revoked in");
 	has(r.err, ":2: the key there cannot be read");
+
+	/* And the marker misspelt. */
+	snprintf(text, sizeof(text), "%s\n@revokd %s\n", host_line, host_line);
+	put_known(text);
+	MACSSH(&r, "-o", proxy("misspelt", NULL, log), HOST, "true");
+	CHECK_EQ(r.status, 1);
+	has(r.err, ":2: macSSH does not know the marker there");
 }
 
 TEST(refusals)

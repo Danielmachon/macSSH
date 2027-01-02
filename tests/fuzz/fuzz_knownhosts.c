@@ -153,6 +153,7 @@ static void whole_file(const uint8_t *data, size_t size)
 		assert(!r.damaged.file == !r.damaged.line);
 		assert(!r.damaged_pq.file || r.damaged.file);
 		assert(!r.damaged_revoked.file == !r.damaged_revoked.line);
+		assert(!r.unknown.file == !r.unknown.line);
 	}
 }
 
